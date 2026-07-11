@@ -211,6 +211,33 @@ Git hooks are tracked in `scripts/hooks/` and installed into
   toolchain from `rust-toolchain.toml` for every nested cargo
   invocation.
 
+Continuous integration (`.github/workflows/ci.yml`) runs on pushes to
+`main` and on pull requests, mirroring the local gates server-side:
+
+- The `gates` job runs `just ci` on the nightly pinned by
+  `rust-toolchain.toml`.
+- The `coverage` job runs the `cargo coverage` alias, so the 100%
+  gate the `pre-push` hook enforces locally also holds for anything
+  that reaches the repository without the hook installed.
+- The `msrv` job checks `whittle-core` on stable 1.94.0 twice: with
+  no default features, and with every non-nightly feature (`serde`,
+  `proptest`, `hex`, `unicode`, `decimal`, `chrono`, `url` — all but
+  `regex`, which still requires nightly). This job is what turns the
+  `rust-version = "1.94"` claim in `Cargo.toml` from an assertion
+  into a verified property of the stable surface.
+
+Mutation testing (`cargo mutants`, configured in
+`.cargo/mutants.toml`) is a scheduled ratchet, not a per-push gate:
+coverage measures whether the tests execute the code, mutation
+measures whether they observe its behavior. The scope is the
+high-value surface — `crates/whittle-core/src/primitive/*.rs` plus
+the `composition`, `transform`, and `rule` modules — with
+`#[cfg(test)]` items skipped automatically. `just mutants` runs it
+locally (requires `cargo install cargo-mutants`);
+`.github/workflows/mutants.yml` runs it weekly and on manual
+dispatch, uploading `mutants.out` as an artifact for triage. It is
+deliberately excluded from `just ci`: a full run takes hours.
+
 Lint posture: workspace lints are declared in the root `Cargo.toml`.
 Every Clippy group — `all`, `pedantic`, `nursery`, `cargo`, and
 `restriction` — is denied, with a documented allow-back list (each
