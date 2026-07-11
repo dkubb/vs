@@ -1018,6 +1018,20 @@ impl_any_schema_for_arity!(R1, R2, R3, R4, R5, R6, R7, R8);
 //   opposite complement's pieces. The two difference sets are
 //   disjoint by construction, so the union members never overlap.
 //
+// Complements are computed in `i128` space but denote sets over the
+// CARRIER, so both impls drop pieces that contain no carrier value
+// (`Not<Within<-128, 127>>` over `i8` has complement pieces only
+// beyond the carrier). A phantom piece is harmless to the membership
+// contract (its intersection with the carrier is empty) but it
+// advertises admitted boundary probes no carrier value can realise,
+// and it lets a schema exist for a rule whose admitted set is empty —
+// the posture is that empty admitted sets are unrepresentable, so
+// dropping every piece panics through `Schema::union`'s empty check.
+// Surviving pieces keep their open sides (they are NOT clamped to the
+// carrier): the interval vocabulary leaves the ambient universe
+// implicit, so clamping would make `Not<AtMost<5>>` structurally
+// unequal to the set-identical `AtLeast<6>`.
+//
 // Operands whose schemas are not single integer intervals have no
 // `SchemaInterval` impl, so these schemas are ABSENT for them — no
 // partial `schema()` anywhere.
@@ -1073,20 +1087,22 @@ where
 {
     /// The complement of `R`'s interval: a union of at most two
     /// half-bounded intervals (one when `R`'s interval reaches an
-    /// `i128` extreme).
+    /// `i128` extreme), with pieces containing no carrier value
+    /// dropped so every advertised piece is realisable in `T`.
     ///
     /// # Panics
     ///
-    /// Panics when `R`'s interval covers the whole integer universe:
-    /// its complement admits nothing, and empty admitted sets are
-    /// unrepresentable by construction (the same posture as an empty
-    /// interval fusion).
+    /// Panics when `R`'s interval covers every carrier value (e.g.
+    /// `Not<Within<-128, 127>>` over `i8`): its complement admits
+    /// nothing, and empty admitted sets are unrepresentable by
+    /// construction (the same posture as an empty interval fusion).
     #[inline]
     fn schema() -> Schema {
-        let pieces = integer_complement_pieces(R::interval_bounds());
+        let carrier = (Some(T::NATIVE_MIN), Some(T::NATIVE_MAX));
         Schema::union(
-            pieces
+            integer_complement_pieces(R::interval_bounds())
                 .into_iter()
+                .filter(|&piece| intersect_integer_bounds(piece, carrier).is_some())
                 .map(integer_interval_from_bounds)
                 .collect(),
         )
@@ -1100,21 +1116,27 @@ where
     B: Rule<T, Error = crate::primitive::NumericError> + SchemaInterval<T>,
 {
     /// The symmetric difference of the operands' intervals,
-    /// desugared as `(A ∧ ¬B) ∨ (¬A ∧ B)` over interval pieces.
+    /// desugared as `(A ∧ ¬B) ∨ (¬A ∧ B)` over interval pieces, with
+    /// members containing no carrier value dropped so every
+    /// advertised member is realisable in `T`.
     ///
     /// # Panics
     ///
-    /// Panics when the symmetric difference is empty (the operands'
-    /// intervals are equal, so `Xor` admits nothing): empty admitted
-    /// sets are unrepresentable by construction.
+    /// Panics when the symmetric difference contains no carrier value
+    /// (the operands' intervals admit the same carrier values, so
+    /// `Xor` admits nothing): empty admitted sets are unrepresentable
+    /// by construction.
     #[inline]
     fn schema() -> Schema {
         let a = A::interval_bounds();
         let b = B::interval_bounds();
+        let carrier = (Some(T::NATIVE_MIN), Some(T::NATIVE_MAX));
         let mut members = alloc::vec::Vec::with_capacity(4);
         for (lhs, rhs) in [(a, b), (b, a)] {
             for piece in integer_complement_pieces(rhs) {
-                if let Some(fused) = intersect_integer_bounds(lhs, piece) {
+                if let Some(fused) = intersect_integer_bounds(lhs, piece)
+                    && intersect_integer_bounds(fused, carrier).is_some()
+                {
                     members.push(integer_interval_from_bounds(fused));
                 }
             }
@@ -2559,6 +2581,35 @@ mod tests {
             let _schema = <Not<AtLeast<{ i128::MIN }>> as SchemaRule<i128>>::schema();
         }
 
+        /// The complement is computed in `i128` space but denotes a
+        /// set over the CARRIER: an operand covering every carrier
+        /// value leaves complement pieces only beyond the carrier,
+        /// which contain no admissible value and must not produce a
+        /// phantom schema.
+        #[test]
+        #[should_panic(expected = "at least one member is required")]
+        fn not_schema_panics_when_complement_has_no_carrier_value() {
+            use crate::Not;
+            use crate::primitive::Within;
+            let _schema = <Not<Within<-128, 127>> as SchemaRule<i8>>::schema();
+        }
+
+        /// A complement piece with no carrier value is dropped; the
+        /// surviving piece keeps its open side, so the schema equals
+        /// the set-identical plain rule's schema.
+        #[test]
+        fn not_schema_drops_complement_pieces_outside_the_carrier() {
+            use crate::Not;
+            use crate::primitive::Within;
+            // Over i8, the low complement piece (-inf, -129] has no
+            // carrier value and is dropped; [101, +inf) survives and
+            // collapses out of the union.
+            assert_eq!(
+                <Not<Within<-128, 100>> as SchemaRule<i8>>::schema(),
+                <AtLeast<101> as SchemaRule<i8>>::schema(),
+            );
+        }
+
         /// `Xor` is the symmetric difference, desugared as
         /// `(A ∧ ¬B) ∨ (¬A ∧ B)` over interval pieces.
         #[test]
@@ -2598,6 +2649,35 @@ mod tests {
         fn xor_schema_panics_for_equal_operands() {
             use crate::Xor;
             let _schema = <Xor<AtLeast<0>, AtLeast<0>> as SchemaRule<i32>>::schema();
+        }
+
+        /// A symmetric-difference member with no carrier value is
+        /// dropped: over i8, `AtLeast<0>` and `Within<0, 127>` admit
+        /// the same carrier values, and the leftover piece [128, +inf)
+        /// is beyond the carrier — the schema must panic, not
+        /// advertise a phantom member.
+        #[test]
+        #[should_panic(expected = "at least one member is required")]
+        fn xor_schema_panics_when_difference_has_no_carrier_value() {
+            use crate::Xor;
+            use crate::primitive::Within;
+            let _schema = <Xor<AtLeast<0>, Within<0, 127>> as SchemaRule<i8>>::schema();
+        }
+
+        /// Members partly inside the carrier survive; members wholly
+        /// beyond it are dropped rather than advertised.
+        #[test]
+        fn xor_schema_drops_members_outside_the_carrier() {
+            use crate::Xor;
+            use crate::primitive::Within;
+            // Over i8: AtLeast<0> admits [0, 127]; Within<-128, 127>
+            // admits everything. Exactly-one is [-128, -1]. The
+            // i128-space member [128, +inf) has no carrier value and
+            // is dropped.
+            assert_eq!(
+                <Xor<AtLeast<0>, Within<-128, 127>> as SchemaRule<i8>>::schema(),
+                int_interval(-128, -1),
+            );
         }
 
         /// `MapErr` is transparent: the mapped rule's schema IS the
