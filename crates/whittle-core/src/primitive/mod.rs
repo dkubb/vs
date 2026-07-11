@@ -8,6 +8,7 @@ pub mod datetime;
 #[cfg(feature = "decimal")]
 pub mod decimal;
 pub mod float;
+pub mod net;
 pub mod numeric;
 pub mod path;
 #[cfg(feature = "regex")]
@@ -35,6 +36,7 @@ pub use decimal::{DecimalError, DecimalInRange, DecimalPositive, DecimalPrecisio
 #[cfg(feature = "proptest")]
 pub use float::ArbitraryFloat;
 pub use float::{Finite, Float, FloatError, InClosedRange, NotInfinite, NotNan};
+pub use net::{HostPort, NetError, NonLoopback, NonMulticast, NonUnspecified};
 #[cfg(feature = "proptest")]
 pub use numeric::ArbitraryNumeric;
 pub use numeric::{
