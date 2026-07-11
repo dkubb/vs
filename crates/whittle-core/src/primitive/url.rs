@@ -18,22 +18,35 @@ use alloc::string::String;
 use crate::rule::ArbitraryRule;
 use crate::rule::{Refined, Rule};
 
-/// Maximum accepted HTTP URL byte length before parsing.
+/// Maximum accepted HTTP URL byte length, enforced twice: on the raw
+/// ingress string before parsing, and on the parsed URL's canonical
+/// form inside `refine`.
 ///
-/// This is a denial-of-service guard on ingress, not a URL grammar
-/// rule. It runs before `Url::parse` so overlong inputs are rejected
-/// without invoking the parser.
+/// The pre-parse check is a denial-of-service guard: overlong inputs
+/// are rejected without invoking the parser. The canonical-form check
+/// inside `refine` is the carrier invariant: parsing canonicalises by
+/// *expanding* (percent-encoding, IDN punycode), so an input under the
+/// cap can carry a canonical form over it, and `Refined::try_new` also
+/// accepts already-parsed `Url`s that never crossed the string
+/// boundary. Checking the canonical form makes "every carried URL is
+/// at most this many bytes" true on every construction path, and keeps
+/// the serde round-trip law (IDEA §5.12): the serialized canonical
+/// form is always re-admissible.
 ///
 /// `2048` is the conventional safe-interop ceiling for HTTP URLs
 /// (browsers historically cap near 2083, and sitemaps.org uses 2048),
 /// so a longer request URL is almost always hostile or malformed.
 pub const HTTP_URL_MAX_LEN: usize = 2_048;
 
-/// Parsed HTTP or HTTPS URL with no userinfo and no fragment.
+/// Parsed HTTP or HTTPS URL with no userinfo, no fragment, and a
+/// canonical form of at most [`HTTP_URL_MAX_LEN`] bytes.
 ///
 /// The accepted carrier is [`url::Url`]. Use [`HttpUrl::parse`] at
 /// string boundaries so the pre-parse length cap and parser both run;
 /// use [`Refined::try_new`] when the input is already a parsed `Url`.
+/// Both paths enforce the same policy, including the canonical-form
+/// byte cap, so `parse`, `try_new`, and deserialization admit exactly
+/// the same set of URLs.
 ///
 /// # Examples
 ///
@@ -61,9 +74,12 @@ impl HttpUrl {
     /// The pipeline is:
     ///
     /// 1. reject empty input,
-    /// 2. reject inputs longer than [`HTTP_URL_MAX_LEN`] bytes,
+    /// 2. reject inputs longer than [`HTTP_URL_MAX_LEN`] bytes (the
+    ///    pre-parse denial-of-service guard),
     /// 3. parse with [`Url::parse`],
-    /// 4. refine the parsed carrier with [`Refined::try_new`].
+    /// 4. refine the parsed carrier with [`Refined::try_new`], which
+    ///    re-checks [`HTTP_URL_MAX_LEN`] against the *canonical* form
+    ///    — parsing can expand the input past the cap.
     ///
     /// # Errors
     ///
@@ -102,9 +118,11 @@ pub enum HttpUrlError {
     /// Empty input at the string boundary.
     Empty,
 
-    /// Input exceeded the pre-parse byte cap.
+    /// Input exceeded the byte cap — either the raw ingress string
+    /// before parsing, or the parsed URL's canonical form in `refine`.
     TooLong {
-        /// Observed byte length.
+        /// Observed byte length (raw or canonical, per the failing
+        /// check).
         actual: usize,
         /// Maximum accepted byte length.
         max: usize,
@@ -149,6 +167,21 @@ impl Rule<Url> for HttpUrl {
 
     #[inline]
     fn refine(raw: Url) -> Result<Url, Self::Error> {
+        // The cap applies to the CANONICAL form, whatever the
+        // construction path: `Url::parse` canonicalises by expanding
+        // (percent-encoding, IDN punycode), so an ingress string under
+        // the pre-parse cap can still carry a canonical form over it,
+        // and `try_new` admits parsed `Url`s that never crossed the
+        // string boundary at all. Without this check the serialized
+        // canonical form could be rejected by the type's own
+        // deserializer, breaking the round-trip law.
+        let canonical_len = raw.as_str().len();
+        if canonical_len > HTTP_URL_MAX_LEN {
+            return Err(HttpUrlError::TooLong {
+                actual: canonical_len,
+                max: HTTP_URL_MAX_LEN,
+            });
+        }
         if raw.host().is_none() {
             return Err(HttpUrlError::MissingHost);
         }
@@ -393,6 +426,68 @@ mod tests {
         ] {
             assert_eq!(parse_error(error), HttpUrlError::Parse(error));
         }
+    }
+
+    #[test]
+    fn refine_rejects_canonical_form_over_cap_via_try_new() {
+        // An already-parsed URL never crosses the string boundary, so
+        // the pre-parse cap does not run; the carrier invariant must
+        // hold anyway.
+        let raw = alloc::format!("https://example.com/{}", "a".repeat(HTTP_URL_MAX_LEN));
+        let parsed = Url::parse(&raw).unwrap();
+        let actual = parsed.as_str().len();
+        let error = Refined::<Url, HttpUrl>::try_new(parsed).unwrap_err();
+        assert_eq!(
+            error,
+            HttpUrlError::TooLong {
+                actual,
+                max: HTTP_URL_MAX_LEN,
+            },
+        );
+    }
+
+    #[test]
+    fn parse_rejects_input_whose_canonical_form_expands_over_cap() {
+        // 700 `<` characters in the query percent-encode to %3C
+        // (3 bytes each; unlike spaces they are not stripped by the
+        // WHATWG pre-parse trim), so an ingress string well under the
+        // pre-parse cap carries a canonical form over it. Admitting it
+        // would break the round-trip law: the serialized canonical
+        // form would be rejected by this type's own deserializer.
+        let raw = alloc::format!("https://example.com/?q={}", "<".repeat(700));
+        assert!(
+            raw.len() <= HTTP_URL_MAX_LEN,
+            "ingress must be under the cap"
+        );
+        let canonical_len = Url::parse(&raw).unwrap().as_str().len();
+        assert!(
+            canonical_len > HTTP_URL_MAX_LEN,
+            "parse must expand past the cap"
+        );
+
+        let error = HttpUrl::parse(&raw).unwrap_err();
+        assert_eq!(
+            error,
+            HttpUrlError::TooLong {
+                actual: canonical_len,
+                max: HTTP_URL_MAX_LEN,
+            },
+        );
+    }
+
+    #[test]
+    fn admitted_canonical_form_is_re_admissible() {
+        // The round-trip law at the cap boundary: an admitted URL's
+        // canonical form (its wire form under serde) must re-parse and
+        // re-refine. Build a URL whose canonical form lands exactly on
+        // the cap.
+        let prefix = "https://example.com/";
+        let raw = alloc::format!("{prefix}{}", "a".repeat(HTTP_URL_MAX_LEN - prefix.len()));
+        let admitted = HttpUrl::parse(&raw).unwrap();
+        assert_eq!(admitted.as_inner().as_str().len(), HTTP_URL_MAX_LEN);
+
+        let round_tripped = HttpUrl::parse(admitted.as_inner().as_str()).unwrap();
+        assert_eq!(round_tripped.as_inner(), admitted.as_inner());
     }
 
     #[test]
