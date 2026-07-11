@@ -1,7 +1,8 @@
 //! Collection primitive rules.
 //!
 //! Length bounds, per-element refinement, and key-based uniqueness
-//! for `Vec<T>`. Other collection shapes (`BTreeSet`, `BTreeMap`,
+//! for `Vec<T>`. The `BTreeMap<K, V>` analogues live in
+//! [`crate::primitive::map`]; other collection shapes (`BTreeSet`,
 //! custom ordered sets) land in later commits once a real consumer
 //! needs them.
 

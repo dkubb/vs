@@ -9,6 +9,7 @@ pub mod datetime;
 pub mod decimal;
 pub mod duration;
 pub mod float;
+pub mod map;
 pub mod net;
 pub mod numeric;
 pub mod path;
@@ -40,6 +41,7 @@ pub use duration::{DurationAtLeast, DurationAtMost, DurationError, DurationInRan
 #[cfg(feature = "proptest")]
 pub use float::ArbitraryFloat;
 pub use float::{Finite, Float, FloatError, InClosedRange, NotInfinite, NotNan};
+pub use map::{AllKeys, AllValues, LenEntries, MapError};
 pub use net::{HostPort, NetError, NonLoopback, NonMulticast, NonUnspecified};
 #[cfg(feature = "proptest")]
 pub use numeric::ArbitraryNumeric;
