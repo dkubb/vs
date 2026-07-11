@@ -23,13 +23,14 @@ use core::marker::PhantomData;
 /// admissible under `R`. Implementers are responsible for discharging
 /// this obligation; the type system cannot verify it.
 ///
-/// `'static` on the trait is on the rule marker `R`. `T: 'static` is
-/// required by the schema reflection surface
-/// ([`SchemaRule`](crate::SchemaRule)'s bounds).
-pub trait Rule<T>: Sized + 'static
-where
-    T: 'static,
-{
+/// `'static` on the trait is on the rule marker `R` only. The carrier
+/// `T` carries no lifetime bound: borrowed carriers such as `&str`
+/// are admissible, so a rule can refine without forcing ownership.
+/// The integration traits that genuinely need `T: 'static`
+/// ([`SchemaRule`](crate::SchemaRule), [`DeserializeRule`],
+/// [`ArbitraryRule`]) state the bound themselves — a borrowed-carrier
+/// refinement simply lacks those derived integrations.
+pub trait Rule<T>: Sized + 'static {
     /// Construction-time error type.
     type Error;
 
@@ -175,7 +176,6 @@ pub struct Refined<T, R> {
 
 impl<T, R> Refined<T, R>
 where
-    T: 'static,
     R: Rule<T>,
 {
     /// Narrow `raw` through `R::refine` and wrap on success.
@@ -958,6 +958,40 @@ mod tests {
     fn try_new_accepts_admissible_input() {
         let r: Refined<i32, NonNeg> = Refined::try_new(42).expect("42 admissible");
         assert_eq!(*r.as_inner(), 42);
+    }
+
+    #[test]
+    fn borrowed_carriers_are_admissible() {
+        // Pins the kernel seam: `Rule<T>` places no `'static` bound
+        // on the carrier, so a rule over `&'a str` refines without
+        // forcing ownership. Only the additive integration traits
+        // (`SchemaRule`, `DeserializeRule`, `ArbitraryRule`) require
+        // `T: 'static`.
+        enum NonBlank {}
+        #[derive(Debug, PartialEq, Eq)]
+        struct Blank;
+        impl<'raw> Rule<&'raw str> for NonBlank {
+            type Error = Blank;
+            fn refine(raw: &'raw str) -> Result<&'raw str, Self::Error> {
+                if raw.trim().is_empty() {
+                    Err(Blank)
+                } else {
+                    Ok(raw)
+                }
+            }
+        }
+
+        let owned = alloc::string::String::from("hello");
+        let r: Refined<&str, NonBlank> = Refined::try_new(owned.as_str()).unwrap();
+        assert_eq!(*r.as_inner(), "hello");
+
+        let rejected: Result<Refined<&str, NonBlank>, _> = Refined::try_new("   ");
+        assert_eq!(rejected.unwrap_err(), Blank);
+
+        // Compositions stay available for borrowed carriers too.
+        let both: Refined<&str, crate::And<NonBlank, NonBlank>> =
+            Refined::try_new(owned.as_str()).unwrap();
+        assert_eq!(*both.as_inner(), "hello");
     }
 
     #[test]

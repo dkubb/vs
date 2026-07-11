@@ -302,10 +302,7 @@ crates without an orphan-rule violation: both the trait
 ### 8.1. Rule
 
 ```rust
-pub trait Rule<T>: Sized + 'static
-where
-    T: 'static,
-{
+pub trait Rule<T>: Sized + 'static {
     type Error;
     fn refine(raw: T) -> Result<T, Self::Error>;
 }
@@ -318,18 +315,13 @@ error on rejection. Rules whose narrowing is purely a predicate return
 admissible — is [IDEA.md](IDEA.md) §5.1 and is discharged by property
 test for every library-supplied rule (Section 14).
 
-`T: 'static` is required by the schema reflection surface (the
-`SchemaRule` bounds, Section 15.1). Refined types in practice are
-owned types (`String`, `i64`, `Decimal`, ...), not borrows. The bound
-is not free, however: it forecloses borrowed carriers (`&str`), and
-the dogfooding record has one observed cost (R-D10: a row mapper
-allocating per field where `Refined<&str, _>` would not). Moving the
-bound off `Rule`/`try_new` onto the integration traits that need it
-(`SchemaRule`, `DeserializeRule`, `ArbitraryRule`) is a non-breaking
-loosening and is the recorded escape route if borrowed carriers are
-adopted; the string family's concrete `Rule<String>` impls are the
-larger commitment and would need a carrier-generic seam at the same
-time.
+The carrier `T` carries no `'static` bound on `Rule` or `try_new`:
+borrowed carriers (`Refined<&str, R>`) are admissible, so refinement
+does not force ownership (the R-D10 row-mapper cost). The integration
+traits that genuinely need `T: 'static` — `SchemaRule` (Section
+15.1), `DeserializeRule` (Section 8.2), `ArbitraryRule` (Section
+8.3) — state the bound themselves; a borrowed-carrier refinement
+simply lacks those derived integrations.
 
 There is no `schema()` method on `Rule` itself: schema reflection is
 the additive per-rule `SchemaRule` trait (Section 15.1), so a rule

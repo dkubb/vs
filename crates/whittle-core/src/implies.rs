@@ -168,7 +168,6 @@ pub trait Implies<W>: Sized {
 
 impl<T, S> Refined<T, S>
 where
-    T: 'static,
     S: Rule<T>,
 {
     /// Upcast to the weaker rule `W` without re-running either

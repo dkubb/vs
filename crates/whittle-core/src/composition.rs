@@ -498,7 +498,6 @@ pub struct Any<TUPLE>(PhantomData<fn() -> TUPLE>);
 
 impl<T, E, A, B> Rule<T> for And<A, B>
 where
-    T: 'static,
     E: 'static,
     A: Rule<T, Error = E>,
     B: Rule<T, Error = E>,
@@ -514,7 +513,7 @@ where
 
 impl<T, E, A, B> Rule<T> for Or<A, B>
 where
-    T: 'static + Clone,
+    T: Clone,
     E: 'static,
     A: Rule<T, Error = E>,
     B: Rule<T, Error = E>,
@@ -585,7 +584,6 @@ where
 
 impl<T, R, M> Rule<T> for MapErr<R, M>
 where
-    T: 'static,
     R: Rule<T>,
     M: ErrorMapper<R::Error>,
 {
@@ -608,7 +606,6 @@ macro_rules! impl_all_for_arity {
     ($($Ri:ident),+ $(,)?) => {
         impl<T, E, $($Ri),+> Rule<T> for All<($($Ri,)+)>
         where
-            T: 'static,
             E: 'static,
             $($Ri: Rule<T, Error = E>,)+
         {
@@ -637,7 +634,7 @@ macro_rules! impl_any_for_arity {
     ($N:literal; $($Ri:ident => $ei:ident),+ $(,)?) => {
         impl<T, E, $($Ri),+> Rule<T> for Any<($($Ri,)+)>
         where
-            T: 'static + Clone,
+            T: Clone,
             E: 'static,
             $($Ri: Rule<T, Error = E>,)+
         {
