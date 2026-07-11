@@ -320,8 +320,16 @@ test for every library-supplied rule (Section 14).
 
 `T: 'static` is required by the schema reflection surface (the
 `SchemaRule` bounds, Section 15.1). Refined types in practice are
-owned types (`String`, `i64`, `Decimal`, ...), not borrows, so the
-bound costs nothing today.
+owned types (`String`, `i64`, `Decimal`, ...), not borrows. The bound
+is not free, however: it forecloses borrowed carriers (`&str`), and
+the dogfooding record has one observed cost (R-D10: a row mapper
+allocating per field where `Refined<&str, _>` would not). Moving the
+bound off `Rule`/`try_new` onto the integration traits that need it
+(`SchemaRule`, `DeserializeRule`, `ArbitraryRule`) is a non-breaking
+loosening and is the recorded escape route if borrowed carriers are
+adopted; the string family's concrete `Rule<String>` impls are the
+larger commitment and would need a carrier-generic seam at the same
+time.
 
 There is no `schema()` method on `Rule` itself: schema reflection is
 the additive per-rule `SchemaRule` trait (Section 15.1), so a rule
@@ -358,11 +366,15 @@ hook, so each rule chooses *how* the wire value is consumed:
   (bounded inputs) and the §7 requirement that the constructor surface
   be robust against resource-exhausting payloads.
 
-Whatever the strategy, the accept/reject set and rejection diagnostics
-MUST be identical to the parse-then-refine path; only the allocation
-profile may differ. There remains no admissible code path that produces
-a `Refined` without the rule's predicate holding ([IDEA.md](IDEA.md)
-§5.3).
+Whatever the strategy, the accept/reject set MUST be identical to the
+parse-then-refine path; only the allocation profile and, in narrow
+corners, the rejection *diagnostic* may differ (a streaming
+bounded-collection hook may report the length error where
+parse-then-refine reports the element error for an over-`MAX` payload
+whose drained tail is also malformed — both reject, always in the
+over-rejecting direction). There remains no admissible code path that
+produces a `Refined` without the rule's predicate holding
+([IDEA.md](IDEA.md) §5.3).
 
 Unknown-field policy belongs to `T`, not to whittle: serde's data model
 gives outer adapters no field-level callbacks, so consumers who want
@@ -389,7 +401,12 @@ localized test-time panic, never as silently dropped samples.
 that inner `Refined` carrier when the domain type implements `Debug`,
 so `proptest::any::<DomainType>()` stays rule-derived. The blanket
 impl performs no rejection sampling; composition rules MAY filter
-their operands' strategies, primitive rules MUST be constructive. This
+their operands' strategies, primitive rules MUST be constructive.
+Conjunction strategies (`And`, `All`) are bounded on `PureFilter` per
+[IDEA.md](IDEA.md) §5.11 as amended: the cross-filter validates
+candidates against individual operands, which is sound only when no
+operand canonicalises, so the derived strategy is absent for
+canonicalising compositions rather than wrong. This
 is the per-rule mechanism sanctioned by
 [IDEA.md](IDEA.md) §5.11 as amended; derivation from the shipped
 reflected schema remains the destination, with the schema-derived
@@ -737,7 +754,11 @@ they reduce to the same shape as `And` / `Or`.
 All composition operators forward the serde `DeserializeRule` hook
 (`And` / `All` thread the streaming hooks of their first operand) and
 provide `ArbitraryRule` impls; composition strategies MAY filter their
-operands' strategies (Section 8.3).
+operands' strategies, with the conjunction impls (`And` / `All`)
+bounded on `PureFilter` (Section 8.3). The `Not` / `Xor` complement
+schemas drop pieces containing no carrier value, and a complement
+that is empty over the carrier panics — the empty-admitted-set
+posture (Section 15.1) applies at carrier level, not `i128` level.
 
 ### 10.8. Date
 
@@ -797,11 +818,18 @@ pub const HTTP_URL_MAX_LEN: usize = 2_048;
 
 `HttpUrl` is a parsed-carrier rule, not a string validator. String
 ingress goes through `HttpUrl::parse`: reject empty input, reject
-inputs longer than `HTTP_URL_MAX_LEN` bytes before invoking the parser,
-parse with `url::Url::parse`, then refine the parsed `Url`.
+inputs longer than `HTTP_URL_MAX_LEN` bytes before invoking the parser
+(the resource-exhaustion guard of [IDEA.md](IDEA.md) §7), parse with
+`url::Url::parse`, then refine the parsed `Url`.
 
-The parsed-carrier rule requires a host, `http` or `https` scheme, no
-username/password userinfo, and no fragment. `ParseError::EmptyHost` is
+The parsed-carrier rule requires a canonical form of at most
+`HTTP_URL_MAX_LEN` bytes, a host, `http` or `https` scheme, no
+username/password userinfo, and no fragment. The canonical-form check
+inside `refine` is the [IDEA.md](IDEA.md) §5.13 carried-form bound:
+parsing canonicalises by expanding (percent-encoding, punycode), and
+`try_new` admits already-parsed `Url`s that never crossed the string
+boundary, so the pre-parse cap alone cannot make the bound a type
+invariant or keep the §5.12 round-trip law. `ParseError::EmptyHost` is
 reported as `HttpUrlError::MissingHost`, so hostless HTTP syntax has
 the same domain diagnostic whether it is caught by the parser or by
 direct `Refined<Url, HttpUrl>::try_new` over an already parsed value.
@@ -826,9 +854,14 @@ pub struct Pattern<const RE: &'static str>;
 ```
 
 The regular expression lives in the type. A candidate is admissible
-only when the regex matches the **entire** input — the rule enforces
-the full span itself, so unanchored and anchored patterns behave
-identically. Compiled regexes are cached in a keyed `OnceLock`. A bare
+only when the regex matches the **entire** input: the rule compiles
+and caches the anchored form `\A(?:RE)\z`, so admissibility is
+membership in the anchored language itself. The non-capturing group
+makes the anchors bind an entire alternation (`a|ab` admits `"ab"`;
+a leftmost-first search with a span check would not), and `\A`/`\z`
+are immune to an embedded `(?m)` flag. Unanchored and anchored
+patterns behave identically. Compiled regexes are cached in a keyed
+`OnceLock`. A bare
 `Pattern<RE>` with a malformed `RE` panics on first construction;
 prefer the `pattern!` macro (Section 13.5), which turns the malformed
 pattern into a compile error. `Pattern` is the escape hatch for
@@ -1278,11 +1311,14 @@ combinatorially.
 
 [IDEA.md](IDEA.md) §5.1 admits a marker trait (named `PureFilter`) for
 rules whose `refine` is the identity on admissible inputs, so derived
-integrations can exploit byte preservation. It is shipped and consumed
-by schema composition: `And`/`Or`/`All`/`Any` derive schemas only over
-`PureFilter` operands, and canonicalizing transformer schemas require
-the inner rule to preserve bytes on already-admissible inputs. Future
-external consumers remain codec inversion or JSON Schema generation.
+integrations can exploit byte preservation. It is shipped with two
+consumers: schema composition (`And`/`Or`/`All`/`Any` derive schemas
+only over `PureFilter` operands, and canonicalizing transformer
+schemas require the inner rule to preserve bytes on
+already-admissible inputs) and the §5.11 conjunction-strategy gate
+(`And`/`All` derive `ArbitraryRule` only over `PureFilter` operands,
+Section 8.3). Future external consumers remain codec inversion or
+JSON Schema generation.
 
 ### 15.6. Ecosystem Integrations
 
