@@ -50,7 +50,7 @@ pub use string::{
     Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic, AsciiLowercase,
     AsciiUppercase, CharEither, CharExcept, CharLiteral, CharPredicate, EachChar, FirstChar,
     IdentChar, IdentDashChar, IdentStart, LenBytes, LenChars, NonControl, NonEmpty,
-    RejectsTrimWhitespace, SchemaChar, StringError,
+    RejectsTrimWhitespace, SchemaChar, StrCarrier, StringError,
 };
 #[cfg(feature = "unicode")]
 pub use string::{BoundedLine, BoundedText, PrintableChar, PrintableLine, PrintableMultiline};

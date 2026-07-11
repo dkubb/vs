@@ -321,7 +321,10 @@ does not force ownership (the R-D10 row-mapper cost). The integration
 traits that genuinely need `T: 'static` — `SchemaRule` (Section
 15.1), `DeserializeRule` (Section 8.2), `ArbitraryRule` (Section
 8.3) — state the bound themselves; a borrowed-carrier refinement
-simply lacks those derived integrations.
+simply lacks those derived integrations. The library-supplied string
+validation rules are carrier-generic over the sealed `StrCarrier`
+set (Section 10.4), so the same rule serves owned and borrowed
+carriers.
 
 There is no `schema()` method on `Rule` itself: schema reflection is
 the additive per-rule `SchemaRule` trait (Section 15.1), so a rule
@@ -590,8 +593,15 @@ scale — the same dodge `InClosedRange` uses for `f64`, because Rust
 
 ### 10.4. String Grammar
 
-Validation rules (each a `Rule<String>`; the carrier is owned because
-of the kernel's `T: 'static` bound):
+Validation rules, carrier-generic over the sealed `StrCarrier` set
+(`String`, `&str`, `Box<str>`, `Cow<'_, str>`): validation only reads
+the text, so one generic impl per rule serves owned and borrowed
+carriers alike, and `Refined<&str, R>` refines without allocating.
+The derived integrations (`SchemaRule`, `DeserializeRule`,
+`ArbitraryRule`) stay on the owned `String` carrier; borrowed
+carriers construct through `try_new` only. The trait is sealed
+because each member is audited for the identity-`refine` posture the
+`PureFilter` impls assert:
 
 ```rust
 pub struct LenChars<const MIN: usize, const MAX: usize>;

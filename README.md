@@ -231,8 +231,12 @@ list, and the process for adding a new domain type.
 - The carrier should mutate in place after construction. Whittle
   exposes only `into_inner` → mutate → `try_new`; there is no
   `as_mut`.
-- You want a `&str` carrier. `Rule<T>` requires `T: 'static`; every
-  string primitive is `Rule<String>`.
+- You want serde or proptest glue on a borrowed carrier. String
+  validation rules refine `&str`, `Box<str>`, and `Cow<'_, str>` as
+  well as `String` (the sealed `StrCarrier` set), but the derived
+  integrations (`serde`, `proptest`, schema) stay on the owned
+  `String` carrier; borrowed carriers construct through `try_new`
+  only.
 
 ## Learn more
 

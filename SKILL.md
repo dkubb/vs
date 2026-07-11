@@ -40,8 +40,11 @@ Construction is the single boundary; downstream code trusts the type.
 - The multi-field check belongs to a wider aggregate lifecycle rather
   than to an owned product value. Use a parent smart constructor there;
   use `record!` only when the record itself is the boundary.
-- You want a `&str` carrier. Whittle's `Rule<T>` requires `T: 'static`;
-  every string primitive is `Rule<String>`.
+- You want serde or proptest glue on a borrowed carrier. String
+  validation rules refine every `StrCarrier` (`String`, `&str`,
+  `Box<str>`, `Cow<'_, str>`), but the derived integrations stay on
+  the owned `String` carrier; borrowed carriers construct through
+  `try_new` only.
 - You want to embed user-friendly localised error text. Whittle errors are
   machine-readable variants whose `Display` text is diagnostic, not
   contractual (see the rejection-message note under "Process for adding a
@@ -203,8 +206,9 @@ all return `NumericError`):
   `i8..=i128`, `u8..=u64`, `usize`, `isize`. `u128` is intentionally not
   supported (cannot round-trip through `i128`).
 
-String (`crates/whittle-core/src/primitive/string.rs`, `Rule<String>`, all
-return `StringError`):
+String (`crates/whittle-core/src/primitive/string.rs`; validation rules
+are carrier-generic over the sealed `StrCarrier` set — `String`, `&str`,
+`Box<str>`, `Cow<'_, str>` — all return `StringError`):
 
 - `LenChars<MIN, MAX>` — inclusive Unicode-scalar-count bound.
 - `LenBytes<MIN, MAX>` — inclusive UTF-8 byte-length bound.

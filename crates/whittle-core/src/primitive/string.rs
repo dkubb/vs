@@ -4,11 +4,19 @@
 //! per-character predicates (`EachChar<P>`) with library-supplied
 //! `CharPredicate` implementations.
 //!
-//! Each primitive is a `Rule<String>` (the inner type is owned `T:
-//! 'static`); `&str`-based rules cannot satisfy the kernel's
-//! `'static` bound and would conflict with the `Schema` reflection
-//! that lands in a later commit.
+//! Each validation rule is carrier-generic over the sealed
+//! [`StrCarrier`] set (`String`, `&str`, `Box<str>`, `Cow<'_, str>`),
+//! so the same rule refines owned and borrowed strings — a
+//! `Refined<&str, LenChars<1, 64>>` carries the proof without an
+//! allocation. The transformers in [`crate::transform`] stay
+//! `Rule<String>`: rewriting input is their purpose, so they own
+//! allocation. The derived integrations (`SchemaRule`,
+//! `DeserializeRule`, `ArbitraryRule`) require `T: 'static` and stay
+//! on the owned `String` carrier; alternative carriers construct
+//! through `try_new`.
 
+use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::marker::PhantomData;
 
@@ -17,6 +25,50 @@ use crate::rule::Rule;
 use crate::rule::{ArbitraryRule, SizeProfile};
 use crate::schema::{CharSet, LenBound, LenUnit, Schema, SchemaRule};
 use crate::transform::{StableUnderAsciiLowercase, StableUnderAsciiUppercase, StableUnderTrim};
+
+/// Sealed set of string carriers the validation rules refine.
+///
+/// Every string *validation* rule (`LenChars`, `LenBytes`,
+/// `NonEmpty`, `EachChar`, `FirstChar`, and the hex rules) is
+/// implemented once, generically, over this set: `String`, `&str`,
+/// `Box<str>`, and `Cow<'_, str>`. Validation never rewrites the
+/// carrier, so the rule only needs to *read* the text (`AsRef<str>`)
+/// and hand the carrier back unchanged.
+///
+/// The trait is sealed: the admissible carrier set is part of the
+/// library's contract (each member is audited for the identity
+/// `refine` posture the [`crate::PureFilter`] impls assert), so
+/// downstream crates cannot extend it.
+///
+/// ```compile_fail
+/// use whittle_core::primitive::StrCarrier;
+///
+/// struct MyString(String);
+/// impl AsRef<str> for MyString {
+///     fn as_ref(&self) -> &str { self.0.as_ref() }
+/// }
+/// // error[E0277]: the sealed supertrait is not implementable
+/// impl StrCarrier for MyString {}
+/// ```
+pub trait StrCarrier: AsRef<str> + Sized + sealed::SealedStrCarrier {}
+
+mod sealed {
+    /// Seal for [`super::StrCarrier`]: only the carriers audited
+    /// here may join the set.
+    pub trait SealedStrCarrier {}
+}
+
+impl sealed::SealedStrCarrier for String {}
+impl StrCarrier for String {}
+
+impl sealed::SealedStrCarrier for &str {}
+impl StrCarrier for &str {}
+
+impl sealed::SealedStrCarrier for Box<str> {}
+impl StrCarrier for Box<str> {}
+
+impl sealed::SealedStrCarrier for Cow<'_, str> {}
+impl StrCarrier for Cow<'_, str> {}
 
 /// Inclusive bound on the number of Unicode scalar values: `MIN <=
 /// chars.count() <= MAX`.
@@ -31,6 +83,11 @@ use crate::transform::{StableUnderAsciiLowercase, StableUnderAsciiUppercase, Sta
 /// let ok: Refined<String, LenChars<1, 5>>
 ///     = Refined::try_new("abc".to_string()).unwrap();
 /// assert_eq!(ok.as_inner(), "abc");
+///
+/// // The same rule refines a borrowed carrier without allocating.
+/// let borrowed: Refined<&str, LenChars<1, 5>> =
+///     Refined::try_new("abc").unwrap();
+/// assert_eq!(*borrowed.as_inner(), "abc");
 ///
 /// // Reject: too many chars.
 /// let err = Refined::<String, LenChars<1, 5>>::try_new(
@@ -1614,13 +1671,13 @@ impl<const MIN: usize, const MAX: usize> LenChars<MIN, MAX> {
     const VALID: () = assert!(MIN <= MAX, "LenChars requires MIN <= MAX");
 }
 
-impl<const MIN: usize, const MAX: usize> Rule<String> for LenChars<MIN, MAX> {
+impl<S: StrCarrier, const MIN: usize, const MAX: usize> Rule<S> for LenChars<MIN, MAX> {
     type Error = StringError;
 
     #[inline]
-    fn refine(raw: String) -> Result<String, Self::Error> {
+    fn refine(raw: S) -> Result<S, Self::Error> {
         const { Self::VALID };
-        let actual = raw.chars().count();
+        let actual = raw.as_ref().chars().count();
         if !(MIN..=MAX).contains(&actual) {
             return Err(StringError::CharCountOutOfRange { actual });
         }
@@ -1635,13 +1692,13 @@ impl<const MIN: usize, const MAX: usize> LenBytes<MIN, MAX> {
     const VALID: () = assert!(MIN <= MAX, "LenBytes requires MIN <= MAX");
 }
 
-impl<const MIN: usize, const MAX: usize> Rule<String> for LenBytes<MIN, MAX> {
+impl<S: StrCarrier, const MIN: usize, const MAX: usize> Rule<S> for LenBytes<MIN, MAX> {
     type Error = StringError;
 
     #[inline]
-    fn refine(raw: String) -> Result<String, Self::Error> {
+    fn refine(raw: S) -> Result<S, Self::Error> {
         const { Self::VALID };
-        let actual = raw.len();
+        let actual = raw.as_ref().len();
         if !(MIN..=MAX).contains(&actual) {
             return Err(StringError::ByteLenOutOfRange { actual });
         }
@@ -1649,24 +1706,24 @@ impl<const MIN: usize, const MAX: usize> Rule<String> for LenBytes<MIN, MAX> {
     }
 }
 
-impl Rule<String> for NonEmpty {
+impl<S: StrCarrier> Rule<S> for NonEmpty {
     type Error = StringError;
 
     #[inline]
-    fn refine(raw: String) -> Result<String, Self::Error> {
-        if raw.is_empty() {
+    fn refine(raw: S) -> Result<S, Self::Error> {
+        if raw.as_ref().is_empty() {
             return Err(StringError::Empty);
         }
         Ok(raw)
     }
 }
 
-impl<P: CharPredicate> Rule<String> for EachChar<P> {
+impl<S: StrCarrier, P: CharPredicate> Rule<S> for EachChar<P> {
     type Error = StringError;
 
     #[inline]
-    fn refine(raw: String) -> Result<String, Self::Error> {
-        for (offset, ch) in raw.char_indices() {
+    fn refine(raw: S) -> Result<S, Self::Error> {
+        for (offset, ch) in raw.as_ref().char_indices() {
             if !P::test(ch) {
                 return Err(StringError::BadChar { offset });
             }
@@ -1675,12 +1732,12 @@ impl<P: CharPredicate> Rule<String> for EachChar<P> {
     }
 }
 
-impl<P: CharPredicate> Rule<String> for FirstChar<P> {
+impl<S: StrCarrier, P: CharPredicate> Rule<S> for FirstChar<P> {
     type Error = StringError;
 
     #[inline]
-    fn refine(raw: String) -> Result<String, Self::Error> {
-        if let Some(ch) = raw.chars().next()
+    fn refine(raw: S) -> Result<S, Self::Error> {
+        if let Some(ch) = raw.as_ref().chars().next()
             && !P::test(ch)
         {
             return Err(StringError::BadFirstChar);
@@ -1701,18 +1758,18 @@ impl<const LEN: usize> HexFixedLower<LEN> {
 }
 
 #[cfg(feature = "hex")]
-impl<const LEN: usize> Rule<String> for HexFixedLower<LEN> {
+impl<S: StrCarrier, const LEN: usize> Rule<S> for HexFixedLower<LEN> {
     type Error = StringError;
 
     #[inline]
-    fn refine(raw: String) -> Result<String, Self::Error> {
+    fn refine(raw: S) -> Result<S, Self::Error> {
         const { Self::VALID };
         // ASCII-only alphabet: byte length equals char count.
-        let actual = raw.len();
+        let actual = raw.as_ref().len();
         if actual != LEN {
             return Err(StringError::BadHexLength { actual });
         }
-        for (offset, byte) in raw.bytes().enumerate() {
+        for (offset, byte) in raw.as_ref().bytes().enumerate() {
             // Lowercase only: `0`–`9` or `a`–`f`.
             if !(byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
                 return Err(StringError::BadChar { offset });
@@ -1734,18 +1791,18 @@ impl<const LEN: usize> HexFixedAny<LEN> {
 }
 
 #[cfg(feature = "hex")]
-impl<const LEN: usize> Rule<String> for HexFixedAny<LEN> {
+impl<S: StrCarrier, const LEN: usize> Rule<S> for HexFixedAny<LEN> {
     type Error = StringError;
 
     #[inline]
-    fn refine(raw: String) -> Result<String, Self::Error> {
+    fn refine(raw: S) -> Result<S, Self::Error> {
         const { Self::VALID };
         // ASCII-only alphabet: byte length equals char count.
-        let actual = raw.len();
+        let actual = raw.as_ref().len();
         if actual != LEN {
             return Err(StringError::BadHexLength { actual });
         }
-        for (offset, byte) in raw.bytes().enumerate() {
+        for (offset, byte) in raw.as_ref().bytes().enumerate() {
             if !byte.is_ascii_hexdigit() {
                 return Err(StringError::BadChar { offset });
             }
@@ -1757,7 +1814,7 @@ impl<const LEN: usize> Rule<String> for HexFixedAny<LEN> {
 // ─── `PureFilter` impls. ──────────────────────────────────────────
 //
 // SOUNDNESS: every string rule below measures length or inspects
-// characters and returns the input String itself on acceptance — no
+// characters and returns the input carrier itself on acceptance — no
 // canonicalisation anywhere in this module (the canonicalising
 // adapters live in `crate::transform` and are deliberately NOT pure
 // filters).
@@ -2359,6 +2416,85 @@ mod tests {
     };
     use crate::composition::And;
     use crate::rule::Refined;
+
+    /// Carrier-genericity contract: every validation rule refines
+    /// each member of the sealed [`super::StrCarrier`] set with the
+    /// same verdict and the same error payload it produces for
+    /// `String`.
+    mod str_carrier {
+        use alloc::borrow::Cow;
+        use alloc::boxed::Box;
+        use alloc::string::{String, ToString as _};
+
+        use super::super::{
+            AsciiDigit, EachChar, FirstChar, LenBytes, LenChars, NonEmpty, StringError,
+        };
+        use crate::rule::Refined;
+
+        #[test]
+        fn borrowed_str_admits_without_allocating() {
+            let ok: Refined<&str, LenChars<1, 5>> = Refined::try_new("abc").unwrap();
+            assert_eq!(*ok.as_inner(), "abc");
+            let non_empty: Refined<&str, NonEmpty> = Refined::try_new("x").unwrap();
+            assert_eq!(*non_empty.as_inner(), "x");
+        }
+
+        #[test]
+        fn borrowed_str_rejects_with_the_same_error_as_owned() {
+            let borrowed = Refined::<&str, LenChars<1, 5>>::try_new("abcdef").unwrap_err();
+            let owned =
+                Refined::<String, LenChars<1, 5>>::try_new("abcdef".to_string()).unwrap_err();
+            assert_eq!(borrowed, owned);
+            assert_eq!(borrowed, StringError::CharCountOutOfRange { actual: 6 });
+        }
+
+        #[test]
+        fn boxed_str_round_trips_each_family() {
+            let len: Refined<Box<str>, LenBytes<1, 5>> =
+                Refined::try_new(Box::from("hey")).unwrap();
+            assert_eq!(len.as_inner().as_ref(), "hey");
+            let each: Refined<Box<str>, EachChar<AsciiDigit>> =
+                Refined::try_new(Box::from("123")).unwrap();
+            assert_eq!(each.as_inner().as_ref(), "123");
+            let bad =
+                Refined::<Box<str>, EachChar<AsciiDigit>>::try_new(Box::from("12x")).unwrap_err();
+            assert_eq!(bad, StringError::BadChar { offset: 2 });
+        }
+
+        #[test]
+        fn cow_str_admits_borrowed_and_owned_variants() {
+            let borrowed: Refined<Cow<'_, str>, FirstChar<AsciiDigit>> =
+                Refined::try_new(Cow::Borrowed("1a")).unwrap();
+            assert_eq!(borrowed.as_inner().as_ref(), "1a");
+            let owned: Refined<Cow<'_, str>, FirstChar<AsciiDigit>> =
+                Refined::try_new(Cow::Owned("2b".to_string())).unwrap();
+            assert_eq!(owned.as_inner().as_ref(), "2b");
+            let bad = Refined::<Cow<'_, str>, FirstChar<AsciiDigit>>::try_new(Cow::Borrowed("x1"))
+                .unwrap_err();
+            assert_eq!(bad, StringError::BadFirstChar);
+        }
+
+        #[cfg(feature = "hex")]
+        #[test]
+        fn hex_rules_accept_borrowed_carriers() {
+            use super::super::{HexFixedAny, HexFixedLower};
+            let lower: Refined<&str, HexFixedLower<4>> = Refined::try_new("00ff").unwrap();
+            assert_eq!(*lower.as_inner(), "00ff");
+            let any: Refined<&str, HexFixedAny<4>> = Refined::try_new("00FF").unwrap();
+            assert_eq!(*any.as_inner(), "00FF");
+            let bad = Refined::<&str, HexFixedLower<4>>::try_new("00FF").unwrap_err();
+            assert_eq!(bad, StringError::BadChar { offset: 2 });
+            let bad_len = Refined::<&str, HexFixedLower<4>>::try_new("00f").unwrap_err();
+            assert_eq!(bad_len, StringError::BadHexLength { actual: 3 });
+        }
+
+        #[test]
+        fn compositions_stay_carrier_generic() {
+            type Label = crate::composition::And<LenChars<1, 5>, EachChar<AsciiDigit>>;
+            let ok: Refined<&str, Label> = Refined::try_new("42").unwrap();
+            assert_eq!(*ok.as_inner(), "42");
+        }
+    }
 
     refinement! {
         /// Macro-generated newtype for testing: short ASCII alnum
