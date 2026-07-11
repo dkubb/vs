@@ -7,6 +7,7 @@ pub mod date;
 pub mod datetime;
 #[cfg(feature = "decimal")]
 pub mod decimal;
+pub mod duration;
 pub mod float;
 pub mod net;
 pub mod numeric;
@@ -33,6 +34,9 @@ pub use datetime::{DateTimeAtLeast, DateTimeAtMost, DateTimeError, DateTimeInRan
 pub use decimal::ArbitraryDecimal;
 #[cfg(feature = "decimal")]
 pub use decimal::{DecimalError, DecimalInRange, DecimalPositive, DecimalPrecision, DecimalScale};
+#[cfg(feature = "proptest")]
+pub use duration::ArbitraryDuration;
+pub use duration::{DurationAtLeast, DurationAtMost, DurationError, DurationInRange};
 #[cfg(feature = "proptest")]
 pub use float::ArbitraryFloat;
 pub use float::{Finite, Float, FloatError, InClosedRange, NotInfinite, NotNan};
