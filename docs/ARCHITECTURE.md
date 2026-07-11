@@ -961,12 +961,24 @@ Library-supplied edges (each side condition compile-checked through
 | `LenChars<A, B>` | `LenChars<C, D>` | `C <= A && B <= D` |
 | `LenBytes<A, B>` | `LenBytes<C, D>` | `C <= A && B <= D` |
 | `LenItems<A, B>` | `LenItems<C, D>` | `C <= A && B <= D` |
+| `LenChars<A, B>` | `NonEmpty`       | `A >= 1`           |
+| `LenBytes<A, B>` | `NonEmpty`       | `A >= 1`           |
+| `And<A, B>`      | `And<A2, B2>`    | operand edges; all pure |
+| `AllItems<R>`    | `AllItems<W>`    | `R: Implies<W>`    |
+
+The `And` congruence's purity bounds are load-bearing (a
+canonicalising operand would re-canonicalise differently in the
+weaker composition — the same gate as the composition schemas and
+derived strategies); the congruence weakens BOTH operands, so
+single-component weakening of a predicate-fixed conjunction awaits a
+design round on degenerate identity edges (recorded in the `implies`
+module docs).
 
 The three-property implication contract, the irreflexivity requirement,
 and its reading against the const-generic family impls (where the
 degenerate same-parameters instantiation is a trivially valid
 containment, not a declared self-edge) are [IDEA.md](IDEA.md) §5.7; the
-contract discharge for all ten edges is documented in the `implies`
+contract discharge for every edge is documented in the `implies`
 module rustdoc, along with the edges deliberately *not* supplied
 (cross-shape strict/inclusive edges, `EqualTo` edges, transformer and
 composition edges) and the reasoning for each deferral.

@@ -23,6 +23,10 @@
 //! | `LenChars<A, B>` | `LenChars<C, D>` | `C <= A && B <= D` |
 //! | `LenBytes<A, B>` | `LenBytes<C, D>` | `C <= A && B <= D` |
 //! | `LenItems<A, B>` | `LenItems<C, D>` | `C <= A && B <= D` |
+//! | `LenChars<A, B>` | `NonEmpty` | `A >= 1` |
+//! | `LenBytes<A, B>` | `NonEmpty` | `A >= 1` |
+//! | `And<A, B>` | `And<A2, B2>` | operand edges; all pure |
+//! | `AllItems<R>` | `AllItems<W>` | `R: Implies<W>` |
 //!
 //! Each side condition is checked at compile time through the
 //! impl's [`Implies::VALID`] const: a `weaken` call whose
@@ -33,7 +37,7 @@
 //! # Contract discharge for the library edges
 //!
 //! IDEA §5.7 obliges every implication impl to establish three
-//! properties. For all ten edges above:
+//! properties. For the primitive edges above:
 //!
 //! 1. **Admissibility containment** — the side condition in the
 //!    table is exactly interval containment of the stronger rule's
@@ -65,8 +69,19 @@
 //!   `Within<C, D>` when `C <= N && N <= D`, ...). Clean but outside
 //!   §5.7's documented common cases (range and length narrowing);
 //!   deferred until dogfooding demands them.
-//! - **Transformer and composition edges** (`And`, `Or`, `All`,
-//!   `Trim<R>`, ...). Out of v1 scope per §5.7.
+//! - **Transformer edges** (`Trim<R>`, ...) and **`Or`/`All`/`Any`
+//!   composition edges**. Out of scope; `And` congruence over pure
+//!   operands is supplied (see below).
+//! - **Identity components in `And` congruence**. The congruence
+//!   edge weakens BOTH operands, so weakening only the length side
+//!   of `And<LenChars<3, 8>, EachChar<P>>` needs an
+//!   `EachChar<P>` → `EachChar<P>` edge, which §5.7's irreflexivity
+//!   rule forbids declaring. Numeric conjunctions weaken today
+//!   because every operand family has its own edge; predicate-fixed
+//!   conjunctions wait for a design round on degenerate family
+//!   edges (options: amend §5.7 to admit library-supplied identity
+//!   family edges, or a reflexive-or-implies helper trait, which
+//!   coherence currently blocks).
 //!
 //! # Irreflexivity
 //!
@@ -362,6 +377,97 @@ impl<const A: usize, const B: usize, const C: usize, const D: usize> Implies<Len
     );
 }
 
+// ─── Cross-family edges. ──────────────────────────────────────────
+
+/// A char floor of at least one implies non-emptiness. Both rules
+/// are pure predicates over the same carriers, so properties 2 and 3
+/// hold trivially; property 1 is `chars >= A >= 1 ⇒ not empty`.
+impl<const A: usize, const B: usize> Implies<crate::primitive::NonEmpty> for LenChars<A, B> {
+    const VALID: () = assert!(A >= 1, "NonEmpty requires the char floor to be at least 1");
+}
+
+/// A byte floor of at least one implies non-emptiness. Same
+/// discharge as the `LenChars` edge: `bytes >= A >= 1 ⇒ not empty`.
+impl<const A: usize, const B: usize> Implies<crate::primitive::NonEmpty> for LenBytes<A, B> {
+    const VALID: () = assert!(A >= 1, "NonEmpty requires the byte floor to be at least 1");
+}
+
+// ─── Composition congruence. ──────────────────────────────────────
+
+/// Componentwise congruence: `And<A, B>` implies `And<A2, B2>` when
+/// each operand implies its counterpart — restricted to PURE
+/// operands on both sides.
+///
+/// # Contract discharge
+///
+/// For pure operands, `And`'s admitted set is the plain intersection
+/// and `refine` is the identity on it, so:
+///
+/// 1. `adm(A) ∩ adm(B) ⊆ adm(A2) ∩ adm(B2)` follows componentwise
+///    from the operand edges' property 1;
+/// 2. ranges equal admitted sets (purity), so range containment is
+///    property 1 again;
+/// 3. no rule involved canonicalises or has re-run-observable
+///    behaviour.
+///
+/// The purity bounds are load-bearing, not conservative: with a
+/// canonicalising operand, `And<A, B>::refine = B ∘ A` and the
+/// weaker composition re-canonicalises with `A2`, whose output can
+/// differ from `A`'s — `B2` then judges a value the source proof
+/// never covered. The same gate protects the composition schemas
+/// and derived strategies.
+///
+/// The nested `VALID` references force each operand edge's own side
+/// condition at monomorphisation, so an invalid componentwise
+/// widening stays a compile error:
+///
+/// ```compile_fail
+/// use whittle_core::{And, Refined};
+/// use whittle_core::primitive::{AtLeast, Within};
+///
+/// let r: Refined<i32, And<Within<10, 20>, AtLeast<15>>> =
+///     Refined::try_new(18).unwrap();
+/// // error[E0080]: Within widening requires the target range to
+/// // contain the source range (60 > 20 is fine, but 12 > 10 is a
+/// // floor RAISE on the left operand).
+/// let _bad: Refined<i32, And<Within<12, 60>, AtLeast<10>>> = r.weaken();
+/// ```
+impl<A, B, A2, B2> Implies<crate::And<A2, B2>> for crate::And<A, B>
+where
+    A: Implies<A2> + crate::PureFilter,
+    B: Implies<B2> + crate::PureFilter,
+    A2: crate::PureFilter,
+    B2: crate::PureFilter,
+{
+    // Tuple destructuring (rather than two statements) forces both
+    // operand edges' side conditions without tripping the
+    // path-statement lint.
+    const VALID: () = {
+        let ((), ()) = (<A as Implies<A2>>::VALID, <B as Implies<B2>>::VALID);
+    };
+}
+
+/// Element-wise congruence: `AllItems<R>` implies `AllItems<W>` when
+/// `R` implies `W` — no purity restriction.
+///
+/// # Contract discharge
+///
+/// 1. A vector is admitted by `AllItems<R>` when every element is
+///    admitted by `R`; the operand edge's property 1 lifts pointwise.
+/// 2. `AllItems<R>`'s carried vectors hold elements in
+///    `range(R::refine)`, which the operand edge's property 2 places
+///    inside `range(W::refine)`; a vector of `W`-range elements is
+///    in `range(AllItems<W>::refine)`.
+/// 3. `AllItems<W>`'s only observable behaviour is per-element
+///    accept/reject plus the canonicalisation already covered by
+///    property 2, inherited from the operand edge.
+impl<R, W> Implies<crate::primitive::AllItems<W>> for crate::primitive::AllItems<R>
+where
+    R: Implies<W>,
+{
+    const VALID: () = <R as Implies<W>>::VALID;
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -373,6 +479,7 @@ mod tests {
     use crate::primitive::{
         AtLeast, AtMost, GreaterThan, LenBytes, LenChars, LenItems, LessThan, Within,
     };
+    use crate::rule::Rule;
     use alloc::string::{String, ToString as _};
     use alloc::vec;
 
@@ -407,6 +514,62 @@ mod tests {
         let r: Refined<i32, Within<10, 20>> = Refined::try_new(10).unwrap();
         let same: Refined<i32, Within<10, 20>> = r.weaken();
         assert_eq!(*same.as_inner(), 10);
+    }
+
+    // ─── Cross-family and congruence edges. ──────────────────────
+
+    #[test]
+    fn weaken_len_chars_floor_to_non_empty() {
+        use crate::primitive::NonEmpty;
+        let sized: Refined<String, LenChars<3, 8>> = Refined::try_new("abcd".to_string()).unwrap();
+        let non_empty: Refined<String, NonEmpty> = sized.weaken();
+        assert_eq!(non_empty.as_inner(), "abcd");
+        // Extensional check: the weaker rule accepts the carried
+        // value on a fresh run.
+        assert!(<NonEmpty as Rule<String>>::accepts(
+            non_empty.as_inner().clone()
+        ));
+    }
+
+    #[test]
+    fn weaken_len_bytes_floor_to_non_empty() {
+        use crate::primitive::NonEmpty;
+        let sized: Refined<String, LenBytes<1, 16>> = Refined::try_new("é".to_string()).unwrap();
+        let non_empty: Refined<String, NonEmpty> = sized.weaken();
+        assert_eq!(non_empty.as_inner(), "é");
+    }
+
+    #[test]
+    fn weaken_and_congruence_componentwise() {
+        use crate::And;
+        // Both operands weaken along their own family edges; the
+        // congruence impl forces both side conditions.
+        let tight: Refined<i32, And<Within<10, 20>, AtLeast<15>>> = Refined::try_new(18).unwrap();
+        let wide: Refined<i32, And<Within<0, 100>, AtLeast<10>>> = tight.weaken();
+        assert_eq!(*wide.as_inner(), 18);
+        // Extensional check on the weaker composition.
+        assert!(<And<Within<0, 100>, AtLeast<10>> as crate::Rule<i32>>::accepts(18));
+    }
+
+    #[test]
+    fn weaken_and_congruence_string_operands() {
+        use crate::And;
+        // String-family conjunction: both operands are pure and
+        // carry their own edges (LenChars family + cross-family
+        // NonEmpty), so the conjunction weakens componentwise.
+        let tight: Refined<String, And<LenChars<3, 8>, LenBytes<3, 32>>> =
+            Refined::try_new("abcd".to_string()).unwrap();
+        let wide: Refined<String, And<LenChars<1, 10>, LenBytes<1, 64>>> = tight.weaken();
+        assert_eq!(wide.as_inner(), "abcd");
+    }
+
+    #[test]
+    fn weaken_all_items_congruence_elementwise() {
+        use crate::primitive::AllItems;
+        let tight: Refined<alloc::vec::Vec<i32>, AllItems<Within<10, 20>>> =
+            Refined::try_new(vec![10, 15, 20]).unwrap();
+        let wide: Refined<alloc::vec::Vec<i32>, AllItems<Within<0, 100>>> = tight.weaken();
+        assert_eq!(wide.as_inner(), &[10, 15, 20]);
     }
 
     #[test]
