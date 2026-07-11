@@ -125,8 +125,12 @@ Whittle is a single-purpose library: it narrows state spaces and carries
 proofs of narrowing. It does not provide HTTP frameworks, serialization
 formats, database adapters, or any other concern beyond the narrowing
 boundary itself. Optional Cargo features integrate Whittle with adjacent
-ecosystems (`serde`, `proptest`, `quickcheck`, `schemars`, `sqlx`) without
-adding any of those as required dependencies.
+ecosystems without adding any of those as required dependencies.
+[Amended 2026-07-11: the shipped feature set is `serde`, `proptest`,
+`hex`, `unicode`, `decimal`, `chrono`, `url`, and `regex`. `quickcheck`,
+`schemars`, and `sqlx` — named as targets in the original text — remain
+deferred integrations with consumer-demand triggers (ARCHITECTURE
+§15.6); naming them here is not a conformance claim.]
 
 The library makes no compile-time proof-discharge claims. Every invariant
 Whittle carries is enforced by runtime validation at construction.
@@ -165,7 +169,11 @@ The product model contains these concepts:
 - implication edge;
 - implication contract;
 - declarative refinement macro;
-- derive macro for refined newtypes;
+- derive macro for refined newtypes [Amended 2026-07-11: the
+  declarative `refinement!` form is the shipped realisation of the
+  macro requirement; a separate derive-position form has no consumer
+  and is not planned unless attribute-position generation is forced
+  by one];
 - reflectable schema;
 - property strategy;
 - library-supplied rule (numeric, string-grammar, collection, decimal,
@@ -223,10 +231,12 @@ every library-supplied rule; user-defined rules SHOULD discharge it
 by property test as well.
 
 Pure-predicate rules MAY be marked by an additional trait (named
-`PureFilter` in the architecture document) so schema composition can
-exploit the information-preserving property. Future external consumers
-such as codec inversion or JSON Schema generation MAY use the same
-marker. The kernel does not require this marker.
+`PureFilter` in the architecture document) so derived integrations can
+exploit the information-preserving property; the shipped consumers are
+schema composition and the Section 5.11 conjunction-strategy gate.
+Future external consumers such as codec inversion or JSON Schema
+generation MAY use the same marker. The kernel does not require this
+marker.
 
 ### 5.2. Smart Constructor as the Only Construction Path
 
@@ -395,6 +405,12 @@ rule trait so invariants that depend on a runtime environment (a
 container, a configuration value, a precomputed state, an external
 authority) are expressible without escaping into ad-hoc code.
 
+[Conformance note 2026-07-11: not yet built. The design and its
+evidence trigger — the first dogfooding adoption reaching a genuine
+environment-dependent invariant, with one candidate site identified —
+are recorded in ARCHITECTURE §15.2. This section stays normative for
+the eventual shape; the deferral is deliberate, not an omission.]
+
 Contextual rules MUST distinguish two carrier shapes:
 
 - a **borrowed** carrier whose proof is tied to a specific borrowed
@@ -542,6 +558,21 @@ the destination once boundary-biased derivation proves equal-or-better
 per family; a schema constructor landing does not by itself require
 replacing that family with derived generation.]
 
+A derived strategy for a conjunction (`And`, `All`) MUST exist only
+when every operand is a pure filter, mirroring the schema-composition
+gate: a conjunction strategy validates candidates against individual
+operands, and a canonicalising operand can rewrite a validated
+candidate out of another operand's set, making the derived strategy
+emit inadmissible values. Absence of the impl is the required
+behaviour — the unsound derivation MUST be unrepresentable, not
+guarded at runtime. Disjunction strategies (`Or`, `Any`) carry no such
+restriction: their samples are re-narrowed by the composed rule at
+construction, so acceptance, not fixpoint stability, is the
+obligation. [Amended 2026-07-11: codified from an adversarial-review
+finding — the conjunction strategies originally lacked the purity
+bound their schema counterparts carried, and shipped canonicalising
+operands made them emit rejected values.]
+
 For rules with no structural description (opaque custom `refine`,
 contextual opacity), the library MUST NOT emit a default `Arbitrary`
 impl that uses rejection sampling. Users MAY provide a hand-written
@@ -580,6 +611,14 @@ The bidirectional codec story is REQUIRED for the `serde` integration
 (`Serialize` MUST be derivable transparently from the inner value's
 `Serialize`) and OPTIONAL for ad-hoc encode/decode pairs.
 
+When a serialization format cannot represent part of a rule's admitted
+set (JSON has no non-finite floats, so `NotNan`'s admitted infinities
+serialize as `null`), the round-trip law is scoped to the
+format-representable subset, and the rule's documentation MUST name
+the formats for which the law fails and the narrower rule whose
+admitted set the format can carry (`Finite` for JSON). [Amended
+2026-07-11: codified from an adversarial-review finding.]
+
 ### 5.13. Bounded Inputs
 
 Inputs that flow through the narrowing morphism MUST be subject to the
@@ -590,6 +629,17 @@ MUST result in a typed rejection, not silent truncation.
 This requirement applies recursively: a rule that narrows a collection
 MUST enforce both the collection's length bound and the per-element
 rule's bound.
+
+When construction canonicalises, a declared size bound applies to the
+**canonical carried form** on every construction path — not only to
+the raw ingress form. A canonicalisation that expands its input
+(percent-encoding, punycode) can otherwise carry a value over the
+declared bound, and the serialized canonical form would be rejected by
+the type's own deserializer, breaking the Section 5.12 round-trip law.
+A pre-parse cap on raw ingress MAY additionally exist as a
+resource-exhaustion guard (Section 7), but it does not discharge this
+requirement. [Amended 2026-07-11: codified from an adversarial-review
+finding — the HTTP URL cap originally ran only on raw ingress.]
 
 ### 5.14. Testability
 
