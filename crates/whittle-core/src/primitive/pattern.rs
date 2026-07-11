@@ -9,10 +9,13 @@
 //!
 //! `Pattern` is **always a whole-string match**: a candidate is
 //! admissible only when the regex matches the entire input, even if the
-//! pattern was written without `^`/`$` anchors (the rule enforces the
-//! full span itself). Anchored patterns are accepted too; the explicit
-//! span check is belt-and-suspenders and makes unanchored patterns
-//! behave identically.
+//! pattern was written without `^`/`$` anchors. The rule compiles
+//! `\A(?:RE)\z` — the pattern wrapped in a non-capturing group between
+//! absolute anchors — so admissibility is membership in the anchored
+//! language itself. `\A`/`\z` are unaffected by an embedded `(?m)`
+//! flag, and the group makes the anchors bind an entire alternation
+//! (`a|ab` admits `"ab"`; a leftmost-first search plus span check would
+//! commit to the `a` branch and wrongly reject it).
 //!
 //! This rule needs `std` (for the regex crate and the keyed compile
 //! cache) and the nightly `adt_const_params` / `unsized_const_params`
@@ -95,13 +98,18 @@ impl core::error::Error for PatternError {}
 /// Each distinct `RE` const generic is its own monomorphization of
 /// `Pattern<RE>`, but Rust offers no per-monomorphization `static`, so a
 /// single keyed global serves every instantiation. The key is the
-/// `&'static str` pattern itself; the value is a `&'static Regex` leaked
-/// from a `Box` so the borrow outlives the lock guard.
+/// `&'static str` pattern itself; the value is the **anchored** compiled
+/// form `\A(?:RE)\z` as a `&'static Regex` leaked from a `Box` so the
+/// borrow outlives the lock guard.
 type Cache = OnceLock<Mutex<HashMap<&'static str, &'static Regex>>>;
 static CACHE: Cache = OnceLock::new();
 
-/// Return the compiled `Regex` for `re`, compiling and caching it on
-/// first use.
+/// Return the compiled whole-string `Regex` for `re` — the anchored
+/// form `\A(?:re)\z` — compiling and caching it on first use.
+///
+/// Wrapping a valid pattern in `\A(?:...)\z` always yields a valid
+/// pattern, so the [`pattern!`](crate::pattern) macro's compile-time
+/// validation of the raw `RE` covers the anchored form too.
 ///
 /// # Panics
 ///
@@ -118,8 +126,10 @@ fn compiled(re: &'static str) -> &'static Regex {
     if let Some(found) = map.get(re) {
         return found;
     }
+    let anchored = std::format!(r"\A(?:{re})\z");
     let compiled: &'static Regex = Box::leak(Box::new(
-        Regex::new(re).expect("malformed regex in `Pattern<RE>`; use `pattern!` to validate it"),
+        Regex::new(&anchored)
+            .expect("malformed regex in `Pattern<RE>`; use `pattern!` to validate it"),
     ));
     map.insert(re, compiled);
     compiled
@@ -130,14 +140,16 @@ impl<const RE: &'static str> Rule<String> for Pattern<RE> {
 
     #[inline]
     fn refine(raw: String) -> Result<String, Self::Error> {
-        let re = compiled(RE);
-        // Whole-string semantics: a match must span the entire input.
-        // `find` returns the leftmost match; requiring it to start at 0
-        // and end at `raw.len()` rejects prefix/substring matches even
-        // when `RE` itself is unanchored.
-        match re.find(&raw) {
-            Some(m) if m.start() == 0 && m.end() == raw.len() => Ok(raw),
-            _ => Err(PatternError::NoMatch),
+        // Whole-string semantics: the cached regex is the anchored form
+        // `\A(?:RE)\z`, so a match IS a full-span match. Anchoring the
+        // compiled pattern (rather than span-checking a leftmost-first
+        // `find`) keeps admissibility equal to membership in the
+        // anchored language: `a|ab` admits `"ab"` even though the
+        // leftmost-first match would commit to the `a` branch.
+        if compiled(RE).is_match(&raw) {
+            Ok(raw)
+        } else {
+            Err(PatternError::NoMatch)
         }
     }
 }
@@ -155,8 +167,8 @@ impl<const RE: &'static str> SchemaRule<String> for Pattern<RE> {
     /// The pattern IS the fragment: the schema carries `RE` itself
     /// ([`SchemaView::Regex`](crate::schema::SchemaView::Regex)), and
     /// the node's whole-string denotation
-    /// is exactly `refine`'s full-span check — no anchoring is lost
-    /// in the schema. Membership of a `Regex` node is
+    /// is exactly `refine`'s anchored language `\A(?:RE)\z` — no
+    /// anchoring is lost in the schema. Membership of a `Regex` node is
     /// undecidable inside the kernel (deciding it needs the regex
     /// engine), so the string boundary fold yields no candidates for
     /// it — `refine` stays the only decision procedure, and the
@@ -244,21 +256,42 @@ mod tests {
     #[test]
     fn rejects_prefix_only_match() {
         // `[0-9]+` matches the `12` prefix of `12x`, but not the whole
-        // string. The whole-string span check must reject it, covering
-        // the `_ => Err(..)` arm reached via a `Some(m)` that fails the
-        // span guard.
+        // string: `\A(?:[0-9]+)\z` has no match, so the input is
+        // rejected.
         let result: Result<Refined<String, Digits>, _> = Refined::try_new("12x".to_string());
         assert_eq!(result.unwrap_err(), PatternError::NoMatch);
     }
 
     #[test]
     fn rejects_suffix_only_match() {
-        // `[0-9]+` matches the `12` *suffix* of `x12`, so the leftmost
-        // match starts at offset 1, not 0. This fails the first operand
-        // of the `m.start() == 0 && ..` span guard, covering the branch
-        // that `rejects_prefix_only_match` (which fails the *second*
-        // operand) does not.
+        // `[0-9]+` matches the `12` *suffix* of `x12`; the anchored
+        // form requires the match to begin at the start of the input,
+        // so the input is rejected.
         let result: Result<Refined<String, Digits>, _> = Refined::try_new("x12".to_string());
+        assert_eq!(result.unwrap_err(), PatternError::NoMatch);
+    }
+
+    #[test]
+    fn admits_every_alternation_branch_regardless_of_order() {
+        // Regression: with leftmost-first `find` + span check, the
+        // `a|ab`-shaped alternation committed to the shorter branch
+        // and wrongly rejected `"ab"` — admissibility depended on
+        // alternation order. The anchored form `\A(?:a|ab)\z` admits
+        // the whole language.
+        type Scheme = Pattern<r"http|https">;
+        let http: Refined<String, Scheme> = Refined::try_new("http".to_string()).unwrap();
+        assert_eq!(http.as_inner(), "http");
+        let https: Refined<String, Scheme> = Refined::try_new("https".to_string()).unwrap();
+        assert_eq!(https.as_inner(), "https");
+    }
+
+    #[test]
+    fn rejects_multiline_flag_escape() {
+        // `(?m)` makes `^`/`$` match at line boundaries, but the
+        // anchored form's `\A`/`\z` are unaffected by the flag, so a
+        // payload smuggling content after a newline is still rejected.
+        type Line = Pattern<r"(?m)^abc$">;
+        let result: Result<Refined<String, Line>, _> = Refined::try_new("abc\nevil".to_string());
         assert_eq!(result.unwrap_err(), PatternError::NoMatch);
     }
 

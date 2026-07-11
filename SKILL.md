@@ -294,8 +294,9 @@ Pattern (`crates/whittle-core/src/primitive/pattern.rs`, `Rule<String>`,
 returns `PatternError`; behind the `regex` Cargo feature):
 
 - `Pattern<const RE: &'static str>` — admits a `String` only when the
-  regex `RE` matches the **whole** input (the rule enforces a full-span
-  match, so anchors are optional). The pattern rides in the type as a
+  regex `RE` matches the **whole** input (the rule compiles the
+  anchored form `\A(?:RE)\z`, so anchors are optional and an embedded
+  `(?m)` cannot widen the match). The pattern rides in the type as a
   `&'static str` const generic. Single error variant:
   `PatternError::NoMatch` (opaque — it carries neither the pattern nor
   the input). Prefer the `pattern!(r"...")` macro over a hand-written

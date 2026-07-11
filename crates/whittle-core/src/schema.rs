@@ -2426,7 +2426,8 @@ fn fmt_schema_at(
             f.write_str(")")
         }
         // "whole string" is part of the denotation, not decoration:
-        // the node admits exactly the full-span matches.
+        // the node admits exactly the anchored language `\A(?:RE)\z`
+        // that `Pattern::refine` decides.
         SchemaRepr::Regex(pattern) => write!(f, "whole string matches /{pattern}/"),
         SchemaRepr::Enumerated(labels) => {
             f.write_str("one of ")?;
