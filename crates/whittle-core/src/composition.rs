@@ -830,7 +830,17 @@ impl_any_deserialize_for_arity!(R1, R2, R3, R4, R5, R6, R7, R8);
 // ─── Transformer stability. If both operands are stable under a
 //      transformation, the composition's admissible region is the
 //      intersection / union of regions that are each stable, so the
-//      composition is stable too. ──────────────────────────────────
+//      composition is stable too.
+//
+//      That argument relies on the operands being PURE (the
+//      composition's carried set is then the plain intersection /
+//      union of the operands' sets). A canonicalising rule that
+//      satisfies the marker's set-stability letter could still
+//      compose into an `And` whose CARRIED set is not stable —
+//      unreachable with library rules, because transformers never
+//      implement the `StableUnder*` markers, but downstream
+//      implementers composing custom canonicalising rules must
+//      discharge the composed stability themselves. ────────────────
 
 impl<A, B> StableUnderTrim for And<A, B>
 where

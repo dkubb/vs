@@ -347,6 +347,17 @@ impl core::error::Error for NumericError {}
 /// platform whose pointer width exceeds 128 bits, which does not
 /// exist; the impl panics in that case rather than carrying a
 /// permanently-dead error path through every `Rule::refine` site.
+///
+/// # Implementor obligation
+///
+/// `from_i128(x.into_i128()) == Ok(x)` MUST hold for every carrier
+/// value `x` — the widening round-trip is lossless and identical.
+/// `Not` / `Xor` implement `PureFilter` unconditionally because
+/// their accept path returns exactly this round-trip of the input,
+/// and the `Implies` module's admissibility-preservation arguments
+/// compare bounds in the widened domain; a lossy implementation
+/// would silently falsify both. Every library-supplied impl
+/// satisfies the law by construction (plain integer widening).
 pub trait Numeric: Sized + 'static {
     /// Smallest value representable by this carrier, widened to
     /// `i128`.

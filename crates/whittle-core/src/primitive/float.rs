@@ -392,6 +392,15 @@ impl core::error::Error for FloatError {}
 
 /// Reject NaN; admit anything else (including the infinities).
 ///
+/// # Serialization formats without non-finite values
+///
+/// The admitted set includes `±inf`, which JSON cannot represent:
+/// `serde_json` serializes non-finite floats as `null`, and this
+/// type's own deserializer then rejects the `null` — the round-trip
+/// law holds only for the finite subset. For JSON-facing types use
+/// [`Finite`], whose admitted set is exactly the JSON-representable
+/// one.
+///
 /// # Examples
 ///
 /// ```
@@ -421,6 +430,14 @@ impl<F: Float> Rule<F> for NotNan {
 }
 
 /// Reject `±INF`; admit NaN and every finite value.
+///
+/// # Serialization formats without non-finite values
+///
+/// The admitted set includes NaN, which JSON cannot represent:
+/// `serde_json` serializes it as `null`, and this type's own
+/// deserializer then rejects the `null` — the round-trip law holds
+/// only for the finite subset. For JSON-facing types use [`Finite`],
+/// whose admitted set is exactly the JSON-representable one.
 ///
 /// # Examples
 ///
@@ -496,9 +513,19 @@ impl<F: Float> Rule<F> for Finite {
 /// permit `f64` const-generic parameters. To express `0.0..=1.0`,
 /// write `InClosedRange<0, 1, 1, 1>`. Endpoints are compared after
 /// converting `(num, den)` to the same float type as the value,
-/// which keeps the rule cheap and free of platform-dependent
-/// rounding for the typical small-integer endpoints. NaN inputs are
-/// rejected before the bound check.
+/// which keeps the rule cheap and deterministic for the typical
+/// small-integer endpoints. NaN inputs are rejected before the bound
+/// check.
+///
+/// When the exact ratio is not representable in the carrier, each
+/// endpoint rounds to the carrier's nearest representable value, so
+/// the realized interval can be WIDER than the declared rational one
+/// — the failure direction is admit-side (a value just outside the
+/// declared bound may be admitted), never a reject of a declared-
+/// admissible value's representable neighbour. Rounding is monotone,
+/// so a validly ordered declared range never becomes empty. Users
+/// needing exact bounds at the limits of the carrier's precision
+/// should choose endpoints representable in that carrier.
 ///
 /// # Examples
 ///

@@ -599,11 +599,12 @@ mod tests {
         /// string is still admissible under the inner rule. Every
         /// emitted value must be trim-equal to itself.
         ///
-        /// `Trim<NonEmpty>` is **not** tested directly: `NonEmpty`'s
-        /// strategy can emit whitespace-only strings, which trim
-        /// to empty and then fail the inner rule. The contract on
-        /// `Trim<R>::arbitrary_strategy` requires `R`'s output to
-        /// be trim-invariant — alphanumeric inputs satisfy that.
+        /// `Trim<NonEmpty>` has no strategy to test: `NonEmpty` does
+        /// not implement `StableUnderTrim` (its strategy could emit
+        /// whitespace-only strings, which trim to empty and fail the
+        /// inner rule), so `Trim<NonEmpty>: ArbitraryRule` is a
+        /// compile error — the type system forbids the hazardous
+        /// configuration rather than leaving it untested.
         #[test]
         fn trim_arbitrary_is_canonical(
             value in proptest::arbitrary::any::<

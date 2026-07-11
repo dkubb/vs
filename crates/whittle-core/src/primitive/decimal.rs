@@ -219,7 +219,12 @@ impl<const S: u8> Rule<Decimal> for DecimalScale<S> {
 ///
 /// Precision is the count of significant digits in the **stored**
 /// unscaled mantissa (as `rust_decimal` keeps it — it does not strip
-/// trailing zeros), matching SQL `DECIMAL(P, S)` storage:
+/// trailing zeros). This mantissa-digit count is NOT SQL's
+/// `DECIMAL(P, S)` precision: SQL requires `P >= S` (storing `0.001`
+/// needs `P >= 3`), while this rule admits `0.001` at `P = 1`
+/// because leading zeros contribute nothing to the mantissa. To
+/// mirror a SQL column, compose `DecimalPrecision<P>` with
+/// `DecimalScale<S>` and choose `P`/`S` per the column definition:
 ///
 /// - `Decimal::ZERO` is treated as 0 significant digits — admitted
 ///   for every `P`.

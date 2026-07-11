@@ -17,7 +17,13 @@ use alloc::string::String;
 use crate::rule::ArbitraryRule;
 use crate::rule::Rule;
 
-/// String is a normalized, forward-slash-segmented relative path.
+/// String is a forward-slash-segmented relative path with no `..`
+/// and no empty segments.
+///
+/// The rule is a pure filter, not a normaliser: `./` no-op segments
+/// pass through verbatim, so `a/./b` and `a/b` are both admitted as
+/// distinct carrier values. Callers that need one canonical
+/// representative per path must normalise before construction.
 ///
 /// A path is admissible when **all** of the following hold:
 ///

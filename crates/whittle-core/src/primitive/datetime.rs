@@ -64,8 +64,12 @@ const fn datetime_from_epoch_secs(secs_since_epoch: i64) -> DateTime<Utc> {
         .expect("datetime bound out of chrono::DateTime<Utc> range")
 }
 
-/// Reject datetimes strictly before `MIN_SECS_SINCE_EPOCH` (as
-/// `DateTime::<Utc>::timestamp`).
+/// Reject datetimes strictly before the instant
+/// `MIN_SECS_SINCE_EPOCH.000000000`.
+///
+/// The bound is the whole-second instant; comparison runs at the
+/// carrier's full nanosecond granularity, so a value inside the
+/// bound's second but before its `.0` nanosecond is rejected.
 ///
 /// `MIN_SECS_SINCE_EPOCH` must lie within `DateTime<Utc>`'s
 /// representable range — enforced at compile time via `const { ... }`.
@@ -114,7 +118,13 @@ impl<const MIN_SECS_SINCE_EPOCH: i64> Rule<DateTime<Utc>>
     }
 }
 
-/// Reject datetimes strictly after `MAX_SECS_SINCE_EPOCH`.
+/// Reject datetimes strictly after the instant
+/// `MAX_SECS_SINCE_EPOCH.000000000`.
+///
+/// The bound is the whole-second instant; comparison runs at the
+/// carrier's full nanosecond granularity, so a value inside the
+/// bound's second but carrying sub-second nanoseconds is already
+/// past the bound and is rejected.
 ///
 /// `MAX_SECS_SINCE_EPOCH` must lie within `DateTime<Utc>`'s
 /// representable range — enforced at compile time via `const { ... }`.
