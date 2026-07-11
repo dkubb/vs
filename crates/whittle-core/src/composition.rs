@@ -1187,16 +1187,44 @@ impl_pure_filter_for_arity!(R1, R2, R3, R4, R5, R6, R7, R8);
 // generate the narrower shape (e.g. `EachChar<P>` provides the
 // alphabet, while `LenChars<N, N>` provides the exact length).
 //
+// `And` / `All` are bounded on `PureFilter`, exactly like their
+// `SchemaRule` impls: the cross-filter checks a candidate against one
+// operand BEFORE composition-order canonicalisation, so a
+// canonicalising operand can rewrite an accepted candidate out of the
+// other operand's set and the strategy would emit a value
+// `And::refine` rejects — the blanket `Arbitrary` impl then panics,
+// blaming a rule whose author did nothing wrong. The bound makes the
+// unsound strategy ABSENT rather than wrong (IDEA §5.11: strategies
+// MUST generate only admissible values). `Or` / `Any` / `MapErr` need
+// no bound: their samples are accepted (not merely fixed) by the
+// composed refine, and `try_new` re-canonicalises.
+//
 // `Or<A, B>` is the union of admissible regions; `prop_oneof!`
 // picks uniformly between the two sub-strategies.
 
+/// Admissible-by-construction strategy for a conjunction of pure
+/// filters.
+///
+/// The `PureFilter` bounds are load-bearing; a composition containing
+/// a canonicalising operand has no derived strategy:
+///
+/// ```compile_fail
+/// use whittle_core::{And, ArbitraryRule};
+/// use whittle_core::primitive::{AsciiAlphanumeric, EachChar, LenChars};
+/// use whittle_core::transform::Trim;
+///
+/// // error[E0277]: Trim<EachChar<AsciiAlphanumeric>> does not
+/// // implement PureFilter
+/// let _ = <And<LenChars<1, 1>, Trim<EachChar<AsciiAlphanumeric>>>
+///     as ArbitraryRule<String>>::arbitrary_strategy();
+/// ```
 #[cfg(feature = "proptest")]
 impl<T, E, A, B> ArbitraryRule<T> for And<A, B>
 where
     T: core::fmt::Debug + 'static,
     E: 'static,
-    A: ArbitraryRule<T> + Rule<T, Error = E>,
-    B: ArbitraryRule<T> + Rule<T, Error = E>,
+    A: ArbitraryRule<T> + Rule<T, Error = E> + PureFilter,
+    B: ArbitraryRule<T> + Rule<T, Error = E> + PureFilter,
     A::Strategy: 'static,
     B::Strategy: 'static,
 {
@@ -1345,8 +1373,12 @@ where
 // `All<(R1, R2, ..., RN)>` drives the leftmost rule's strategy and
 // filters each candidate through the remaining rules in order, the
 // same shape as `And<A, B>`'s strategy with one more level for each
-// extra operand. `Any<(R1, R2, ..., RN)>` is `prop_oneof!` over
-// each operand's strategy.
+// extra operand. The `PureFilter` bounds are load-bearing for the
+// same reason as `And`'s: the chain never re-runs R1 on the filtered
+// output, so a canonicalising operand could hand the blanket
+// `Arbitrary` impl a value `All::refine` rejects. `Any<(R1, R2, ...,
+// RN)>` is `prop_oneof!` over each operand's strategy and needs no
+// bound.
 
 #[cfg(feature = "proptest")]
 macro_rules! impl_all_arbitrary_for_arity {
@@ -1356,9 +1388,9 @@ macro_rules! impl_all_arbitrary_for_arity {
         where
             T: core::fmt::Debug + 'static,
             E: 'static,
-            $First: ArbitraryRule<T> + Rule<T, Error = E>,
+            $First: ArbitraryRule<T> + Rule<T, Error = E> + PureFilter,
             $First::Strategy: 'static,
-            $($Rest: Rule<T, Error = E>,)+
+            $($Rest: Rule<T, Error = E> + PureFilter,)+
         {
             type Strategy = proptest::strategy::BoxedStrategy<T>;
 
