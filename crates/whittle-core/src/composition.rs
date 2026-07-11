@@ -1643,6 +1643,33 @@ mod tests {
     }
 
     #[test]
+    fn and_surfaces_the_left_error_when_both_operands_reject() {
+        // Both operands reject "a-b": the length rule with
+        // `CharCountOutOfRange { actual: 3 }`, the character rule
+        // with `BadChar { offset: 1 }`. `And` runs A then B, so the
+        // LEFT error must surface — distinguishable errors pin the
+        // evaluation order, which same-error fixtures cannot.
+        type Ident = And<LenChars<5, 10>, EachChar<IdentChar>>;
+        let result: Result<Refined<String, Ident>, _> = Refined::try_new("a-b".to_string());
+        assert_eq!(
+            result.unwrap_err(),
+            StringError::CharCountOutOfRange { actual: 3 },
+        );
+    }
+
+    #[test]
+    fn and_threads_the_left_canonical_output_into_the_right_operand() {
+        // `And<A, B>` is `B ∘ A`: B must receive A's canonicalised
+        // output, not the raw input. `LenChars<1, 1>` rejects the raw
+        // " a " (3 chars) but accepts the trimmed "a", so this test
+        // fails both for a swapped evaluation order and for a mutant
+        // that feeds the raw input to B.
+        type Trimmed = And<crate::transform::Trim<crate::primitive::NonEmpty>, LenChars<1, 1>>;
+        let r: Refined<String, Trimmed> = Refined::try_new(" a ".to_string()).unwrap();
+        assert_eq!(r.as_inner(), "a");
+    }
+
+    #[test]
     fn map_err_preserves_acceptance_and_maps_left_failure() {
         let ok: Refined<String, CodeRule> = Refined::try_new("A1z".to_string()).unwrap();
         assert_eq!(ok.as_inner(), "A1z");
@@ -1690,6 +1717,32 @@ mod tests {
         let err: [NumericError; 2] = result.unwrap_err();
         assert_eq!(err[0], NumericError::OutOfRange { value: 50 });
         assert_eq!(err[1], NumericError::OutOfRange { value: 50 });
+    }
+
+    #[test]
+    fn or_reports_distinguishable_failures_in_operand_order() {
+        // The numeric both-reject fixture puts the SAME error in both
+        // slots, so it cannot pin slot order. These operands produce
+        // different errors for one input: index 0 must hold the left
+        // rule's error, index 1 the right rule's.
+        type Either = Or<LenChars<5, 10>, EachChar<IdentChar>>;
+        let result: Result<Refined<String, Either>, _> = Refined::try_new("a-b".to_string());
+        let err: [StringError; 2] = result.unwrap_err();
+        assert_eq!(err[0], StringError::CharCountOutOfRange { actual: 3 });
+        assert_eq!(err[1], StringError::BadChar { offset: 1 });
+    }
+
+    #[test]
+    fn any_reports_distinguishable_failures_in_declaration_order() {
+        // Same slot-order pinning for the n-ary form: three operands,
+        // three different errors for one input, each index asserted.
+        use crate::primitive::{AsciiDigit, FirstChar};
+        type R = Any<(LenChars<5, 10>, EachChar<IdentChar>, FirstChar<AsciiDigit>)>;
+        let result: Result<Refined<String, R>, _> = Refined::try_new("a-b".to_string());
+        let err: [StringError; 3] = result.unwrap_err();
+        assert_eq!(err[0], StringError::CharCountOutOfRange { actual: 3 });
+        assert_eq!(err[1], StringError::BadChar { offset: 1 });
+        assert_eq!(err[2], StringError::BadFirstChar);
     }
 
     #[test]

@@ -512,6 +512,28 @@ mod tests {
     }
 
     #[test]
+    fn refine_rejects_username_only_userinfo() {
+        // The userinfo predicate is a disjunction (non-empty username
+        // OR present password); a both-sides fixture cannot tell it
+        // from a conjunction. Username without password exercises the
+        // first operand alone.
+        let parsed = Url::parse("https://user@example.com/").unwrap();
+        let error = Refined::<Url, HttpUrl>::try_new(parsed).unwrap_err();
+        assert_eq!(error, HttpUrlError::HasUserinfo);
+    }
+
+    #[test]
+    fn refine_rejects_password_only_userinfo() {
+        // Password without username exercises the second operand of
+        // the userinfo disjunction alone.
+        let parsed = Url::parse("https://:pass@example.com/").unwrap();
+        assert_eq!(parsed.username(), "");
+        assert_eq!(parsed.password(), Some("pass"));
+        let error = Refined::<Url, HttpUrl>::try_new(parsed).unwrap_err();
+        assert_eq!(error, HttpUrlError::HasUserinfo);
+    }
+
+    #[test]
     fn refine_accepts_empty_userinfo_which_the_parser_normalizes_away() {
         // `http://@host` carries an empty userinfo. The WHATWG parser
         // drops it, so the carried `Url` has no userinfo and the

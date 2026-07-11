@@ -1636,6 +1636,37 @@ mod tests {
     }
 
     #[test]
+    fn within_const_constructors_accept_at_exact_bounds() {
+        // The const constructors are a separate code path from
+        // `Rule::refine`, so the inclusive-bounds test through
+        // `try_new` does not cover them. Interior values cannot
+        // distinguish `widened < MIN` from `widened <= MIN` (or the
+        // MAX twin); constructing at exactly MIN and MAX does, for
+        // one signed and one unsigned carrier.
+        const I8_MIN: Refined<i8, Within<-10, 10>> = match Within::<-10, 10>::try_new_i8(-10) {
+            Ok(value) => value,
+            Err(_) => panic!("MIN is admissible"),
+        };
+        const I8_MAX: Refined<i8, Within<-10, 10>> = match Within::<-10, 10>::try_new_i8(10) {
+            Ok(value) => value,
+            Err(_) => panic!("MAX is admissible"),
+        };
+        const U16_MIN: Refined<u16, Within<100, 599>> = match Within::<100, 599>::try_new_u16(100) {
+            Ok(value) => value,
+            Err(_) => panic!("MIN is admissible"),
+        };
+        const U16_MAX: Refined<u16, Within<100, 599>> = match Within::<100, 599>::try_new_u16(599) {
+            Ok(value) => value,
+            Err(_) => panic!("MAX is admissible"),
+        };
+
+        assert_eq!(*I8_MIN.as_inner(), -10_i8);
+        assert_eq!(*I8_MAX.as_inner(), 10_i8);
+        assert_eq!(*U16_MIN.as_inner(), 100_u16);
+        assert_eq!(*U16_MAX.as_inner(), 599_u16);
+    }
+
+    #[test]
     fn within_const_constructors_reject_supported_numeric_carriers() {
         assert_eq!(
             Within::<-10, 10>::try_new_i8(11).unwrap_err(),
