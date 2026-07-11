@@ -189,26 +189,61 @@ crate::deserialize_rule! {
 
 // ─── `ArbitraryRule` impl. ────────────────────────────────────────
 
+/// Strip the outermost `^`/`$` anchors from `re`, if present.
+///
+/// A leading `^` is always a real anchor (an escaped literal caret
+/// starts with `\`, so `strip_prefix` never fires on it). A trailing
+/// `$` is a real anchor only when preceded by an even run of
+/// backslashes; `[0-9]+\$` ends in the escaped *literal* dollar, and
+/// stripping it would leave the dangling-backslash pattern `[0-9]+\`,
+/// which is not a regex at all.
+#[cfg(feature = "proptest")]
+fn strip_outer_anchors(re: &str) -> &str {
+    let re = re.strip_prefix('^').unwrap_or(re);
+    match re.strip_suffix('$') {
+        Some(stripped)
+            if stripped
+                .chars()
+                .rev()
+                .take_while(|&c| c == '\\')
+                .count()
+                .is_multiple_of(2) =>
+        {
+            stripped
+        }
+        _ => re,
+    }
+}
+
 #[cfg(feature = "proptest")]
 impl<const RE: &'static str> ArbitraryRule<String> for Pattern<RE> {
     type Strategy = proptest::strategy::BoxedStrategy<String>;
 
+    /// # Panics
+    ///
+    /// Panics when `RE` still contains anchors *inside* the pattern
+    /// after the outer pair is stripped (for example `^a$|^b$`):
+    /// proptest's `string_regex` cannot generate from zero-width
+    /// anchors. Rewrite the pattern with a single outer anchor pair
+    /// over an alternation group (`^(?:a|b)$`) — the admitted language
+    /// is identical and the strategy exists.
     #[inline]
     fn arbitrary_strategy() -> Self::Strategy {
         use proptest::strategy::Strategy as _;
         // proptest's `string_regex` rejects zero-width anchors
         // (`^`/`$`) with "anchors/boundaries not supported for string
-        // generation". Strip a leading `^` and trailing `$` before
-        // handing the pattern to the generator: because `Pattern` is a
-        // whole-string match, the generated language is exactly the
-        // anchored language, so dropping the anchors is sound and the
-        // generated values still satisfy `Pattern::<RE>::refine`. (The
-        // blanket `Arbitrary` impl's `expect` would panic if any
-        // generated value drifted out of the admissible set.)
-        let unanchored = RE.strip_prefix('^').unwrap_or(RE);
-        let unanchored = unanchored.strip_suffix('$').unwrap_or(unanchored);
-        proptest::string::string_regex(unanchored)
-            .expect("pattern is a valid regex for string generation once anchors are stripped")
+        // generation". Strip the outermost anchor pair before handing
+        // the pattern to the generator: `refine` decides the anchored
+        // language `\A(?:RE)\z`, so the generated language is exactly
+        // the admitted one and the generated values still satisfy
+        // `Pattern::<RE>::refine`. (The blanket `Arbitrary` impl's
+        // `expect` would panic if any generated value drifted out of
+        // the admissible set.)
+        proptest::string::string_regex(strip_outer_anchors(RE))
+            .expect(
+                "pattern must be generatable once its outer anchors are stripped; \
+                 rewrite interior anchors as one outer pair over a group, e.g. `^(?:a|b)$`",
+            )
             .boxed()
     }
 }
@@ -349,6 +384,22 @@ mod tests {
     }
 
     #[cfg(feature = "proptest")]
+    #[test]
+    fn strip_outer_anchors_handles_real_and_escaped_anchors() {
+        use super::strip_outer_anchors;
+        // A plain outer pair is stripped.
+        assert_eq!(strip_outer_anchors(r"^abc$"), "abc");
+        // An escaped trailing dollar is a literal, not an anchor:
+        // stripping it would leave the dangling backslash `[0-9]+\`.
+        assert_eq!(strip_outer_anchors(r"[0-9]+\$"), r"[0-9]+\$");
+        // An escaped backslash before the dollar (`\\$`) leaves the
+        // dollar a real anchor again: even run of backslashes.
+        assert_eq!(strip_outer_anchors(r"a\\$"), r"a\\");
+        // An escaped leading caret is a literal and is preserved.
+        assert_eq!(strip_outer_anchors(r"\^a"), r"\^a");
+    }
+
+    #[cfg(feature = "proptest")]
     proptest::proptest! {
         /// Every value generated for `Refined<String, Name>` satisfies
         /// the anchored pattern over its whole span. Covers
@@ -361,6 +412,21 @@ mod tests {
             // Re-running the rule on the inner value must accept it.
             let inner = r.as_inner().clone();
             let again: Refined<String, Name> = Refined::try_new(inner).unwrap();
+            proptest::prop_assert_eq!(again.as_inner(), r.as_inner());
+        }
+
+        /// Regression: a pattern ending in the escaped literal `\$`
+        /// used to panic strategy construction (naive `strip_suffix`
+        /// corrupted it into a dangling-backslash pattern). The
+        /// strategy must construct and emit only admissible values.
+        #[test]
+        fn arbitrary_escaped_dollar_is_admissible(
+            r in proptest::arbitrary::any::<Refined<String, Pattern<r"[0-9]+\$">>>()
+        ) {
+            proptest::prop_assert!(r.as_inner().ends_with('$'));
+            let inner = r.as_inner().clone();
+            let again: Refined<String, Pattern<r"[0-9]+\$">> =
+                Refined::try_new(inner).unwrap();
             proptest::prop_assert_eq!(again.as_inner(), r.as_inner());
         }
     }
