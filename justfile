@@ -27,6 +27,14 @@ fmt-check:
 lint:
     cargo clippy --workspace --all-features --all-targets
 
+# Mutation testing over the high-value surface scoped by
+# .cargo/mutants.toml. Requires `cargo install cargo-mutants`. Not
+# part of `ci` — a full run takes hours; CI runs it weekly via
+# .github/workflows/mutants.yml instead. Coverage proves the tests
+# execute the code; mutation proves they observe its behavior.
+mutants:
+    cargo mutants --workspace --no-shuffle -j 2
+
 # Unit, doc, and integration tests across the workspace.
 test:
     cargo test --workspace --all-features

@@ -1,0 +1,44 @@
+# Mutation testing: a scheduled ratchet, not a per-push gate.
+# Coverage (in ci.yml) proves the tests execute the code; mutation
+# proves they observe its behavior. A full run is far too slow for
+# `just ci`, so it runs weekly and on manual dispatch, with the scope
+# and cargo flags taken from .cargo/mutants.toml.
+name: Mutants
+
+on:
+  schedule:
+    # Weekly, Monday 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      # No-arg `rustup toolchain install` reads rust-toolchain.toml.
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Run mutants
+        run: cargo mutants --workspace --no-shuffle -j 2
+      # mutants.out holds the outcome lists (caught.txt, missed.txt,
+      # timeout.txt, ...) and per-mutant logs; upload even on failure
+      # so surviving mutants can be triaged from the run page.
+      - name: Upload mutants.out
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-out
+          path: mutants.out

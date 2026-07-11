@@ -1,0 +1,28 @@
+# cargo-mutants configuration (https://mutants.rs). Run locally with
+# `just mutants` (requires `cargo install cargo-mutants`); CI runs it
+# weekly via .github/workflows/mutants.yml. Runs need `--workspace`:
+# package selection is CLI-only, and without it cargo-mutants scopes
+# to the enclosing package (the `whittle` facade), which the globs
+# below never match.
+#
+# Scope: the high-value observation surface — the primitive rules and
+# the composition/transform/rule kernels. Everything a mutant could
+# hide in here is a predicate the tests claim to observe, so a
+# surviving mutant is a real test gap, not noise. Test code needs no
+# exclusion: cargo-mutants skips #[cfg(test)] items automatically.
+
+# Feature-gated primitives (chrono, decimal, url, ...) only compile
+# with their features on; mutate and test with the full surface.
+all_features = true
+
+examine_globs = [
+  "crates/whittle-core/src/composition.rs",
+  "crates/whittle-core/src/primitive/*.rs",
+  "crates/whittle-core/src/rule.rs",
+  "crates/whittle-core/src/transform.rs",
+]
+
+# Property tests dominate the suite's runtime and their duration
+# varies with the proptest case budget; give mutant runs twice the
+# baseline before declaring a timeout.
+timeout_multiplier = 2.0
