@@ -170,6 +170,10 @@ can map 1:1 into its domain variants.
 - **Total maps** — `TotalMap<K, V>` for one value per `ClosedSet`
   member, with total lookup, pointwise map/zip/order, validated map
   serde, and constructive `Arbitrary` support.
+- **Bounded indices** — `IndexBelow<N>` for a native `usize` known to
+  be below the same const bound that sizes its table, with const
+  construction, proof-preserving checked arithmetic, serde, and
+  constructive `Arbitrary` support.
 - **Records** — `record!` for static product relations such as
   `from <= to`, preserving an opaque tuple-carrier proof while exposing
   named fields and flat serde.

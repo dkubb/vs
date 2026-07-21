@@ -148,6 +148,14 @@ the domain; `Refined<T, R>` is implementation.
   preserve the totality proof. Serde uses the closed-set wire strings
   as map keys and rejects unknown, missing, or duplicate keys; proptest
   generates one arbitrary value per key by construction.
+- `IndexBelow<N>` (`crates/whittle-core/src/primitive/index.rs`): a
+  `usize`-native finite-index rule, separate from the `i128`-bounded
+  `Numeric` family so stable Rust can use a caller's `const N: usize`
+  directly. `N = 0` fails at monomorphisation; `try_new` is const
+  capable; `checked_add` / `checked_sub` return the same refined type
+  only while the result stays in range. Fin-like soundness requires the
+  SAME `N` on the index and table types. Serde gates the plain `usize`
+  wire value, and proptest generates directly from `0..N`.
 - `record!` (macro, `crates/whittle-core/src/macros.rs`): opaque named
   product carriers for static cross-field relations. The macro
   generates a private wrapper around `Refined<(Field1, ...), Name>`,
@@ -213,6 +221,14 @@ all return `NumericError`):
 - `Numeric` trait — `into_i128` / `from_i128`; implemented for
   `i8..=i128`, `u8..=u64`, `usize`, `isize`. `u128` is intentionally not
   supported (cannot round-trip through `i128`).
+
+Bounded index (`crates/whittle-core/src/primitive/index.rs`,
+`Rule<usize>`, returns `IndexError`):
+
+- `IndexBelow<N>` — admits exactly `0..N`; uses a native `usize` const
+  generic rather than the numeric family's `i128` bounds. Its const
+  constructor and checked arithmetic preserve the exact `N` in the
+  resulting type. Use that same `N` to parameterize the indexed table.
 
 String (`crates/whittle-core/src/primitive/string.rs`; validation rules
 are carrier-generic over the sealed `StrCarrier` set — `String`, `&str`,

@@ -329,6 +329,9 @@ The library MUST provide a set of rule primitives covering at least:
 - numeric range bounds for signed and unsigned integers
   (`Within<MIN, MAX>`, `AtLeast<MIN>`, `AtMost<MAX>`);
 - non-zero, positive, negative markers for numeric types;
+- native finite indices (`IndexBelow<N>`) whose `usize` value is
+  constructively proven below the same const bound used by a sized
+  table, with proof-preserving checked arithmetic;
 - finiteness and non-NaN markers for floating-point types;
 - precision and scale bounds for fixed-point decimal types;
 - length bounds for collections and strings;
@@ -359,8 +362,10 @@ The library MUST provide a set of rule primitives covering at least:
   can layer length, character class, and additional predicates without
   bespoke code.
 
-Library-supplied rules MUST themselves satisfy every requirement in
-this document, including the typed-error and reflectable-schema rules.
+Library-supplied rules MUST themselves satisfy every applicable
+requirement in this document, including typed errors. Reflectable schema
+follows §5.9: an intentionally frozen schema integration MUST be
+documented as absent rather than inferred from the executable rule.
 
 ### 5.7. Implication and Subtyping
 
@@ -448,7 +453,9 @@ but not to the owned carrier, whose env-storage is intentional.
 ### 5.9. Reflectable Schema
 
 Every library-supplied rule with an expressible structural vocabulary
-MUST emit a runtime-introspectable schema description. Macro-generated
+MUST emit a runtime-introspectable schema description unless its
+architecture section explicitly freezes schema integration for that
+family. Macro-generated
 refinements inherit schema reflection when their composed rule provides
 it; opaque custom `refine` bodies express schema absence by omitting the
 schema trait. The schema MUST be sufficient to drive:
@@ -458,6 +465,13 @@ schema. The shipped contract distinguishes expressible structural
 vocabularies from opaque hand-written `refine` bodies: library rules
 with structural vocabularies emit schemas, while opaque bodies signal
 absence by omitting the schema trait.]
+
+[Amended 2026-07-20: schema reflection remains an opt-in subsystem and
+may be frozen for a newly required carrier/rule family when no schema
+consumer pulls it. `IndexBelow<N>` is the first explicit case: its
+executable predicate and boundary properties ship now, while a
+`SchemaRule<usize>` impl stays absent rather than growing a subsystem
+the active consumer does not use.]
 
 - boundary matrices and schema cross-checks that compare the structural
   description with the executable rule;

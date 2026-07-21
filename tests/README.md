@@ -60,6 +60,8 @@ Run `cargo fmt --all` and re-stage if the hook rejects a commit.
 
 - **`numeric_bounds.rs`** — `Within`, `AtLeast`, `AtMost`, `NonZero`,
   `Positive`, `Negative`. `Within` exposes a flat `NumericError`.
+- **`index_below.rs`** — `IndexBelow<N>` construction, const literals,
+  the same-`N` table tie, and proof-preserving checked arithmetic.
 - **`string_validation.rs`** — `LenChars`, `LenBytes`, `NonEmpty`,
   `EachChar`, `FirstChar`. Char count vs. byte length on multi-byte
   UTF-8.
@@ -112,6 +114,8 @@ Run `cargo fmt --all` and re-stage if the hook rejects a commit.
   wire string shape.
 - **`total_map_serde.rs`** — total-map serde as a wire-keyed map;
   missing, duplicate, and unknown keys reject at ingress.
+- **`index_below_serde.rs`** — bounded indices as plain `usize` wire
+  values, with out-of-range ingress rejected by the rule.
 - **`serialize_flat.rs`** — `record!` generated flat serde for a
   domain type backed by an opaque refined tuple carrier, preserving
   exact JSON field order while ingress routes through `try_new`.
@@ -133,6 +137,9 @@ Run `cargo fmt --all` and re-stage if the hook rejects a commit.
   coverage for `HttpUrl`.
 - **`total_map_proptest.rs`** — complete-assignment construction plus
   structured/wire round trips for arbitrary total maps.
+- **`index_below_proptest.rs`** — both directions of the `< N`
+  construction boundary, checked-arithmetic equivalence, constructive
+  arbitrary values, and typed/wire round trips.
 
 ### Regex
 

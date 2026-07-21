@@ -288,7 +288,7 @@ whittle/
 │   │       ├── macros.rs       refinement!, deserialize_rule!, closed_set!,
 │   │       │                   record!
 │   │       ├── testing.rs      prop_total, prop_image_refines (proptest)
-│   │       └── primitive/      numeric, float, decimal, string,
+│   │       └── primitive/      numeric, index, float, decimal, string,
 │   │                           collection, path, url, pattern, date, datetime
 │   └── whittle-macros/         proc-macro crate: pattern!
 └── docs/
@@ -583,6 +583,33 @@ Numeric primitives are generic over the carrier via a `Numeric` trait
 `i128`, `u8`, `u16`, `u32`, `u64`, `usize`, and `isize`. `u128` is not
 covered because `i128` cannot represent values above `i128::MAX`;
 consumers needing that band write a custom rule.
+
+#### `usize`-native bounded indices
+
+`IndexBelow<const N: usize>` is a standalone `Rule<usize>` family for
+finite indices. It cannot be expressed as `LessThan<{ N as i128 }>` on
+stable Rust because generic const expressions do not permit that cast.
+The family therefore compares in `usize` directly and returns the flat
+`IndexError::OutOfRange { value }` without an `i128` conversion seam.
+
+Its private `VALID` const asserts `N > 0` and is forced from
+`Rule::refine`, the const-capable `IndexBelow::try_new`, checked
+arithmetic, and the proptest strategy. The constructor admits exactly
+`0..N`. `checked_add` returns a typed result only when native addition
+does not overflow and the sum remains below `N`; `checked_sub` returns a
+typed result unless native subtraction underflows.
+
+The type-level cross-carrier obligation is explicit: a Fin-like use is
+sound only when the SAME `N` parameterizes both
+`Refined<usize, IndexBelow<N>>` and the indexed table type (for example
+`[State; N]`). Serde uses the plain `usize` wire shape and routes ingress
+through the rule. `ArbitraryRule` is constructive and edge-biased over
+`0..N`.
+
+`IndexBelow` deliberately has no `SchemaRule<usize>` implementation.
+The schema subsystem is frozen until a consumer pulls new reflection
+surface; the executable predicate plus bidirectional boundary and wire
+properties are the current source of truth (IDEA §5.9).
 
 ### 10.2. Floating-Point
 
