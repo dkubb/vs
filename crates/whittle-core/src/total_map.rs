@@ -249,6 +249,36 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
         TotalMap::from_values(values)
     }
 
+    /// Zip two total maps pointwise in declaration order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use whittle_core::{TotalMap, closed_set};
+    ///
+    /// closed_set! {
+    ///     /// A coordinate axis.
+    ///     enum Axis {
+    ///         /// Horizontal.
+    ///         X = "x",
+    ///         /// Vertical.
+    ///         Y = "y",
+    ///     }
+    /// }
+    ///
+    /// let starts = TotalMap::try_new([(Axis::X, 1_i32), (Axis::Y, 2)]).unwrap();
+    /// let ends = TotalMap::try_new([(Axis::X, 4_i32), (Axis::Y, 8)]).unwrap();
+    /// let ranges = starts.zip(ends);
+    ///
+    /// assert_eq!(ranges[Axis::X], (1, 4));
+    /// assert_eq!(ranges[Axis::Y], (2, 8));
+    /// ```
+    #[must_use]
+    pub fn zip<U>(self, other: TotalMap<K, U>) -> TotalMap<K, (V, U)> {
+        let values = self.values.into_iter().zip(other.values).collect();
+        TotalMap::from_values(values)
+    }
+
     fn from_values(values: Vec<V>) -> Self {
         Self {
             values,
@@ -473,6 +503,30 @@ mod tests {
             assert_eq!(mapped[Key::First], (Key::First, 2));
             assert_eq!(mapped[Key::Second], (Key::Second, 4));
             assert_eq!(mapped[Key::Third], (Key::Third, 6));
+        }
+    }
+
+    mod zip {
+        use super::Key;
+        use crate::TotalMap;
+
+        #[test]
+        fn pairs_values_at_each_key() {
+            let left = TotalMap::from_fn(|key| match key {
+                Key::First => 1,
+                Key::Second => 2,
+                Key::Third => 3,
+            });
+            let right = TotalMap::from_fn(|key| match key {
+                Key::First => 4,
+                Key::Second => 5,
+                Key::Third => 6,
+            });
+            let zipped = left.zip(right);
+
+            assert_eq!(zipped[Key::First], (1, 4));
+            assert_eq!(zipped[Key::Second], (2, 5));
+            assert_eq!(zipped[Key::Third], (3, 6));
         }
     }
 
