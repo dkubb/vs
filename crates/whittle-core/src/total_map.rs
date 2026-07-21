@@ -146,6 +146,40 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
         builder.finish()
     }
 
+    /// Construct a total map by evaluating `value_for` once for each
+    /// key in declaration order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use whittle_core::{TotalMap, closed_set};
+    ///
+    /// closed_set! {
+    ///     /// A color channel.
+    ///     enum Channel {
+    ///         /// Red.
+    ///         Red = "red",
+    ///         /// Green.
+    ///         Green = "green",
+    ///     }
+    /// }
+    ///
+    /// let weights = TotalMap::from_fn(|channel| match channel {
+    ///     Channel::Red => 3_u8,
+    ///     Channel::Green => 5,
+    /// });
+    ///
+    /// assert_eq!(format!("{weights:?}"), r#"{"red": 3, "green": 5}"#);
+    /// ```
+    pub fn from_fn<F>(mut value_for: F) -> Self
+    where
+        F: FnMut(K) -> V,
+    {
+        const { K::VALID };
+        let values = K::MEMBERS.iter().map(|&(_, key)| value_for(key)).collect();
+        Self::from_values(values)
+    }
+
     fn from_values(values: Vec<V>) -> Self {
         Self {
             values,
@@ -253,6 +287,28 @@ mod tests {
 
             let missing = TotalMap::try_new([(Key::Third, 3)]).unwrap_err();
             assert_eq!(missing, TotalMapError::MissingKey { key: Key::First });
+        }
+    }
+
+    mod from_fn {
+        use alloc::format;
+
+        use super::Key;
+        use crate::TotalMap;
+
+        #[test]
+        fn calls_the_function_in_declaration_order() {
+            let mut seen = alloc::vec::Vec::new();
+            let map = TotalMap::from_fn(|key: Key| {
+                seen.push(key);
+                seen.len()
+            });
+
+            assert_eq!(seen, [Key::First, Key::Second, Key::Third]);
+            assert_eq!(
+                format!("{map:?}"),
+                r#"{"first": 1, "second": 2, "third": 3}"#
+            );
         }
     }
 
