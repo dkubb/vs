@@ -209,6 +209,46 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
         &self.values[key_index(key)]
     }
 
+    /// Map every value while preserving the same total key set.
+    ///
+    /// The callback receives keys in [`ClosedSet::MEMBERS`]
+    /// declaration order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use whittle_core::{TotalMap, closed_set};
+    ///
+    /// closed_set! {
+    ///     /// A shard.
+    ///     enum Shard {
+    ///         /// First shard.
+    ///         A = "a",
+    ///         /// Second shard.
+    ///         B = "b",
+    ///     }
+    /// }
+    ///
+    /// let counts = TotalMap::try_new([(Shard::A, 2_u32), (Shard::B, 3)]).unwrap();
+    /// let labels = counts.map(|key, value| format!("{}:{value}", key));
+    ///
+    /// assert_eq!(labels[Shard::A], "a:2");
+    /// assert_eq!(labels[Shard::B], "b:3");
+    /// ```
+    #[must_use]
+    pub fn map<U, F>(self, mut f: F) -> TotalMap<K, U>
+    where
+        F: FnMut(K, V) -> U,
+    {
+        let values = K::MEMBERS
+            .iter()
+            .map(|&(_, key)| key)
+            .zip(self.values)
+            .map(|(key, value)| f(key, value))
+            .collect();
+        TotalMap::from_values(values)
+    }
+
     fn from_values(values: Vec<V>) -> Self {
         Self {
             values,
@@ -414,6 +454,25 @@ mod tests {
 
             assert_eq!(cloned[Key::First], original[Key::First]);
             assert_eq!(cloned[Key::Third], original[Key::Third]);
+        }
+    }
+
+    mod map_values {
+        use super::Key;
+        use crate::TotalMap;
+
+        #[test]
+        fn maps_values_with_their_keys_in_declaration_order() {
+            let map = TotalMap::from_fn(|key| match key {
+                Key::First => 1,
+                Key::Second => 2,
+                Key::Third => 3,
+            });
+            let mapped = map.map(|key, value| (key, value * 2));
+
+            assert_eq!(mapped[Key::First], (Key::First, 2));
+            assert_eq!(mapped[Key::Second], (Key::Second, 4));
+            assert_eq!(mapped[Key::Third], (Key::Third, 6));
         }
     }
 
