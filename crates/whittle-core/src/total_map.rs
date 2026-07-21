@@ -7,6 +7,7 @@
 //! expressions cannot yet use `K::MEMBERS.len()` as an array length.
 
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::Index;
@@ -19,6 +20,10 @@ use crate::ClosedSet;
 /// [`ClosedSet::MEMBERS`]. Construction rejects missing and duplicate
 /// keys, and the private representation prevents either state from
 /// being introduced later.
+///
+/// Pointwise [`PartialOrd`] is the product order: two maps are
+/// incomparable when one key's value is less and another key's value
+/// is greater, or when any pair of values is itself incomparable.
 ///
 /// # Examples
 ///
@@ -297,6 +302,46 @@ where
     }
 }
 
+impl<K, V> PartialEq for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl<K, V> Eq for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: Eq,
+{
+}
+
+impl<K, V> PartialOrd for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: PartialOrd,
+{
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        let mut combined = Ordering::Equal;
+        for (left, right) in self.values.iter().zip(&other.values) {
+            combined = combine_ordering(combined, left.partial_cmp(right))?;
+        }
+        Some(combined)
+    }
+}
+
+fn combine_ordering(combined: Ordering, next: Option<Ordering>) -> Option<Ordering> {
+    match next? {
+        Ordering::Equal => Some(combined),
+        Ordering::Less if combined != Ordering::Greater => Some(Ordering::Less),
+        Ordering::Greater if combined != Ordering::Less => Some(Ordering::Greater),
+        Ordering::Less | Ordering::Greater => None,
+    }
+}
+
 impl<K: ClosedSet, V> Index<K> for TotalMap<K, V> {
     type Output = V;
 
@@ -527,6 +572,58 @@ mod tests {
             assert_eq!(zipped[Key::First], (1, 4));
             assert_eq!(zipped[Key::Second], (2, 5));
             assert_eq!(zipped[Key::Third], (3, 6));
+        }
+    }
+
+    mod partial_eq {
+        use super::Key;
+        use crate::TotalMap;
+
+        #[test]
+        fn compares_every_pointwise_value() {
+            let left =
+                TotalMap::try_new([(Key::First, 1), (Key::Second, 2), (Key::Third, 3)]).unwrap();
+            let same = left.clone();
+            let different =
+                TotalMap::try_new([(Key::First, 1), (Key::Second, 9), (Key::Third, 3)]).unwrap();
+
+            assert_eq!(left, same);
+            assert_ne!(left, different);
+        }
+    }
+
+    mod partial_cmp {
+        use core::cmp::Ordering;
+
+        use super::Key;
+        use crate::TotalMap;
+
+        fn map(first: i32, second: i32, third: i32) -> TotalMap<Key, i32> {
+            TotalMap::try_new([
+                (Key::First, first),
+                (Key::Second, second),
+                (Key::Third, third),
+            ])
+            .unwrap()
+        }
+
+        #[test]
+        fn implements_the_pointwise_product_order() {
+            let base = map(1, 2, 3);
+
+            assert_eq!(base.partial_cmp(&map(1, 2, 3)), Some(Ordering::Equal));
+            assert_eq!(base.partial_cmp(&map(2, 2, 4)), Some(Ordering::Less));
+            assert_eq!(map(2, 2, 4).partial_cmp(&base), Some(Ordering::Greater));
+            assert_eq!(base.partial_cmp(&map(0, 3, 4)), None);
+            assert_eq!(map(0, 3, 4).partial_cmp(&base), None);
+        }
+
+        #[test]
+        fn returns_none_for_an_incomparable_value_pair() {
+            let nan: TotalMap<Key, f32> = TotalMap::from_fn(|_| f32::NAN);
+            let finite: TotalMap<Key, f32> = TotalMap::from_fn(|_| 0.0);
+
+            assert_eq!(nan.partial_cmp(&finite), None);
         }
     }
 
