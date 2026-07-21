@@ -146,6 +146,39 @@ impl<const N: usize> Rule<usize> for IndexBelow<N> {
 // no canonicalisation occurs.
 impl<const N: usize> crate::rule::PureFilter for IndexBelow<N> {}
 
+impl<const N: usize> Refined<usize, IndexBelow<N>> {
+    /// Add `rhs` while preserving the `< N` proof.
+    ///
+    /// The operation returns a typed index only when native addition
+    /// does not overflow and the result remains below the SAME `N`.
+    /// Otherwise it returns `None` and leaves `self` usable.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use whittle_core::Refined;
+    /// use whittle_core::primitive::IndexBelow;
+    ///
+    /// let index: Refined<usize, IndexBelow<5>> = Refined::try_new(2).unwrap();
+    /// assert_eq!(index.checked_add(2).map(|next| *next.as_inner()), Some(4));
+    /// assert_eq!(index.checked_add(3), None);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn checked_add(self, rhs: usize) -> Option<Self> {
+        const { IndexBelow::<N>::VALID };
+        let raw = *self.as_inner();
+        match raw.checked_add(rhs) {
+            Some(sum) if sum < N => {
+                // SOUNDNESS: the branch establishes `sum < N`, the
+                // complete invariant carried by `IndexBelow<N>`.
+                Some(Self::from_inner(sum))
+            }
+            Some(_) | None => None,
+        }
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -202,6 +235,23 @@ mod tests {
                 IndexBelow::<5>::refine(5),
                 Err(IndexError::OutOfRange { value: 5 }),
             );
+        }
+    }
+
+    mod checked_add {
+        use super::Index;
+
+        #[test]
+        fn returns_a_typed_in_range_sum() {
+            let index = Index::try_new(1).unwrap();
+            assert_eq!(index.checked_add(3).map(|sum| *sum.as_inner()), Some(4));
+        }
+
+        #[test]
+        fn rejects_the_bound_and_native_overflow() {
+            let index = Index::try_new(4).unwrap();
+            assert_eq!(index.checked_add(1), None);
+            assert_eq!(index.checked_add(usize::MAX), None);
         }
     }
 
