@@ -1,8 +1,46 @@
-//! Total-map errors and carrier support over closed key sets.
+//! Total maps over closed key sets.
+//!
+//! [`TotalMap`] stores one value for every member of a [`ClosedSet`].
+//! Values are held in [`ClosedSet::MEMBERS`] order, so later total
+//! lookup needs no hash table. The private vector is a stable-Rust
+//! stand-in for an associated-length array: generic associated const
+//! expressions cannot yet use `K::MEMBERS.len()` as an array length.
 
+use alloc::vec::Vec;
 use core::fmt;
+use core::marker::PhantomData;
 
 use crate::ClosedSet;
+
+/// A map containing exactly one value for every member of `K`.
+///
+/// The key set and storage order are determined by
+/// [`ClosedSet::MEMBERS`]. Construction rejects missing and duplicate
+/// keys, and the private representation prevents either state from
+/// being introduced later.
+///
+/// # Examples
+///
+/// ```
+/// use whittle_core::{TotalMap, closed_set};
+///
+/// closed_set! {
+///     /// A deployment tier.
+///     enum Tier {
+///         /// The free tier.
+///         Free = "free",
+///         /// The paid tier.
+///         Paid = "paid",
+///     }
+/// }
+///
+/// let limits = TotalMap::try_new([(Tier::Free, 10_u32), (Tier::Paid, 100)]);
+/// assert!(limits.is_ok());
+/// ```
+pub struct TotalMap<K: ClosedSet, V> {
+    values: Vec<V>,
+    key: PhantomData<fn() -> K>,
+}
 
 /// Construction errors for a total map over a closed key set.
 ///
@@ -62,7 +100,118 @@ impl<K: ClosedSet> fmt::Display for TotalMapError<K> {
 
 impl<K> core::error::Error for TotalMapError<K> where K: ClosedSet + fmt::Debug {}
 
+impl<K: ClosedSet, V> TotalMap<K, V> {
+    /// Construct a total map from keyed values.
+    ///
+    /// Input order does not matter; values are normalized into
+    /// [`ClosedSet::MEMBERS`] order. The builder retains at most one
+    /// value per member while validating, so duplicate-heavy input is
+    /// rejected without unbounded buffering.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TotalMapError::DuplicateKey`] at the first duplicate,
+    /// or [`TotalMapError::MissingKey`] for the first absent member in
+    /// declaration order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use whittle_core::{TotalMap, TotalMapError, closed_set};
+    ///
+    /// closed_set! {
+    ///     /// A feature switch.
+    ///     enum Feature {
+    ///         /// Search.
+    ///         Search = "search",
+    ///         /// Export.
+    ///         Export = "export",
+    ///     }
+    /// }
+    ///
+    /// let map = TotalMap::try_new([(Feature::Export, false), (Feature::Search, true)]);
+    /// assert!(map.is_ok());
+    ///
+    /// let error = TotalMap::try_new([(Feature::Search, true)]).unwrap_err();
+    /// assert_eq!(error, TotalMapError::MissingKey { key: Feature::Export });
+    /// ```
+    pub fn try_new<I>(entries: I) -> Result<Self, TotalMapError<K>>
+    where
+        I: IntoIterator<Item = (K, V)>,
+    {
+        let mut builder = Builder::new();
+        for (key, value) in entries {
+            builder.push(key, value)?;
+        }
+        builder.finish()
+    }
+
+    fn from_values(values: Vec<V>) -> Self {
+        Self {
+            values,
+            key: PhantomData,
+        }
+    }
+}
+
+impl<K, V> fmt::Debug for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: fmt::Debug,
+{
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_map()
+            .entries(K::MEMBERS.iter().map(|&(wire, _)| wire).zip(&self.values))
+            .finish()
+    }
+}
+
+struct Builder<K: ClosedSet, V> {
+    entries: Vec<(K, V)>,
+}
+
+impl<K: ClosedSet, V> Builder<K, V> {
+    fn new() -> Self {
+        const { K::VALID };
+        Self {
+            entries: Vec::with_capacity(K::MEMBERS.len()),
+        }
+    }
+
+    fn push(&mut self, key: K, value: V) -> Result<(), TotalMapError<K>> {
+        // Force the documented ClosedSet variant-coverage obligation
+        // before storing a key whose position must exist.
+        let _wire = crate::closed_set::as_str(key);
+        if self.entries.iter().any(|(candidate, _)| *candidate == key) {
+            return Err(TotalMapError::DuplicateKey { key });
+        }
+        self.entries.push((key, value));
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<TotalMap<K, V>, TotalMapError<K>> {
+        let mut values = Vec::with_capacity(K::MEMBERS.len());
+        for &(_, key) in K::MEMBERS {
+            let Some(index) = self
+                .entries
+                .iter()
+                .position(|(candidate, _)| *candidate == key)
+            else {
+                return Err(TotalMapError::MissingKey { key });
+            };
+            values.push(self.entries.swap_remove(index).1);
+        }
+        Ok(TotalMap::from_values(values))
+    }
+}
+
 #[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::disallowed_methods,
+    reason = "explicit in test code"
+)]
 mod tests {
     use super::TotalMapError;
 
@@ -71,9 +220,41 @@ mod tests {
         enum Key {
             /// First key.
             First = "first",
+            /// Second key.
+            Second = "second",
+            /// Third key.
+            Third = "third",
         }
     }
     const _: fn() -> crate::Schema = Key::schema;
+
+    mod try_new {
+        use alloc::format;
+
+        use super::{Key, TotalMapError};
+        use crate::TotalMap;
+
+        #[test]
+        fn admits_complete_assignments_in_any_order() {
+            let result = TotalMap::try_new([(Key::Third, 3), (Key::First, 1), (Key::Second, 2)]);
+
+            let map = result.unwrap();
+            assert_eq!(
+                format!("{map:?}"),
+                r#"{"first": 1, "second": 2, "third": 3}"#,
+            );
+        }
+
+        #[test]
+        fn rejects_duplicates_and_the_first_missing_key() {
+            let duplicate = TotalMap::try_new([(Key::First, 1), (Key::First, 2), (Key::Second, 3)])
+                .unwrap_err();
+            assert_eq!(duplicate, TotalMapError::DuplicateKey { key: Key::First });
+
+            let missing = TotalMap::try_new([(Key::Third, 3)]).unwrap_err();
+            assert_eq!(missing, TotalMapError::MissingKey { key: Key::First });
+        }
+    }
 
     mod error_display {
         use alloc::string::ToString as _;
