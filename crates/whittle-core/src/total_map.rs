@@ -350,6 +350,25 @@ impl<K: ClosedSet, V> Index<K> for TotalMap<K, V> {
     }
 }
 
+#[cfg(feature = "serde")]
+impl<K, V> serde::Serialize for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: serde::Serialize,
+{
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap as _;
+        let mut map = serializer.serialize_map(Some(K::MEMBERS.len()))?;
+        for (&(_, key), value) in K::MEMBERS.iter().zip(&self.values) {
+            map.serialize_entry(crate::closed_set::as_str(key), value)?;
+        }
+        map.end()
+    }
+}
+
 fn key_index<K: ClosedSet>(key: K) -> usize {
     const { K::VALID };
     K::MEMBERS
@@ -624,6 +643,69 @@ mod tests {
             let finite: TotalMap<Key, f32> = TotalMap::from_fn(|_| 0.0);
 
             assert_eq!(nan.partial_cmp(&finite), None);
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    mod serialize {
+        use super::Key;
+        use crate::TotalMap;
+        use serde_test::{Token, assert_ser_tokens, assert_ser_tokens_error};
+
+        fn map() -> TotalMap<Key, i32> {
+            TotalMap::try_new([(Key::First, 1_i32), (Key::Second, 2), (Key::Third, 3)]).unwrap()
+        }
+
+        #[test]
+        fn writes_wire_keys_in_declaration_order() {
+            assert_eq!(
+                serde_json::to_string(&map()).unwrap(),
+                r#"{"first":1,"second":2,"third":3}"#,
+            );
+        }
+
+        #[test]
+        fn propagates_map_start_entry_and_end_errors() {
+            assert_ser_tokens_error(
+                &map(),
+                &[],
+                "expected end of tokens, but Map { len: Some(3), } was serialized",
+            );
+            assert_ser_tokens_error(
+                &map(),
+                &[Token::Map { len: Some(3) }],
+                r#"expected end of tokens, but Str("first") was serialized"#,
+            );
+            assert_ser_tokens_error(
+                &map(),
+                &[
+                    Token::Map { len: Some(3) },
+                    Token::Str("first"),
+                    Token::I32(1),
+                    Token::Str("second"),
+                    Token::I32(2),
+                    Token::Str("third"),
+                    Token::I32(3),
+                ],
+                "expected end of tokens, but MapEnd was serialized",
+            );
+        }
+
+        #[test]
+        fn finishes_the_wire_map() {
+            assert_ser_tokens(
+                &map(),
+                &[
+                    Token::Map { len: Some(3) },
+                    Token::Str("first"),
+                    Token::I32(1),
+                    Token::Str("second"),
+                    Token::I32(2),
+                    Token::Str("third"),
+                    Token::I32(3),
+                    Token::MapEnd,
+                ],
+            );
         }
     }
 
