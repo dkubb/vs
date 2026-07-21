@@ -369,6 +369,65 @@ where
     }
 }
 
+#[cfg(feature = "serde")]
+struct WireKey<K>(K);
+
+#[cfg(feature = "serde")]
+impl<'de, K: ClosedSet> serde::Deserialize<'de> for WireKey<K> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        crate::closed_set::deserialize(deserializer).map(Self)
+    }
+}
+
+#[cfg(feature = "serde")]
+struct TotalMapVisitor<K: ClosedSet, V>(PhantomData<fn() -> (K, V)>);
+
+#[cfg(feature = "serde")]
+impl<'de, K, V> serde::de::Visitor<'de> for TotalMapVisitor<K, V>
+where
+    K: ClosedSet,
+    V: serde::Deserialize<'de>,
+{
+    type Value = TotalMap<K, V>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "a map with exactly one value for each of {} declared keys",
+            K::MEMBERS.len(),
+        )
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        use serde::de::Error as _;
+        let mut builder = Builder::new();
+        while let Some((WireKey(key), value)) = map.next_entry()? {
+            builder.push(key, value).map_err(A::Error::custom)?;
+        }
+        builder.finish().map_err(A::Error::custom)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, K, V> serde::Deserialize<'de> for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: serde::Deserialize<'de>,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_map(TotalMapVisitor(PhantomData))
+    }
+}
+
 fn key_index<K: ClosedSet>(key: K) -> usize {
     const { K::VALID };
     K::MEMBERS
@@ -705,6 +764,59 @@ mod tests {
                     Token::I32(3),
                     Token::MapEnd,
                 ],
+            );
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    mod deserialize {
+        use alloc::string::ToString as _;
+
+        use super::Key;
+        use crate::TotalMap;
+
+        #[test]
+        fn round_trips_wire_keys_in_declaration_order() {
+            let map = TotalMap::try_new([(Key::Third, 3_i32), (Key::First, 1), (Key::Second, 2)])
+                .unwrap();
+            let json = serde_json::to_string(&map).unwrap();
+            let round: TotalMap<Key, i32> = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(json, r#"{"first":1,"second":2,"third":3}"#);
+            assert_eq!(round, map);
+        }
+
+        #[test]
+        fn rejects_unknown_missing_duplicate_and_non_map_inputs() {
+            let unknown = serde_json::from_str::<TotalMap<Key, i32>>(
+                r#"{"first":1,"other":2,"second":3,"third":4}"#,
+            )
+            .unwrap_err();
+            assert_eq!(
+                unknown.to_string(),
+                r#"invalid value "other": expected one of "first", "second", "third" at line 1 column 18"#,
+            );
+
+            let missing = serde_json::from_str::<TotalMap<Key, i32>>(r#"{"first":1,"second":2}"#)
+                .unwrap_err();
+            assert_eq!(
+                missing.to_string(),
+                r#"missing value for key "third" at line 1 column 22"#,
+            );
+
+            let duplicate = serde_json::from_str::<TotalMap<Key, i32>>(
+                r#"{"first":1,"first":2,"second":3,"third":4}"#,
+            )
+            .unwrap_err();
+            assert_eq!(
+                duplicate.to_string(),
+                r#"duplicate value for key "first" at line 1 column 20"#,
+            );
+
+            let non_map = serde_json::from_str::<TotalMap<Key, i32>>("[]").unwrap_err();
+            assert_eq!(
+                non_map.to_string(),
+                "invalid type: sequence, expected a map with exactly one value for each of 3 declared keys at line 1 column 0",
             );
         }
     }
