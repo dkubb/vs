@@ -177,6 +177,37 @@ impl<const N: usize> Refined<usize, IndexBelow<N>> {
             Some(_) | None => None,
         }
     }
+
+    /// Subtract `rhs` while preserving the `< N` proof.
+    ///
+    /// Subtraction cannot violate the upper bound because it only
+    /// decreases an already-admissible index. Native underflow returns
+    /// `None`; every successful result keeps the SAME `N` in its type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use whittle_core::Refined;
+    /// use whittle_core::primitive::IndexBelow;
+    ///
+    /// let index: Refined<usize, IndexBelow<5>> = Refined::try_new(3).unwrap();
+    /// assert_eq!(index.checked_sub(2).map(|next| *next.as_inner()), Some(1));
+    /// assert_eq!(index.checked_sub(4), None);
+    /// ```
+    #[inline]
+    #[must_use]
+    pub const fn checked_sub(self, rhs: usize) -> Option<Self> {
+        const { IndexBelow::<N>::VALID };
+        let raw = *self.as_inner();
+        match raw.checked_sub(rhs) {
+            Some(difference) => {
+                // SOUNDNESS: `difference <= raw < N`, so the prior
+                // proof strictly dominates the result's obligation.
+                Some(Self::from_inner(difference))
+            }
+            None => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +283,22 @@ mod tests {
             let index = Index::try_new(4).unwrap();
             assert_eq!(index.checked_add(1), None);
             assert_eq!(index.checked_add(usize::MAX), None);
+        }
+    }
+
+    mod checked_sub {
+        use super::Index;
+
+        #[test]
+        fn returns_a_typed_in_range_difference() {
+            let index = Index::try_new(4).unwrap();
+            assert_eq!(index.checked_sub(4).map(|sum| *sum.as_inner()), Some(0));
+        }
+
+        #[test]
+        fn rejects_native_underflow() {
+            let index = Index::try_new(0).unwrap();
+            assert_eq!(index.checked_sub(1), None);
         }
     }
 
