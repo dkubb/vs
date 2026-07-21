@@ -151,6 +151,24 @@ crate::deserialize_rule! {
     impl[const N: usize] DeserializeRule<usize> for IndexBelow<N>
 }
 
+#[cfg(feature = "proptest")]
+impl<const N: usize> crate::rule::ArbitraryRule<usize> for IndexBelow<N> {
+    type Strategy = proptest::strategy::BoxedStrategy<usize>;
+
+    #[inline]
+    fn arbitrary_strategy() -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+
+        const { Self::VALID };
+        proptest::prop_oneof![
+            1 => proptest::strategy::Just(0),
+            1 => proptest::strategy::Just(N - 1),
+            8 => 0..N,
+        ]
+        .boxed()
+    }
+}
+
 impl<const N: usize> Refined<usize, IndexBelow<N>> {
     /// Add `rhs` while preserving the `< N` proof.
     ///
@@ -380,6 +398,26 @@ mod tests {
         #[test]
         fn typed_error_shape_remains_flat() {
             assert_eq!(Index::try_new(5), Err(IndexError::OutOfRange { value: 5 }),);
+        }
+    }
+
+    #[cfg(feature = "proptest")]
+    mod arbitrary {
+        use proptest::strategy::{Strategy as _, ValueTree as _};
+        use proptest::test_runner::TestRunner;
+
+        use super::{IndexBelow, Rule};
+        use crate::rule::ArbitraryRule;
+
+        #[test]
+        fn strategy_emits_admissible_indices() {
+            let strategy = IndexBelow::<5>::arbitrary_strategy();
+            let mut runner = TestRunner::deterministic();
+
+            for _ in 0..64 {
+                let value = strategy.new_tree(&mut runner).unwrap().current();
+                assert!(IndexBelow::<5>::accepts(value));
+            }
         }
     }
 }
