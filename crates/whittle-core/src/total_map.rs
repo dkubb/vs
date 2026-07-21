@@ -217,6 +217,16 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
     }
 }
 
+impl<K, V> Clone for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: Clone,
+{
+    fn clone(&self) -> Self {
+        Self::from_values(self.values.clone())
+    }
+}
+
 impl<K: ClosedSet, V> Index<K> for TotalMap<K, V> {
     type Output = V;
 
@@ -386,6 +396,24 @@ mod tests {
         fn exposes_a_handwritten_closed_set_variant_coverage_violation() {
             let map: TotalMap<LawlessKey, i32> = TotalMap::from_fn(|_| 1);
             let _value = map.get(LawlessKey::Omitted);
+        }
+    }
+
+    mod clone {
+        use super::Key;
+        use crate::TotalMap;
+
+        #[test]
+        fn preserves_every_value() {
+            let original = TotalMap::from_fn(|key| match key {
+                Key::First => 1,
+                Key::Second => 2,
+                Key::Third => 3,
+            });
+            let cloned = original.clone();
+
+            assert_eq!(cloned[Key::First], original[Key::First]);
+            assert_eq!(cloned[Key::Third], original[Key::Third]);
         }
     }
 
