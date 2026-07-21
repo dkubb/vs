@@ -30,6 +30,7 @@ mod rule;
 pub mod schema;
 #[cfg(feature = "proptest")]
 pub mod testing;
+mod total_map;
 pub mod transform;
 
 pub use closed_set::{ClosedSet, ClosedSetError};
@@ -60,6 +61,7 @@ pub use testing::{
     assert_schema_char, assert_string_boundary_matrix, prop_image_refines, prop_schema_cross_check,
     prop_string_schema_cross_check, prop_total,
 };
+pub use total_map::TotalMapError;
 pub use transform::{StableUnderAsciiLowercase, StableUnderAsciiUppercase, StableUnderTrim};
 /// Compile-time-validated constructor for [`primitive::Pattern`].
 ///
