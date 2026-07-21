@@ -349,6 +349,11 @@ The library MUST provide a set of rule primitives covering at least:
   observed case, so (b) waits for the documented hard case:
   overlapping subsets of one (typically foreign) enum where
   per-subset local enums explode combinatorially.];
+- total maps over closed key sets: construction MUST admit exactly one
+  value for every `ClosedSet::MEMBERS` row and MUST reject missing or
+  duplicate keys. Lookup MUST be total, serde ingress MUST enforce the
+  same key-set invariant on the wire, and pointwise transformations MUST
+  preserve totality without revalidation;
 - binary composition operators (`And`, `Or`) and n-ary tuple-based
   composition (`All`, `Any`, arities 2..=8), so a single domain type
   can layer length, character class, and additional predicates without

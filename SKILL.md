@@ -140,6 +140,14 @@ the domain; `Refined<T, R>` is implementation.
   `FromStr`/`TryFrom<&str>`/`Display` plus serde impls forwarding to
   `closed_set::parse` / `closed_set::as_str`. See the closed-set
   pattern below for when to choose it over `Pattern` or a plain enum.
+- `TotalMap<K, V>` (`crates/whittle-core/src/total_map.rs`): one value
+  for every member of a `ClosedSet`, stored in declaration order.
+  `try_new` rejects missing and duplicate keys; `from_fn` constructs
+  directly from the complete key set; `get` and `Index<K>` return `&V`
+  without `Option`. Pointwise `map`, `zip`, and product `PartialOrd`
+  preserve the totality proof. Serde uses the closed-set wire strings
+  as map keys and rejects unknown, missing, or duplicate keys; proptest
+  generates one arbitrary value per key by construction.
 - `record!` (macro, `crates/whittle-core/src/macros.rs`): opaque named
   product carriers for static cross-field relations. The macro
   generates a private wrapper around `Refined<(Field1, ...), Name>`,

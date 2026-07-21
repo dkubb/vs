@@ -3,8 +3,8 @@
 A runnable corpus that demonstrates every public surface of `whittle` — the
 `Rule` trait, the `Refined<T, R>` carrier, the library-supplied primitives,
 the composition operators, the string transformers, the closed-set family,
-the schema-derived test helpers, `refinement!`, `record!`, `pattern!`, and
-the optional `serde` / `proptest` adapters. The
+the total-map carrier, the schema-derived test helpers, `refinement!`,
+`record!`, `pattern!`, and the optional `serde` / `proptest` adapters. The
 corpus is structured so a reader (human or LLM) can find a working example
 of any whittle pattern in under a minute.
 
@@ -76,6 +76,8 @@ Run `cargo fmt --all` and re-stage if the hook rejects a commit.
   fragment rejection.
 - **`closed_set.rs`** — `closed_set!` generated enums, including
   parse, `TryFrom<&str>`, `Display`, and typed expected-set errors.
+- **`total_map.rs`** — `TotalMap<K, V>` construction, total lookup,
+  pointwise map/zip, and product partial order over a closed key set.
 
 ### Composition
 
@@ -108,6 +110,8 @@ Run `cargo fmt --all` and re-stage if the hook rejects a commit.
   on the outer struct as the recommended pattern.
 - **`closed_set_serde.rs`** — `closed_set!` serde glue using the plain
   wire string shape.
+- **`total_map_serde.rs`** — total-map serde as a wire-keyed map;
+  missing, duplicate, and unknown keys reject at ingress.
 - **`serialize_flat.rs`** — `record!` generated flat serde for a
   domain type backed by an opaque refined tuple carrier, preserving
   exact JSON field order while ingress routes through `try_new`.
@@ -127,6 +131,8 @@ Run `cargo fmt --all` and re-stage if the hook rejects a commit.
   boundary matrix.
 - **`http_url_proptest.rs`** — constructive `ArbitraryRule<url::Url>`
   coverage for `HttpUrl`.
+- **`total_map_proptest.rs`** — complete-assignment construction plus
+  structured/wire round trips for arbitrary total maps.
 
 ### Regex
 

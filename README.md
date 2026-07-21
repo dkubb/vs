@@ -167,6 +167,9 @@ can map 1:1 into its domain variants.
 - **Closed sets** — `ClosedSet` plus `closed_set!` for provider wire
   tokens where the enum itself is the constructive target, not a
   `Refined<String, _>` wrapper.
+- **Total maps** — `TotalMap<K, V>` for one value per `ClosedSet`
+  member, with total lookup, pointwise map/zip/order, validated map
+  serde, and constructive `Arbitrary` support.
 - **Records** — `record!` for static product relations such as
   `from <= to`, preserving an opaque tuple-carrier proof while exposing
   named fields and flat serde.

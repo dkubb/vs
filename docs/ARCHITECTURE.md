@@ -24,8 +24,9 @@ Rust types. The implementation is a Cargo workspace with a thin facade
 package at the root and two member crates: `whittle-core`, a `no_std`
 kernel holding the `Rule` trait, the `Refined` carrier, the composition
 operators, the library-supplied primitive rules, the closed-set family,
-the implication trait, and the declarative macros; and `whittle-macros`,
-a proc-macro crate hosting the compile-time-validated `pattern!` macro.
+the `TotalMap` carrier, the implication trait, and the declarative macros;
+and `whittle-macros`, a proc-macro crate hosting the
+compile-time-validated `pattern!` macro.
 The kernel is dependency-free by default; `serde`, `proptest`, `regex`,
 `rust_decimal`, `chrono`, `url`, and Unicode-category support are opt-in
 Cargo features. The `serde` and `proptest` impls for `Refined<T, R>` live
@@ -78,6 +79,8 @@ The shipped surface comprises:
   canonicalise before delegating;
 - the closed-set family (`ClosedSet`, `closed_set!`) for parsing wire
   strings into plain enums;
+- `TotalMap<K, V>` for total functions from a closed key set to a value
+  type;
 - the `Implies` trait and the `weaken` upcast;
 - declarative macros (`refinement!`, `deserialize_rule!`,
   `closed_set!`, `record!`) and the procedural `pattern!` macro;
@@ -281,6 +284,7 @@ whittle/
 │   │       ├── transform.rs    Trim, AsciiLowercase/Uppercase, StableUnder*
 │   │       ├── implies.rs      Implies, weaken, library edges
 │   │       ├── closed_set.rs   ClosedSet, parse/as_str, codec, strategies
+│   │       ├── total_map.rs    TotalMap carrier, codec, strategy
 │   │       ├── macros.rs       refinement!, deserialize_rule!, closed_set!,
 │   │       │                   record!
 │   │       ├── testing.rs      prop_total, prop_image_refines (proptest)
@@ -941,6 +945,34 @@ obligation described in the module rustdoc.
 
 Enum-side *subset* markers over an existing enum are deferred per the
 [IDEA.md](IDEA.md) §5.6 amendment (Section 15).
+
+### 11.1. Total maps
+
+`TotalMap<K: ClosedSet, V>` is the constructive carrier for a total
+function `K → V`. Its private `Vec<V>` is normalized into
+`ClosedSet::MEMBERS` order and always has the same cardinality as that
+table. Stable Rust cannot yet use `K::MEMBERS.len()` as a generic array
+length, so the private vector is the array-backed representation's
+implementation seam; no public operation can change its length.
+
+`TotalMap::try_new` consumes keyed entries through one bounded builder.
+The builder retains at most one value per closed-set member, rejects a
+duplicate immediately, and rejects the first missing member in declaration
+order at finish. `TotalMap::from_fn` is the infallible constructive path:
+it evaluates a callback exactly once per member. `get` and `Index<K>` are
+total because construction proves every key has a position.
+
+`map` and `zip` preserve the key-set/cardinality proof by construction.
+`PartialOrd` is pointwise product order, not the private vector's
+lexicographic order: mixed less/greater dimensions and incomparable values
+produce `None`.
+
+With `serde`, egress is a map keyed by each member's declared wire string in
+declaration order. Ingress parses every wire key through `closed_set::parse`
+and shares the constructor's builder, so unknown, duplicate, and missing
+keys are hard errors. With `proptest`, `Arbitrary` generates exactly
+`K::MEMBERS.len()` arbitrary values and wraps the resulting private vector;
+every sample is total by construction.
 
 ## 12. Implication and Subtyping
 
