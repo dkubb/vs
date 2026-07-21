@@ -9,6 +9,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
+use core::ops::Index;
 
 use crate::ClosedSet;
 
@@ -180,12 +181,56 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
         Self::from_values(values)
     }
 
+    /// Borrow the value for `key`.
+    ///
+    /// This lookup is total: every constructible map contains every
+    /// member of `K`, so no `Option` is returned.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use whittle_core::{TotalMap, closed_set};
+    ///
+    /// closed_set! {
+    ///     /// A compass axis.
+    ///     enum Axis {
+    ///         /// Horizontal.
+    ///         X = "x",
+    ///         /// Vertical.
+    ///         Y = "y",
+    ///     }
+    /// }
+    ///
+    /// let coordinates = TotalMap::try_new([(Axis::X, 4_i32), (Axis::Y, 9)]).unwrap();
+    /// assert_eq!(coordinates.get(Axis::Y), &9);
+    /// ```
+    #[must_use]
+    pub fn get(&self, key: K) -> &V {
+        &self.values[key_index(key)]
+    }
+
     fn from_values(values: Vec<V>) -> Self {
         Self {
             values,
             key: PhantomData,
         }
     }
+}
+
+impl<K: ClosedSet, V> Index<K> for TotalMap<K, V> {
+    type Output = V;
+
+    fn index(&self, key: K) -> &Self::Output {
+        self.get(key)
+    }
+}
+
+fn key_index<K: ClosedSet>(key: K) -> usize {
+    const { K::VALID };
+    K::MEMBERS
+        .iter()
+        .position(|&(_, candidate)| candidate == key)
+        .expect("ClosedSet contract requires every variant to appear in MEMBERS")
 }
 
 impl<K, V> fmt::Debug for TotalMap<K, V>
@@ -309,6 +354,38 @@ mod tests {
                 format!("{map:?}"),
                 r#"{"first": 1, "second": 2, "third": 3}"#
             );
+        }
+    }
+
+    mod get {
+        use super::Key;
+        use crate::TotalMap;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum LawlessKey {
+            Listed,
+            Omitted,
+        }
+
+        impl crate::ClosedSet for LawlessKey {
+            const MEMBERS: &'static [(&'static str, Self)] = &[("listed", Self::Listed)];
+        }
+
+        #[test]
+        fn returns_each_declared_keys_value_without_an_option() {
+            let map =
+                TotalMap::try_new([(Key::First, 1), (Key::Second, 2), (Key::Third, 3)]).unwrap();
+
+            assert_eq!(*map.get(Key::First), 1);
+            assert_eq!(*map.get(Key::Second), 2);
+            assert_eq!(*map.get(Key::Third), 3);
+        }
+
+        #[test]
+        #[should_panic(expected = "ClosedSet contract requires every variant to appear in MEMBERS")]
+        fn exposes_a_handwritten_closed_set_variant_coverage_violation() {
+            let map: TotalMap<LawlessKey, i32> = TotalMap::from_fn(|_| 1);
+            let _value = map.get(LawlessKey::Omitted);
         }
     }
 
