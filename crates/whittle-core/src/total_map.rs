@@ -428,6 +428,24 @@ where
     }
 }
 
+#[cfg(feature = "proptest")]
+impl<K, V> proptest::arbitrary::Arbitrary for TotalMap<K, V>
+where
+    K: ClosedSet,
+    V: proptest::arbitrary::Arbitrary + fmt::Debug + 'static,
+{
+    type Parameters = ();
+    type Strategy = proptest::strategy::BoxedStrategy<Self>;
+
+    fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+        use proptest::strategy::Strategy as _;
+        const { K::VALID };
+        proptest::collection::vec(proptest::arbitrary::any::<V>(), K::MEMBERS.len())
+            .prop_map(Self::from_values)
+            .boxed()
+    }
+}
+
 fn key_index<K: ClosedSet>(key: K) -> usize {
     const { K::VALID };
     K::MEMBERS
@@ -869,6 +887,42 @@ mod tests {
         fn implements_core_error() {
             fn assert_error<E: core::error::Error>() {}
             assert_error::<TotalMapError<Key>>();
+        }
+    }
+}
+
+#[cfg(all(test, feature = "proptest"))]
+#[expect(
+    clippy::unwrap_used,
+    clippy::disallowed_methods,
+    reason = "explicit in property test code"
+)]
+mod proptests {
+    use proptest::prelude::*;
+
+    crate::closed_set! {
+        /// A generated map key.
+        enum Key {
+            /// First key.
+            First = "first",
+            /// Second key.
+            Second = "second",
+            /// Third key.
+            Third = "third",
+        }
+    }
+    const _: fn() -> crate::Schema = Key::schema;
+
+    proptest! {
+        #[test]
+        fn arbitrary_maps_contain_one_value_for_every_key(map in any::<crate::TotalMap<Key, i32>>()) {
+            let entries = [
+                (Key::First, map[Key::First]),
+                (Key::Second, map[Key::Second]),
+                (Key::Third, map[Key::Third]),
+            ];
+
+            prop_assert_eq!(crate::TotalMap::try_new(entries).unwrap(), map);
         }
     }
 }
