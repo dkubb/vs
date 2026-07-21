@@ -146,6 +146,11 @@ impl<const N: usize> Rule<usize> for IndexBelow<N> {
 // no canonicalisation occurs.
 impl<const N: usize> crate::rule::PureFilter for IndexBelow<N> {}
 
+#[cfg(feature = "serde")]
+crate::deserialize_rule! {
+    impl[const N: usize] DeserializeRule<usize> for IndexBelow<N>
+}
+
 impl<const N: usize> Refined<usize, IndexBelow<N>> {
     /// Add `rhs` while preserving the `< N` proof.
     ///
@@ -337,6 +342,44 @@ mod tests {
         fn implements_core_error() {
             fn assert_error<E: core::error::Error>() {}
             assert_error::<IndexError>();
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    mod serde {
+        use alloc::string::ToString;
+
+        use super::{Index, IndexError};
+        use crate::rule::DeserializeRule;
+
+        #[test]
+        fn hook_admits_and_rejects_through_the_rule() {
+            let mut ok = serde_json::Deserializer::from_str("4");
+            let index =
+                <super::IndexBelow<5> as DeserializeRule<'_, usize>>::deserialize_refined(&mut ok)
+                    .unwrap();
+            assert_eq!(*index.as_inner(), 4);
+
+            let mut rejected = serde_json::Deserializer::from_str("5");
+            let error = <super::IndexBelow<5> as DeserializeRule<'_, usize>>::deserialize_refined(
+                &mut rejected,
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "index 5 is not below its upper bound");
+        }
+
+        #[test]
+        fn refined_deserialize_uses_the_hook() {
+            assert_eq!(
+                serde_json::from_str::<Index>("4").unwrap(),
+                Index::try_new(4).unwrap()
+            );
+            let _error = serde_json::from_str::<Index>("5").unwrap_err();
+        }
+
+        #[test]
+        fn typed_error_shape_remains_flat() {
+            assert_eq!(Index::try_new(5), Err(IndexError::OutOfRange { value: 5 }),);
         }
     }
 }
