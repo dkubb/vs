@@ -628,6 +628,33 @@ mod tests {
         }
     }
 
+    mod debug {
+        use core::fmt;
+        use core::fmt::Write as _;
+
+        use super::Key;
+        use crate::TotalMap;
+
+        struct FailingWriter;
+
+        impl fmt::Write for FailingWriter {
+            fn write_str(&mut self, _value: &str) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+
+        #[test]
+        fn propagates_formatter_errors() {
+            let map = TotalMap::from_fn(|key| match key {
+                Key::First => 1,
+                Key::Second => 2,
+                Key::Third => 3,
+            });
+
+            assert_eq!(write!(FailingWriter, "{map:?}"), Err(fmt::Error));
+        }
+    }
+
     mod map_values {
         use super::Key;
         use crate::TotalMap;
