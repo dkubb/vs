@@ -181,6 +181,11 @@ path             = "tests/total_map_serde.rs"
 required-features = ["serde"]
 
 [[test]]
+name             = "total_map_proptest"
+path             = "tests/total_map_proptest.rs"
+required-features = ["proptest", "serde"]
+
+[[test]]
 name             = "serialize_flat"
 path             = "tests/serialize_flat.rs"
 required-features = ["serde"]
