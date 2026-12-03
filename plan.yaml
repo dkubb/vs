@@ -96,9 +96,12 @@ tasks:
     IDs: VS-PRIM-01, VS-CORE-01, VS-CORE-05, VS-VERUS-02, VS-VERUS-04 | ARC-L1-01, ARC-L1-05, ARC-MIG-01.
     Implement primitive/numeric.rs (Within, AtLeast, AtMost, GreaterThan, LessThan, EqualTo, Not, Xor, aliases NotEqualTo/NonZero/Positive/Negative, Numeric including NonZeroUsize and carrier-width Gate impls rejecting Within<0,300> and GreaterThan<255> on u8, const fn try_new_* constructors) and primitive/index.rs (IndexBelow<N> with Gate N>0, const try_new, checked_add, checked_sub, verified get_from/get_mut_from using self.model() as int). Activate get_from/get_mut_from verbatim ARCHITECTURE.md block in scripts/verify. Port pure numeric/index unit tests plus tests/numeric_bounds.rs, tests/index_below.rs, and tests/cross_field_invariant.rs (numeric SchemaRule tests land in L2-02b).
     Acceptance: verifies with 0 errors, full cargo build compile-fail tests reject invalid bounds/widths with positive controls, and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - L1-00
+  assignee: antigravity://worker/L1-01
+  git_branch: dkubb/add/l1-01-numeric-and-index-below
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-01
 - id: L1-04a
   title: Implement Layer 1 core ClosedSet trait with single authoritative members() table
   description: |-
@@ -127,12 +130,13 @@ tasks:
     IDs: VS-SELF-04, VS-VERUS-04 | ARC-L1-06, ARC-STRAT-01.
     Implement crates/vs-core/src/macros_core.rs providing the core record! macro expanding strictly to Layer 0 (Refined, Check, Filter, Model, StableModel) with zero references to Layer 2-4 types so Layer 2 LenBound/CharRange invoke it acyclically.
     Acceptance: verifies with 0 errors, passes automated layer-import audit, and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L0-04
   assignee: antigravity://worker/L1-06a
   git_branch: dkubb/add/l1-06a-macros-core
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-06a
+  evidence: commit 65ae5f9ab36b281a7dd17b36f956766cb350df40; just ci green (vs-core 436 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 45/45 unit tests + 14/14 doctests incl 9 compile_fail); just coverage 100% 4-axis (2340/2340 regions, 231/231 functions, 1631/1631 lines, 64/64 branches).
 - id: L1-06b
   title: Implement Layer 1 float_bits and unconditional pure_engines state machines
   description: |-
@@ -193,10 +197,12 @@ tasks:
 - id: BOOT-03
   title: Port verify-gate and downstream negative controls from Python to Rust + nextest
   description: 'IDs: VS-VERUS-04, VS-TEST-01, VS-GATE-01 | ARC-TC-01.\nReplace tests/test_verify_gate.py (and untracked tests/__pycache__) with a pure Rust integration test tests/verify_gate.rs (zero new dependencies, RAII temp dir helper, checked by cargo fmt and cargo clippy --all-targets) running all 16 verify-gate and downstream negative controls in parallel via cargo nextest. Mark subprocess fixture tests #[ignore = "verify-gate harness"] and add a just verify-gate recipe (cargo nextest run --test verify_gate --run-ignored only) plus update docs/verification.md and .github/workflows/ci.yml references.\nAcceptance: tests/test_verify_gate.py removed, just verify-gate passes all 16 tests via cargo nextest, just ci passes, and just coverage stays 100.00% on all 4 axes.'
-  status: pending
-  assignee: https://github.com/dkubb
+  status: active
+  assignee: antigravity://worker/BOOT-03
   depends_on:
   - SPIKE-01
+  git_branch: dkubb/add/boot-03-rust-nextest-verify-gate
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/BOOT-03
 - id: SPIKE-02
   title: 'Spike: End-to-end Trim<String> and AllItems<Trim<_>> deep-model verification'
   description: |-
@@ -293,9 +299,12 @@ tasks:
     Prototype (spike resolving Verus's unsupported BTreeMap::into_iter()): prove an owned-map traversal witness for AllValues that preserves the key set, canonicalises values, and returns the exact first failing sorted-order index without adding a Clone bound on K or V (either via a verified traversal or an explicitly audited minimal trusted_std bridge added to docs/verification.md).
     Failure exit: if an additional trusted_std bridge is required, document and audit it in docs/ARCHITECTURE.md and docs/verification.md before L1-03b starts.
     Acceptance: named owned-map canonicalisation and first-failing-index witnesses verify with 0 errors under scripts/verify.
-  status: pending
+  status: active
   depends_on:
   - L0-04
+  assignee: antigravity://worker/SPIKE-04
+  git_branch: dkubb/add/spike-04-btreemap-owned-traversal
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-04
 - id: L1-03b
   title: Implement Layer 1 BTreeMap rules, map VerifiedOrd laws, and Map*Lift heterogeneous composition aliases
   description: |-
