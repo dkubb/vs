@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members  = ["crates/vs-core", "crates/vs-macros"]
+exclude  = ["tests/verus_downstream"]
 
 [workspace.package]
 edition      = "2024"

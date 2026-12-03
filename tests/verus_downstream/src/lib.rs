@@ -1,0 +1,1388 @@
+//! Standalone downstream consumer verification fixture for `vs-core`
+//! (`SPIKE-01`, `ARC-TC-01`, `ARC-L3-01`).
+//!
+//! Exercises:
+//! 1. Declarative TT-matching splitting nested `>>` and `>>>` generic closes
+//!    (`And<Trim<NonEmpty>, EachChar<CharEither<AsciiLower, AsciiDigit>>>` and
+//!    `And<Trim<NonEmpty>, EachChar<AsciiLower>>`) into flat Verus specs proved
+//!    equivalent to `SpecRule<String>` and exposing derived ASCII
+//!    `byte_len == char_len`.
+//! 2. Consumer `DomainType` (`Model + StableModel + VerifiedClone`),
+//!    `record!`-style `Check`/`Filter` over `DomainType`, `Vec<DomainType>`,
+//!    and `Opaque<CopyThirdParty>` with `Clone` + `VerifiedClone`.
+
+#![no_std]
+#![cfg_attr(verus_only, allow(missing_docs))]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+use vs_core::{
+    Check, Filter, Model, Opaque, PureFilter, Refined, Rule, SpecRule, StableModel, VerifiedClone,
+};
+use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::char::is_white_space;
+use vstd::string::StrSliceExecFns;
+
+// ─── Local Prototype Stub Rules (pure Verus, zero TCB) ──────────────────────
+
+verus! {
+
+/// Structured error produced by the local prototype string rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StubError {
+    /// Input was empty after canonicalisation.
+    Empty,
+    /// Character at `index` failed the character predicate.
+    BadChar {
+        /// Zero-based character index of the first failing character.
+        index: usize,
+    },
+}
+
+impl Model for StubError {
+    type M = Self;
+
+    open spec fn model(&self) -> Self {
+        *self
+    }
+}
+
+impl StableModel for StubError {
+
+}
+
+/// Predicate over Unicode scalar values (prototype for Layer 1 `CharPredicate`).
+pub trait CharPredicate {
+    /// Mathematical predicate on `char`.
+    spec fn spec_matches(c: char) -> bool;
+
+    /// Executable check agreeing with [`Self::spec_matches`].
+    fn test(c: char) -> (ok: bool)
+        ensures
+            ok == Self::spec_matches(c),
+    ;
+}
+
+/// Lowercase ASCII letters `'a'..='z'`.
+pub struct AsciiLower;
+
+impl CharPredicate for AsciiLower {
+    open spec fn spec_matches(c: char) -> bool {
+        'a' <= c && c <= 'z'
+    }
+
+    #[expect(
+        clippy::manual_range_contains,
+        reason = "Verus verifies scalar range comparisons directly"
+    )]
+    fn test(c: char) -> (ok: bool) {
+        'a' <= c && c <= 'z'
+    }
+}
+
+/// ASCII decimal digits `'0'..='9'`.
+pub struct AsciiDigit;
+
+impl CharPredicate for AsciiDigit {
+    open spec fn spec_matches(c: char) -> bool {
+        '0' <= c && c <= '9'
+    }
+
+    #[expect(
+        clippy::manual_range_contains,
+        reason = "Verus verifies scalar range comparisons directly"
+    )]
+    fn test(c: char) -> (ok: bool) {
+        '0' <= c && c <= '9'
+    }
+}
+
+/// Disjunction of two character predicates (`A` or `B`).
+#[verifier::reject_recursive_types(A)]
+#[verifier::reject_recursive_types(B)]
+pub struct CharEither<A, B>(PhantomData<(A, B)>);
+
+impl<A: CharPredicate, B: CharPredicate> CharPredicate for CharEither<A, B> {
+    open spec fn spec_matches(c: char) -> bool {
+        A::spec_matches(c) || B::spec_matches(c)
+    }
+
+    fn test(c: char) -> (ok: bool) {
+        A::test(c) || B::test(c)
+    }
+}
+
+/// Local prototype marker for pure stub rules (downstream crates cannot
+/// implement `vs_core::PureFilter`, which is sealed).
+pub trait StubPureRule<T: StableModel>: Rule<T> {
+    /// Proves identity canonicalisation and `carried == adm`.
+    proof fn lemma_stub_pure(x: T::M)
+        requires
+            Self::rule_wf(),
+        ensures
+            Self::spec_admits(x) ==> Self::spec_canon(x) == x,
+            Self::spec_carried(x) <==> Self::spec_admits(x),
+    ;
+}
+
+/// Prototype non-empty string rule.
+pub struct NonEmpty;
+
+impl SpecRule<String> for NonEmpty {
+    type Error = StubError;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: Seq<char>) -> bool {
+        raw.len() > 0
+    }
+
+    open spec fn spec_canon(raw: Seq<char>) -> Seq<char> {
+        raw
+    }
+
+    open spec fn spec_carried(val: Seq<char>) -> bool {
+        val.len() > 0
+    }
+
+    open spec fn spec_error(_raw: Seq<char>) -> StubError {
+        StubError::Empty
+    }
+
+    proof fn lemma_canon_carried(_raw: Seq<char>) {
+    }
+
+    proof fn lemma_carried_admits(_val: Seq<char>) {
+    }
+
+    proof fn lemma_carried_idempotent(_val: Seq<char>) {
+    }
+}
+
+impl Rule<String> for NonEmpty {
+    fn refine(raw: String) -> (res: Result<String, StubError>) {
+        if raw.is_empty() {
+            Err(StubError::Empty)
+        } else {
+            Ok(raw)
+        }
+    }
+}
+
+impl StubPureRule<String> for NonEmpty {
+    proof fn lemma_stub_pure(_x: Seq<char>) {
+    }
+}
+
+/// First character index in `s` that fails `P::spec_matches`, if any.
+pub open spec fn spec_first_bad_char<P: CharPredicate>(s: Seq<char>, from: int) -> int
+    decreases s.len() - from,
+{
+    if from < 0 || from >= s.len() {
+        s.len() as int
+    } else if !P::spec_matches(s[from]) {
+        from
+    } else {
+        spec_first_bad_char::<P>(s, from + 1)
+    }
+}
+
+/// Prototype per-character predicate rule `EachChar<P>`.
+#[verifier::reject_recursive_types(P)]
+pub struct EachChar<P>(PhantomData<P>);
+
+impl<P: CharPredicate> SpecRule<String> for EachChar<P> {
+    type Error = StubError;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: Seq<char>) -> bool {
+        forall|i: int| 0 <= i < raw.len() ==> P::spec_matches(#[trigger] raw[i])
+    }
+
+    open spec fn spec_canon(raw: Seq<char>) -> Seq<char> {
+        raw
+    }
+
+    open spec fn spec_carried(val: Seq<char>) -> bool {
+        forall|i: int| 0 <= i < val.len() ==> P::spec_matches(#[trigger] val[i])
+    }
+
+    open spec fn spec_error(raw: Seq<char>) -> StubError {
+        StubError::BadChar { index: spec_first_bad_char::<P>(raw, 0) as usize }
+    }
+
+    proof fn lemma_canon_carried(_raw: Seq<char>) {
+    }
+
+    proof fn lemma_carried_admits(_val: Seq<char>) {
+    }
+
+    proof fn lemma_carried_idempotent(_val: Seq<char>) {
+    }
+}
+
+impl<P: CharPredicate> Rule<String> for EachChar<P> {
+    fn refine(raw: String) -> (res: Result<String, StubError>) {
+        let len = raw.as_str().unicode_len();
+        let mut idx: usize = 0;
+        while idx < len
+            invariant
+                len as nat == raw@.len(),
+                0 <= idx <= len,
+                forall|j: int| 0 <= j < idx ==> P::spec_matches(#[trigger] raw@[j]),
+                spec_first_bad_char::<P>(raw@, 0) == spec_first_bad_char::<P>(raw@, idx as int),
+            decreases len - idx,
+        {
+            let ch = raw.as_str().get_char(idx);
+            if !P::test(ch) {
+                proof {
+                    assert(!P::spec_matches(raw@[idx as int]));
+                    assert(spec_first_bad_char::<P>(raw@, idx as int) == idx as int);
+                }
+                return Err(StubError::BadChar { index: idx });
+            }
+            idx += 1;
+        }
+        Ok(raw)
+    }
+}
+
+impl<P: CharPredicate> StubPureRule<String> for EachChar<P> {
+    proof fn lemma_stub_pure(_x: Seq<char>) {
+    }
+}
+
+/// True iff `s` has no leading or trailing Unicode whitespace.
+pub open spec fn is_trimmed(s: Seq<char>) -> bool {
+    s.len() == 0 || (!is_white_space(s[0]) && !is_white_space(s[s.len() - 1]))
+}
+
+/// Strip leading Unicode whitespace characters.
+pub open spec fn spec_trim_start(s: Seq<char>) -> Seq<char>
+    decreases s.len(),
+{
+    if s.len() > 0 && is_white_space(s[0]) {
+        spec_trim_start(s.drop_first())
+    } else {
+        s
+    }
+}
+
+/// Strip trailing Unicode whitespace characters.
+pub open spec fn spec_trim_end(s: Seq<char>) -> Seq<char>
+    decreases s.len(),
+{
+    if s.len() > 0 && is_white_space(s[s.len() - 1]) {
+        spec_trim_end(s.drop_last())
+    } else {
+        s
+    }
+}
+
+/// Strip leading and trailing Unicode whitespace.
+pub open spec fn spec_trim(s: Seq<char>) -> Seq<char> {
+    spec_trim_end(spec_trim_start(s))
+}
+
+proof fn lemma_trim_start_head(s: Seq<char>)
+    ensures
+        spec_trim_start(s).len() == 0 || !is_white_space(spec_trim_start(s)[0]),
+    decreases s.len(),
+{
+    if s.len() > 0 && is_white_space(s[0]) {
+        lemma_trim_start_head(s.drop_first());
+    }
+}
+
+proof fn lemma_trim_end_preserves_head_and_trims_tail(s: Seq<char>)
+    requires
+        s.len() == 0 || !is_white_space(s[0]),
+    ensures
+        is_trimmed(spec_trim_end(s)),
+    decreases s.len(),
+{
+    if s.len() > 0 && is_white_space(s[s.len() - 1]) {
+        assert(s.len() > 1);
+        assert(s.drop_last()[0] == s[0]);
+        lemma_trim_end_preserves_head_and_trims_tail(s.drop_last());
+    }
+}
+
+/// Proves `spec_trim(s)` always satisfies [`is_trimmed`].
+pub proof fn lemma_trim_is_trimmed(s: Seq<char>)
+    ensures
+        is_trimmed(spec_trim(s)),
+{
+    lemma_trim_start_head(s);
+    lemma_trim_end_preserves_head_and_trims_tail(spec_trim_start(s));
+}
+
+/// Proves `spec_trim` is idempotent on already-trimmed sequences.
+pub proof fn lemma_trim_idempotent(s: Seq<char>)
+    requires
+        is_trimmed(s),
+    ensures
+        spec_trim(s) == s,
+{
+}
+
+/// Find first non-whitespace character index in `s`.
+fn find_trim_start(s: &str) -> (start: usize)
+    ensures
+        0 <= start <= s@.len(),
+        spec_trim_start(s@) == s@.subrange(start as int, s@.len() as int),
+{
+    let len = s.unicode_len();
+    let mut start: usize = 0;
+    proof {
+        assert(s@.subrange(0, len as int) =~= s@);
+    }
+    while start < len && s.get_char(start).is_whitespace()
+        invariant
+            len as nat == s@.len(),
+            0 <= start <= len,
+            spec_trim_start(s@) == spec_trim_start(s@.subrange(start as int, len as int)),
+        decreases len - start,
+    {
+        proof {
+            let sub = s@.subrange(start as int, len as int);
+            assert(sub.len() > 0);
+            assert(sub[0] == s@[start as int]);
+            assert(sub.drop_first() =~= s@.subrange(start as int + 1, len as int));
+        }
+        start += 1;
+    }
+    proof {
+        let sub = s@.subrange(start as int, len as int);
+        assert(sub.len() == 0 || !is_white_space(sub[0]));
+        assert(spec_trim_start(s@) == sub);
+    }
+    start
+}
+
+/// Find exclusive end index after stripping trailing whitespace from `s[start..]`.
+fn find_trim_end(s: &str, start: usize) -> (end: usize)
+    requires
+        0 <= start <= s@.len(),
+        spec_trim_start(s@) == s@.subrange(start as int, s@.len() as int),
+    ensures
+        start <= end <= s@.len(),
+        spec_trim(s@) == s@.subrange(start as int, end as int),
+{
+    let len = s.unicode_len();
+    let mut end: usize = len;
+    while end > start && s.get_char(end - 1).is_whitespace()
+        invariant
+            len as nat == s@.len(),
+            0 <= start <= end <= len,
+            spec_trim_start(s@) == s@.subrange(start as int, len as int),
+            spec_trim(s@) == spec_trim_end(s@.subrange(start as int, end as int)),
+        decreases end - start,
+    {
+        proof {
+            let sub = s@.subrange(start as int, end as int);
+            assert(sub.len() > 0);
+            assert(sub[sub.len() - 1] == s@[end as int - 1]);
+            assert(sub.drop_last() =~= s@.subrange(start as int, end as int - 1));
+        }
+        end -= 1;
+    }
+    proof {
+        let sub = s@.subrange(start as int, end as int);
+        assert(sub.len() == 0 || !is_white_space(sub[sub.len() - 1]));
+        assert(spec_trim(s@) == sub);
+    }
+    end
+}
+
+/// Copy characters `start..end` of `s` into a freshly allocated `String`.
+fn copy_char_subrange(s: &str, start: usize, end: usize) -> (out: String)
+    requires
+        0 <= start <= end <= s@.len(),
+    ensures
+        out@ == s@.subrange(start as int, end as int),
+{
+    let mut out = String::new();
+    let mut idx: usize = start;
+    while idx < end
+        invariant
+            0 <= start <= idx <= end <= s@.len(),
+            out@ =~= s@.subrange(start as int, idx as int),
+        decreases end - idx,
+    {
+        let ch = s.get_char(idx);
+        out.push(ch);
+        proof {
+            assert(out@ =~= s@.subrange(start as int, idx as int + 1));
+        }
+        idx += 1;
+    }
+    proof {
+        assert(out@ =~= s@.subrange(start as int, end as int));
+    }
+    out
+}
+
+/// Executable whitespace trim proved equal to [`spec_trim`].
+fn exec_trim(raw: String) -> (out: String)
+    ensures
+        out@ == spec_trim(raw@),
+{
+    let s = raw.as_str();
+    let start = find_trim_start(s);
+    let end = find_trim_end(s, start);
+    copy_char_subrange(s, start, end)
+}
+
+/// Prototype trimming canonicaliser `Trim<R>`.
+#[verifier::reject_recursive_types(R)]
+pub struct Trim<R>(PhantomData<R>);
+
+impl<R: StubPureRule<String>> SpecRule<String> for Trim<R> {
+    type Error = R::Error;
+
+    open spec fn rule_wf() -> bool {
+        R::rule_wf()
+    }
+
+    open spec fn spec_admits(raw: Seq<char>) -> bool {
+        R::spec_admits(spec_trim(raw))
+    }
+
+    open spec fn spec_canon(raw: Seq<char>) -> Seq<char> {
+        spec_trim(raw)
+    }
+
+    open spec fn spec_carried(val: Seq<char>) -> bool {
+        is_trimmed(val) && R::spec_carried(val)
+    }
+
+    open spec fn spec_error(raw: Seq<char>) -> <R::Error as Model>::M {
+        R::spec_error(spec_trim(raw))
+    }
+
+    proof fn lemma_canon_carried(raw: Seq<char>) {
+        lemma_trim_is_trimmed(raw);
+        R::lemma_stub_pure(spec_trim(raw));
+    }
+
+    proof fn lemma_carried_admits(val: Seq<char>) {
+        lemma_trim_idempotent(val);
+        R::lemma_carried_admits(val);
+    }
+
+    proof fn lemma_carried_idempotent(val: Seq<char>) {
+        lemma_trim_idempotent(val);
+    }
+}
+
+impl<R: StubPureRule<String>> Rule<String> for Trim<R> {
+    fn refine(raw: String) -> (res: Result<String, R::Error>) {
+        let trimmed = exec_trim(raw);
+        proof {
+            lemma_trim_is_trimmed(raw@);
+            R::lemma_stub_pure(trimmed@);
+        }
+        R::refine(trimmed)
+    }
+}
+
+/// Prototype sequential conjunction `And<A, B>` where `B` is a pure stub rule.
+#[verifier::reject_recursive_types(A)]
+#[verifier::reject_recursive_types(B)]
+pub struct And<A, B>(PhantomData<(A, B)>);
+
+impl<T: StableModel, A: Rule<T>, B: StubPureRule<T, Error = A::Error>> SpecRule<T> for And<A, B> {
+    type Error = A::Error;
+
+    open spec fn rule_wf() -> bool {
+        A::rule_wf() && B::rule_wf()
+    }
+
+    open spec fn spec_admits(raw: T::M) -> bool {
+        A::spec_admits(raw) && B::spec_admits(A::spec_canon(raw))
+    }
+
+    open spec fn spec_canon(raw: T::M) -> T::M {
+        A::spec_canon(raw)
+    }
+
+    open spec fn spec_carried(val: T::M) -> bool {
+        A::spec_carried(val) && B::spec_carried(val)
+    }
+
+    open spec fn spec_error(raw: T::M) -> <A::Error as Model>::M {
+        if !A::spec_admits(raw) {
+            A::spec_error(raw)
+        } else {
+            B::spec_error(A::spec_canon(raw))
+        }
+    }
+
+    proof fn lemma_canon_carried(raw: T::M) {
+        A::lemma_canon_carried(raw);
+        B::lemma_stub_pure(A::spec_canon(raw));
+    }
+
+    proof fn lemma_carried_admits(val: T::M) {
+        A::lemma_carried_admits(val);
+        A::lemma_carried_idempotent(val);
+        B::lemma_carried_admits(val);
+    }
+
+    proof fn lemma_carried_idempotent(val: T::M) {
+        A::lemma_carried_idempotent(val);
+    }
+}
+
+impl<T: StableModel, A: Rule<T>, B: StubPureRule<T, Error = A::Error>> Rule<T> for And<A, B> {
+    fn refine(raw: T) -> (res: Result<T, A::Error>) {
+        match A::refine(raw) {
+            Err(err) => Err(err),
+            Ok(mid) => {
+                proof {
+                    B::lemma_stub_pure(mid.model());
+                }
+                B::refine(mid)
+            },
+        }
+    }
+}
+
+} // verus!
+
+// ─── Declarative TT-Matcher Prototype (splits nested `>>` / `>>>` closes) ───
+
+/// Prototype declarative `refinement!` macro demonstrating nested `>>` / `>>>`
+/// token splitting, flat Verus spec generation, equivalence proofs against
+/// `<Rule as SpecRule<String>>`, and derived ASCII `byte_len == char_len`.
+macro_rules! proto_refinement {
+    // Public entry point.
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident (String) : $($rest:tt)+
+    ) => {
+        proto_refinement!(@norm
+            [$(#[$meta])*] [$vis] [$name] [] [] [$($rest)+]
+        );
+    };
+
+    // Phase 1: Normalize token stream by splitting every `>>` right-shift token
+    // into two separate `>` tokens, while retaining raw Rust type tokens.
+    (@norm
+        $metas:tt $vis:tt $name:tt [$($raw:tt)*] [$($norm:tt)*] [;]
+    ) => {
+        proto_refinement!(@parse_rule
+            $metas $vis $name [$($raw)*] [$($norm)*] [(done)]
+        );
+    };
+    (@norm
+        $metas:tt $vis:tt $name:tt [$($raw:tt)*] [$($norm:tt)*] [>> $($rest:tt)*]
+    ) => {
+        proto_refinement!(@norm
+            $metas $vis $name [$($raw)* >>] [$($norm)* > >] [$($rest)*]
+        );
+    };
+    (@norm
+        $metas:tt $vis:tt $name:tt [$($raw:tt)*] [$($norm:tt)*] [$head:tt $($rest:tt)*]
+    ) => {
+        proto_refinement!(@norm
+            $metas $vis $name [$($raw)* $head] [$($norm)* $head] [$($rest)*]
+        );
+    };
+
+    // Phase 2: CPS recursive-descent parser over normalized rule tokens.
+    (@parse_rule
+        $metas:tt $vis:tt $name:tt $raw:tt [NonEmpty $($rest:tt)*] $stack:tt
+    ) => {
+        proto_refinement!(@cont_rule
+            $metas $vis $name $raw (non_empty) [$($rest)*] $stack
+        );
+    };
+    (@parse_rule
+        $metas:tt $vis:tt $name:tt $raw:tt [Trim < $($rest:tt)*] [$($stack:tt)*]
+    ) => {
+        proto_refinement!(@parse_rule
+            $metas $vis $name $raw [$($rest)*] [(trim) $($stack)*]
+        );
+    };
+    (@parse_rule
+        $metas:tt $vis:tt $name:tt $raw:tt [EachChar < $($rest:tt)*] [$($stack:tt)*]
+    ) => {
+        proto_refinement!(@parse_pred
+            $metas $vis $name $raw [$($rest)*] [(each_char) $($stack)*]
+        );
+    };
+    (@parse_rule
+        $metas:tt $vis:tt $name:tt $raw:tt [And < $($rest:tt)*] [$($stack:tt)*]
+    ) => {
+        proto_refinement!(@parse_rule
+            $metas $vis $name $raw [$($rest)*] [(and_lhs) $($stack)*]
+        );
+    };
+
+    // Rule continuations.
+    (@cont_rule
+        $metas:tt $vis:tt $name:tt $raw:tt $ast:tt [> $($rest:tt)*] [(trim) $($stack:tt)*]
+    ) => {
+        proto_refinement!(@cont_rule
+            $metas $vis $name $raw (trim $ast) [$($rest)*] [$($stack)*]
+        );
+    };
+    (@cont_rule
+        $metas:tt $vis:tt $name:tt $raw:tt $lhs:tt [, $($rest:tt)*] [(and_lhs) $($stack:tt)*]
+    ) => {
+        proto_refinement!(@parse_rule
+            $metas $vis $name $raw [$($rest)*] [(and_rhs $lhs) $($stack)*]
+        );
+    };
+    (@cont_rule
+        $metas:tt $vis:tt $name:tt $raw:tt $rhs:tt [> $($rest:tt)*] [(and_rhs $lhs:tt) $($stack:tt)*]
+    ) => {
+        proto_refinement!(@cont_rule
+            $metas $vis $name $raw (and $lhs $rhs) [$($rest)*] [$($stack)*]
+        );
+    };
+    (@cont_rule
+        $metas:tt $vis:tt $name:tt $raw:tt $ast:tt [] [(done)]
+    ) => {
+        proto_refinement!(@eval_canon
+            $ast (raw) [(after_canon $metas $vis $name $raw $ast raw val)]
+        );
+    };
+
+    // Character predicate parser.
+    (@parse_pred
+        $metas:tt $vis:tt $name:tt $raw:tt [AsciiLower $($rest:tt)*] $stack:tt
+    ) => {
+        proto_refinement!(@cont_pred
+            $metas $vis $name $raw (ascii_lower) [$($rest)*] $stack
+        );
+    };
+    (@parse_pred
+        $metas:tt $vis:tt $name:tt $raw:tt [AsciiDigit $($rest:tt)*] $stack:tt
+    ) => {
+        proto_refinement!(@cont_pred
+            $metas $vis $name $raw (ascii_digit) [$($rest)*] $stack
+        );
+    };
+    (@parse_pred
+        $metas:tt $vis:tt $name:tt $raw:tt [CharEither < $($rest:tt)*] [$($stack:tt)*]
+    ) => {
+        proto_refinement!(@parse_pred
+            $metas $vis $name $raw [$($rest)*] [(either_lhs) $($stack)*]
+        );
+    };
+
+    // Character predicate continuations.
+    (@cont_pred
+        $metas:tt $vis:tt $name:tt $raw:tt $lhs:tt [, $($rest:tt)*] [(either_lhs) $($stack:tt)*]
+    ) => {
+        proto_refinement!(@parse_pred
+            $metas $vis $name $raw [$($rest)*] [(either_rhs $lhs) $($stack)*]
+        );
+    };
+    (@cont_pred
+        $metas:tt $vis:tt $name:tt $raw:tt $rhs:tt [> $($rest:tt)*] [(either_rhs $lhs:tt) $($stack:tt)*]
+    ) => {
+        proto_refinement!(@cont_pred
+            $metas $vis $name $raw (char_either $lhs $rhs) [$($rest)*] [$($stack)*]
+        );
+    };
+    (@cont_pred
+        $metas:tt $vis:tt $name:tt $raw:tt $pred:tt [> $($rest:tt)*] [(each_char) $($stack:tt)*]
+    ) => {
+        proto_refinement!(@cont_rule
+            $metas $vis $name $raw (each_char $pred) [$($rest)*] [$($stack)*]
+        );
+    };
+
+    // Phase 3a: Evaluate flat `spec_canon(raw)` token tree via CPS.
+    (@eval_canon (non_empty) $val:tt $cont:tt) => {
+        proto_refinement!(@apply_expr $val $cont);
+    };
+    (@eval_canon (each_char $pred:tt) $val:tt $cont:tt) => {
+        proto_refinement!(@apply_expr $val $cont);
+    };
+    (@eval_canon (trim $inner:tt) ($($val:tt)*) $cont:tt) => {
+        proto_refinement!(@eval_canon $inner (spec_trim($($val)*)) $cont);
+    };
+    (@eval_canon (and $lhs:tt $rhs:tt) $val:tt [$($cont:tt)*]) => {
+        proto_refinement!(@eval_canon $lhs $val [(canon_then $rhs) $($cont)*]);
+    };
+
+    // Phase 3b: Evaluate flat character predicate over identifier `c`.
+    (@eval_pred (ascii_lower) $ch:ident $cont:tt) => {
+        proto_refinement!(@apply_expr ('a' <= $ch && $ch <= 'z') $cont);
+    };
+    (@eval_pred (ascii_digit) $ch:ident $cont:tt) => {
+        proto_refinement!(@apply_expr ('0' <= $ch && $ch <= '9') $cont);
+    };
+    (@eval_pred (char_either $lhs:tt $rhs:tt) $ch:ident [$($cont:tt)*]) => {
+        proto_refinement!(@eval_pred $lhs $ch [(pred_or_lhs $rhs $ch) $($cont)*]);
+    };
+
+    // Phase 3c: Evaluate flat `spec_admits(raw)` token tree via CPS.
+    (@eval_admits (non_empty) ($($val:tt)*) $cont:tt) => {
+        proto_refinement!(@apply_expr (($($val)*).len() > 0) $cont);
+    };
+    (@eval_admits (trim $inner:tt) ($($val:tt)*) $cont:tt) => {
+        proto_refinement!(@eval_admits $inner (spec_trim($($val)*)) $cont);
+    };
+    (@eval_admits (each_char $pred:tt) $val:tt [$($cont:tt)*]) => {
+        proto_refinement!(@eval_pred $pred c [(wrap_forall $val c) $($cont)*]);
+    };
+    (@eval_admits (and $lhs:tt $rhs:tt) $val:tt [$($cont:tt)*]) => {
+        proto_refinement!(@eval_admits $lhs $val [(admits_and_lhs $lhs $rhs $val) $($cont)*]);
+    };
+
+    // Phase 3d: Evaluate flat `spec_carried(val)` token tree via CPS.
+    (@eval_carried (non_empty) ($($val:tt)*) $cont:tt) => {
+        proto_refinement!(@apply_expr (($($val)*).len() > 0) $cont);
+    };
+    (@eval_carried (trim $inner:tt) ($($val:tt)*) [$($cont:tt)*]) => {
+        proto_refinement!(@eval_carried $inner ($($val)*) [(wrap_trimmed ($($val)*)) $($cont)*]);
+    };
+    (@eval_carried (each_char $pred:tt) $val:tt [$($cont:tt)*]) => {
+        proto_refinement!(@eval_pred $pred c [(wrap_forall $val c) $($cont)*]);
+    };
+    (@eval_carried (and $lhs:tt $rhs:tt) $val:tt [$($cont:tt)*]) => {
+        proto_refinement!(@eval_carried $lhs $val [(carried_and_lhs $rhs $val) $($cont)*]);
+    };
+
+    // Expression continuations shared across Phases 3a–3d.
+    (@apply_expr $expr:tt [(canon_then $rhs:tt) $($cont:tt)*]) => {
+        proto_refinement!(@eval_canon $rhs $expr [$($cont)*]);
+    };
+    (@apply_expr $lhs_expr:tt [(pred_or_lhs $rhs:tt $ch:ident) $($cont:tt)*]) => {
+        proto_refinement!(@eval_pred $rhs $ch [(pred_or_rhs $lhs_expr) $($cont)*]);
+    };
+    (@apply_expr ($($rhs_expr:tt)*) [(pred_or_rhs ($($lhs_expr:tt)*)) $($cont:tt)*]) => {
+        proto_refinement!(@apply_expr (($($lhs_expr)*) || ($($rhs_expr)*)) [$($cont)*]);
+    };
+    (@apply_expr ($($pred_expr:tt)*) [(wrap_forall ($($val:tt)*) $ch:ident) $($cont:tt)*]) => {
+        proto_refinement!(@apply_expr
+            (forall|i: int| 0 <= i < ($($val)*).len() ==> ({
+                let $ch = #[trigger] ($($val)*)[i];
+                $($pred_expr)*
+            }))
+            [$($cont)*]
+        );
+    };
+    (@apply_expr $lhs_expr:tt [(admits_and_lhs $lhs:tt $rhs:tt $val:tt) $($cont:tt)*]) => {
+        proto_refinement!(@eval_canon $lhs $val [(admits_and_canon $lhs_expr $rhs) $($cont)*]);
+    };
+    (@apply_expr $mid_val:tt [(admits_and_canon $lhs_expr:tt $rhs:tt) $($cont:tt)*]) => {
+        proto_refinement!(@eval_admits $rhs $mid_val [(join_and $lhs_expr) $($cont)*]);
+    };
+    (@apply_expr ($($inner_expr:tt)*) [(wrap_trimmed ($($val:tt)*)) $($cont:tt)*]) => {
+        proto_refinement!(@apply_expr (is_trimmed($($val)*) && ($($inner_expr)*)) [$($cont)*]);
+    };
+    (@apply_expr $lhs_expr:tt [(carried_and_lhs $rhs:tt $val:tt) $($cont:tt)*]) => {
+        proto_refinement!(@eval_carried $rhs $val [(join_and $lhs_expr) $($cont)*]);
+    };
+    (@apply_expr ($($rhs_expr:tt)*) [(join_and ($($lhs_expr:tt)*)) $($cont:tt)*]) => {
+        proto_refinement!(@apply_expr (($($lhs_expr)*) && ($($rhs_expr)*)) [$($cont)*]);
+    };
+
+    // Pipeline stage transitions (threading binder idents to preserve macro hygiene).
+    (@apply_expr $canon_expr:tt [(after_canon $metas:tt $vis:tt $name:tt $raw:tt $ast:tt $raw_id:ident $val_id:ident)]) => {
+        proto_refinement!(@eval_admits
+            $ast ($raw_id) [(after_admits $metas $vis $name $raw $ast $raw_id $val_id $canon_expr)]
+        );
+    };
+    (@apply_expr $admits_expr:tt [(after_admits $metas:tt $vis:tt $name:tt $raw:tt $ast:tt $raw_id:ident $val_id:ident $canon_expr:tt)]) => {
+        proto_refinement!(@eval_carried
+            $ast ($val_id) [(after_carried $metas $vis $name $raw $ast $raw_id $val_id $canon_expr $admits_expr)]
+        );
+    };
+    (@apply_expr $carried_expr:tt [(after_carried $metas:tt $vis:tt $name:tt $raw:tt $ast:tt $raw_id:ident $val_id:ident $canon_expr:tt $admits_expr:tt)]) => {
+        proto_refinement!(@is_ascii_rule
+            $ast [(after_ascii $metas $vis $name $raw $raw_id $val_id $canon_expr $admits_expr $carried_expr)]
+        );
+    };
+
+    // Phase 4: Static ASCII predicate analysis on the parsed AST.
+    (@is_ascii_rule (non_empty) $cont:tt) => {
+        proto_refinement!(@apply_bool false $cont);
+    };
+    (@is_ascii_rule (trim $inner:tt) $cont:tt) => {
+        proto_refinement!(@is_ascii_rule $inner $cont);
+    };
+    (@is_ascii_rule (each_char $pred:tt) $cont:tt) => {
+        proto_refinement!(@is_ascii_pred $pred $cont);
+    };
+    (@is_ascii_rule (and $lhs:tt $rhs:tt) [$($cont:tt)*]) => {
+        proto_refinement!(@is_ascii_rule $lhs [(bool_or $rhs) $($cont)*]);
+    };
+
+    (@is_ascii_pred (ascii_lower) $cont:tt) => {
+        proto_refinement!(@apply_bool true $cont);
+    };
+    (@is_ascii_pred (ascii_digit) $cont:tt) => {
+        proto_refinement!(@apply_bool true $cont);
+    };
+    (@is_ascii_pred (char_either $lhs:tt $rhs:tt) [$($cont:tt)*]) => {
+        proto_refinement!(@is_ascii_pred $lhs [(pred_bool_and $rhs) $($cont)*]);
+    };
+
+    (@apply_bool true [(bool_or $_rhs:tt) $($cont:tt)*]) => {
+        proto_refinement!(@apply_bool true [$($cont)*]);
+    };
+    (@apply_bool false [(bool_or $rhs:tt) $($cont:tt)*]) => {
+        proto_refinement!(@is_ascii_rule $rhs [$($cont)*]);
+    };
+    (@apply_bool true [(pred_bool_and $rhs:tt) $($cont:tt)*]) => {
+        proto_refinement!(@is_ascii_pred $rhs [$($cont)*]);
+    };
+    (@apply_bool false [(pred_bool_and $_rhs:tt) $($cont:tt)*]) => {
+        proto_refinement!(@apply_bool false [$($cont)*]);
+    };
+
+    (@apply_bool $is_ascii:ident [(after_ascii $metas:tt $vis:tt $name:tt $raw:tt $raw_id:ident $val_id:ident $canon_expr:tt $admits_expr:tt $carried_expr:tt)]) => {
+        proto_refinement!(@emit_final
+            $metas $vis $name $raw $raw_id $val_id $canon_expr $admits_expr $carried_expr $is_ascii
+        );
+    };
+
+    // Phase 5: Emit complete Verus-verified consumer domain type.
+    (@emit_final
+        [$(#[$meta:meta])*]
+        [$vis:vis]
+        [$name:ident]
+        [$($rule:tt)+]
+        $raw_id:ident
+        $val_id:ident
+        ($($canon_expr:tt)+)
+        ($($admits_expr:tt)+)
+        ($($carried_expr:tt)+)
+        $is_ascii:ident
+    ) => {
+        verus! {
+            $(#[$meta])*
+            #[derive(Debug, PartialEq, Eq)]
+            $vis struct $name(Refined<String, $($rule)+>);
+
+            impl Model for $name {
+                type M = Seq<char>;
+
+                closed spec fn model(&self) -> Seq<char> {
+                    self.0.model()
+                }
+            }
+
+            impl StableModel for $name {}
+
+            impl VerifiedClone for $name {
+                fn verified_clone(&self) -> (out: Self) {
+                    Self(self.0.verified_clone())
+                }
+            }
+
+            impl Clone for $name {
+                fn clone(&self) -> Self {
+                    self.verified_clone()
+                }
+            }
+
+            impl AsRef<String> for $name {
+                fn as_ref(&self) -> &String {
+                    self.as_inner()
+                }
+            }
+
+            #[cfg(verus_only)]
+            impl vstd::std_specs::convert::TryFromSpecImpl<String> for $name {
+                open spec fn obeys_try_from_spec() -> bool {
+                    false
+                }
+
+                open spec fn try_from_spec(_raw: String) -> Result<Self, Self::Error> {
+                    arbitrary()
+                }
+            }
+
+            impl TryFrom<String> for $name {
+                type Error = <$($rule)+ as SpecRule<String>>::Error;
+
+                fn try_from(raw: String) -> Result<Self, Self::Error> {
+                    Self::try_new(raw)
+                }
+            }
+
+            impl $name {
+                /// Flat unfolded admission predicate emitted by the TT-matcher.
+                pub open spec fn spec_admits($raw_id: Seq<char>) -> bool {
+                    $($admits_expr)+
+                }
+
+                /// Flat unfolded canonicalisation emitted by the TT-matcher.
+                pub open spec fn spec_canon($raw_id: Seq<char>) -> Seq<char> {
+                    $($canon_expr)+
+                }
+
+                /// Flat unfolded carried-set predicate emitted by the TT-matcher.
+                pub open spec fn spec_carried($val_id: Seq<char>) -> bool {
+                    $($carried_expr)+
+                }
+
+                /// Proves the flat `spec_admits` equals `<Rule as SpecRule<String>>::spec_admits`.
+                pub proof fn lemma_flat_admits_equiv(raw: Seq<char>)
+                    ensures
+                        Self::spec_admits(raw) <==> <$($rule)+ as SpecRule<String>>::spec_admits(raw),
+                {
+                }
+
+                /// Proves the flat `spec_canon` equals `<Rule as SpecRule<String>>::spec_canon`.
+                pub proof fn lemma_flat_canon_equiv(raw: Seq<char>)
+                    ensures
+                        Self::spec_canon(raw) == <$($rule)+ as SpecRule<String>>::spec_canon(raw),
+                {
+                }
+
+                /// Proves the flat `spec_carried` equals `<Rule as SpecRule<String>>::spec_carried`.
+                pub proof fn lemma_flat_carried_equiv(val: Seq<char>)
+                    ensures
+                        Self::spec_carried(val) <==> <$($rule)+ as SpecRule<String>>::spec_carried(val),
+                {
+                }
+
+                /// Wrap an already verified `Refined<String, Rule>`.
+                #[must_use]
+                $vis fn from_refined(refined: Refined<String, $($rule)+>) -> (out: Self)
+                    ensures
+                        out.model() == refined.model(),
+                {
+                    Self(refined)
+                }
+
+                /// Validate and canonicalise `raw` with flat postconditions.
+                ///
+                /// # Errors
+                ///
+                /// Returns the rule's structured error when `raw` is rejected.
+                $vis fn try_new(raw: String) -> (res: Result<Self, <$($rule)+ as SpecRule<String>>::Error>)
+                    ensures
+                        res.is_ok() <==> Self::spec_admits(raw@),
+                        match res {
+                            Ok(v) => v.model() == Self::spec_canon(raw@) && Self::spec_carried(v.model()),
+                            Err(e) => e.model() == <$($rule)+ as SpecRule<String>>::spec_error(raw@),
+                        },
+                {
+                    proof {
+                        Self::lemma_flat_admits_equiv(raw@);
+                        Self::lemma_flat_canon_equiv(raw@);
+                    }
+                    match Refined::<String, $($rule)+>::try_new(raw) {
+                        Ok(refined) => {
+                            proof {
+                                Self::lemma_flat_carried_equiv(refined.model());
+                            }
+                            Ok(Self(refined))
+                        },
+                        Err(err) => Err(err),
+                    }
+                }
+
+                /// Borrow the canonicalised `String` with flat carried postcondition.
+                #[must_use]
+                $vis fn as_inner(&self) -> (ret: &String)
+                    ensures
+                        ret@ == self.model(),
+                        Self::spec_carried(ret@),
+                {
+                    let inner = self.0.as_inner();
+                    proof {
+                        Self::lemma_flat_carried_equiv(inner@);
+                    }
+                    inner
+                }
+
+                /// Consume `self` and return the inner `String` with flat carried postcondition.
+                #[must_use]
+                $vis fn into_inner(self) -> (ret: String)
+                    ensures
+                        ret@ == self.model(),
+                        Self::spec_carried(ret@),
+                {
+                    let inner = self.0.into_inner();
+                    proof {
+                        Self::lemma_flat_carried_equiv(inner@);
+                    }
+                    inner
+                }
+            }
+        }
+
+        proto_refinement!(@emit_ascii_derived $vis $name $is_ascii);
+    };
+
+    // Derived ASCII `byte_len == char_len` broadcast lemma & exec accessor.
+    (@emit_ascii_derived $vis:vis $name:ident true) => {
+        verus! {
+            impl $name {
+                /// Derived ASCII broadcast lemma proving UTF-8 byte length equals character length.
+                pub broadcast proof fn lemma_carried_ascii_byte_eq_char(val: Seq<char>)
+                    requires
+                        #[trigger] Self::spec_carried(val),
+                    ensures
+                        vstd::utf8::is_ascii_chars(val),
+                        vstd::utf8::encode_utf8(val).len() == val.len(),
+                {
+                    assert(vstd::utf8::is_ascii_chars(val));
+                    vstd::utf8::is_ascii_chars_encode_utf8(val);
+                }
+
+                /// Returns UTF-8 byte length (`s.as_bytes().len()` == `s.len()`),
+                /// proved equal to character length.
+                #[must_use]
+                $vis fn byte_len(&self) -> (len: usize)
+                    ensures
+                        len as nat == self.model().len(),
+                {
+                    let s = self.as_inner().as_str();
+                    let bytes = s.as_bytes();
+                    proof {
+                        Self::lemma_carried_ascii_byte_eq_char(s@);
+                        assert(bytes@ == vstd::string::StringSliceAdditionalSpecFns::spec_bytes(s));
+                        assert(bytes@.len() == s@.len());
+                    }
+                    bytes.len()
+                }
+            }
+        }
+    };
+    (@emit_ascii_derived $vis:vis $name:ident false) => {};
+}
+
+// ─── Macro-Generated Consumer Domain Types ───────────────────────────────────
+
+proto_refinement! {
+    /// Trimmed non-empty lowercase ASCII alphanumeric identifier (`>>>` close).
+    pub struct DomainType(String): And<Trim<NonEmpty>, EachChar<CharEither<AsciiLower, AsciiDigit>>>;
+}
+
+proto_refinement! {
+    /// Trimmed non-empty lowercase ASCII word (`>>` close).
+    pub struct LowerWord(String): And<Trim<NonEmpty>, EachChar<AsciiLower>>;
+}
+
+proto_refinement! {
+    /// Trimmed non-empty arbitrary Unicode text (non-ASCII branch of TT-matcher).
+    pub struct TrimmedText(String): Trim<NonEmpty>;
+}
+
+// ─── Foreign `Copy` Type + `record!`-Style `Check`/`Filter` Composition ──────
+
+verus! {
+
+/// Simulated third-party `Copy` type (such as `uuid::Uuid`) with no `Model`,
+/// `StableModel`, or `VerifiedClone` implementation of its own, refined via
+/// `vs_core::Opaque<CopyThirdParty>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verifier::allow(autoderive_clone_without_spec)]
+pub struct CopyThirdParty {
+    /// High 64 bits of the opaque identifier.
+    pub hi: u64,
+    /// Low 64 bits of the opaque identifier.
+    pub lo: u64,
+}
+
+/// Structured error for [`RecordCheck`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordError {
+    /// The `tags` vector must contain at least one [`DomainType`].
+    EmptyTags,
+    /// The opaque third-party identifier must not be all-zero.
+    NilExternalId,
+}
+
+impl Model for RecordError {
+    type M = Self;
+
+    open spec fn model(&self) -> Self {
+        *self
+    }
+}
+
+impl StableModel for RecordError {
+
+}
+
+/// `record!`-style consumer payload combining `DomainType`, `Vec<DomainType>`,
+/// and `Opaque<CopyThirdParty>`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecordRaw {
+    /// Primary domain slug.
+    pub primary: DomainType,
+    /// Additional domain tags.
+    pub tags: Vec<DomainType>,
+    /// Third-party `Copy` identifier wrapped in `Opaque`.
+    pub external_id: Opaque<CopyThirdParty>,
+}
+
+impl Model for RecordRaw {
+    type M = (Seq<char>, Seq<Seq<char>>, CopyThirdParty);
+
+    open spec fn model(&self) -> Self::M {
+        (self.primary.model(), self.tags.model(), self.external_id.model())
+    }
+}
+
+impl StableModel for RecordRaw {
+
+}
+
+impl VerifiedClone for RecordRaw {
+    fn verified_clone(&self) -> (out: Self) {
+        let primary = self.primary.verified_clone();
+        let tags = self.tags.verified_clone();
+        let external_id = self.external_id.verified_clone();
+        Self { primary, tags, external_id }
+    }
+}
+
+impl Clone for RecordRaw {
+    fn clone(&self) -> Self {
+        self.verified_clone()
+    }
+}
+
+/// Consumer `Check` rule verifying non-empty `tags` and non-nil `external_id`.
+pub struct RecordCheck;
+
+impl Check<RecordRaw> for RecordCheck {
+    type Error = RecordError;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: (Seq<char>, Seq<Seq<char>>, CopyThirdParty)) -> bool {
+        raw.1.len() > 0 && (raw.2.hi != 0 || raw.2.lo != 0)
+    }
+
+    open spec fn spec_error(raw: (Seq<char>, Seq<Seq<char>>, CopyThirdParty)) -> RecordError {
+        if raw.1.len() == 0 {
+            RecordError::EmptyTags
+        } else {
+            RecordError::NilExternalId
+        }
+    }
+
+    fn check(v: &RecordRaw) -> (res: Result<(), RecordError>) {
+        if v.tags.is_empty() {
+            Err(RecordError::EmptyTags)
+        } else if v.external_id.0.hi == 0 && v.external_id.0.lo == 0 {
+            Err(RecordError::NilExternalId)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Compile-time witness that `R` satisfies `vs_core`'s sealed `PureFilter`.
+fn assert_pure_filter<T: StableModel, R: PureFilter<T>>() {
+}
+
+/// Verified consumer record backed by `Refined<RecordRaw, Filter<RecordCheck>>`.
+pub type VerifiedRecord = Refined<RecordRaw, Filter<RecordCheck>>;
+
+/// Downstream witness proving `Filter<RecordCheck>` exposes sealed `PureFilter`
+/// laws, and `VerifiedRecord` supports `try_new`, `Clone`, `VerifiedClone`, and
+/// preserves both record-level and nested `DomainType` ASCII invariants.
+pub fn downstream_round_trip(
+    primary: DomainType,
+    tags: Vec<DomainType>,
+    external_id: Opaque<CopyThirdParty>,
+) -> (res: Result<(VerifiedRecord, VerifiedRecord, usize), RecordError>)
+    ensures
+        res.is_ok() <==> (tags@.len() > 0 && (external_id.0.hi != 0 || external_id.0.lo != 0)),
+        match res {
+            Ok((rec, cloned, primary_bytes)) => {
+                &&& rec.model() == (primary.model(), tags.model(), external_id.model())
+                &&& cloned.model() == rec.model()
+                &&& primary_bytes as nat == primary.model().len()
+                &&& primary_bytes > 0
+            },
+            Err(_) => true,
+        },
+{
+    assert_pure_filter::<RecordRaw, Filter<RecordCheck>>();
+    let raw = RecordRaw { primary, tags, external_id };
+    proof {
+        <Filter<RecordCheck> as PureFilter<RecordRaw>>::lemma_pure_filter(raw.model());
+    }
+    let rec = VerifiedRecord::try_new(raw)?;
+    let cloned = rec.verified_clone();
+    let _std_clone = rec.clone();
+    let inner = rec.as_inner();
+    let primary_bytes = inner.primary.byte_len();
+    let _p_str = inner.primary.as_inner();
+    proof {
+        assert(DomainType::spec_carried(_p_str@));
+        assert(_p_str@.len() > 0);
+    }
+    Ok((rec, cloned, primary_bytes))
+}
+
+/// Consumer `Check` rule directly refining `Opaque<CopyThirdParty>`.
+pub struct NonNilExternalIdCheck;
+
+impl Check<Opaque<CopyThirdParty>> for NonNilExternalIdCheck {
+    type Error = RecordError;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: CopyThirdParty) -> bool {
+        raw.hi != 0 || raw.lo != 0
+    }
+
+    open spec fn spec_error(_raw: CopyThirdParty) -> RecordError {
+        RecordError::NilExternalId
+    }
+
+    fn check(v: &Opaque<CopyThirdParty>) -> (res: Result<(), RecordError>) {
+        if v.0.hi == 0 && v.0.lo == 0 {
+            Err(RecordError::NilExternalId)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Verified non-nil `Opaque<CopyThirdParty>` with `Clone` + `VerifiedClone`.
+pub type VerifiedExternalId = Refined<Opaque<CopyThirdParty>, Filter<NonNilExternalIdCheck>>;
+
+/// Witness proving `Refined<Opaque<CopyThirdParty>, Filter<...>>` implements
+/// both `Clone` and `VerifiedClone` in a downstream crate.
+pub fn clone_verified_external_id(id: Opaque<CopyThirdParty>) -> (res: Result<
+    (VerifiedExternalId, VerifiedExternalId),
+    RecordError,
+>)
+    ensures
+        res.is_ok() <==> (id.0.hi != 0 || id.0.lo != 0),
+        match res {
+            Ok((first, second)) => first.model() == id.model() && second.model() == first.model(),
+            Err(e) => e == RecordError::NilExternalId,
+        },
+{
+    let first = VerifiedExternalId::try_new(id)?;
+    let second = first.verified_clone();
+    #[expect(
+        clippy::clone_on_copy,
+        reason = "explicitly verifying Clone impl on Copy Refined<Opaque<CopyThirdParty>, _>"
+    )]
+    let _copied: VerifiedExternalId = first.clone();
+    Ok((first, second))
+}
+
+/// Witness proving `DomainType::lemma_carried_ascii_byte_eq_char` fires via
+/// `broadcast use` to expose `encode_utf8(s).len() == s.len()`.
+pub proof fn witness_broadcast_ascii_byte_eq_char(s: Seq<char>)
+    requires
+        DomainType::spec_carried(s),
+    ensures
+        vstd::utf8::is_ascii_chars(s),
+        vstd::utf8::encode_utf8(s).len() == s.len(),
+{
+    broadcast use DomainType::lemma_carried_ascii_byte_eq_char;
+
+}
+
+/// Downstream witness proving `LowerWord` (`>>` close) exposes flat specs and
+/// derived ASCII `byte_len == char_len`.
+pub fn lower_word_byte_len(word: &LowerWord) -> (len: usize)
+    ensures
+        len as nat == word.model().len(),
+        len > 0,
+{
+    let _s = word.as_inner();
+    word.byte_len()
+}
+
+} // verus!
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec;
+    use vs_core::{Opaque, VerifiedClone};
+
+    use super::{
+        CopyThirdParty, DomainType, LowerWord, RecordError, StubError, TrimmedText,
+        clone_verified_external_id, downstream_round_trip, lower_word_byte_len,
+    };
+
+    #[test]
+    fn domain_type_trims_and_rejects_invalid_inputs() {
+        let ok = DomainType::try_new(String::from("  abc123 \t")).expect("valid slug");
+        assert_eq!(ok.as_inner(), "abc123");
+        assert_eq!(ok.byte_len(), 6);
+        assert_eq!(ok.clone(), ok);
+
+        assert_eq!(
+            DomainType::try_new(String::from("   ")),
+            Err(StubError::Empty)
+        );
+        assert_eq!(
+            DomainType::try_new(String::from(" ab-1 ")),
+            Err(StubError::BadChar { index: 2 })
+        );
+
+        let unicode = TrimmedText::try_new(String::from("  héllo  ")).expect("valid text");
+        assert_eq!(unicode.as_inner(), "héllo");
+    }
+
+    #[test]
+    fn lower_word_accepts_lowercase_and_rejects_digits() {
+        let word = LowerWord::try_new(String::from(" hello ")).expect("valid word");
+        assert_eq!(word.as_inner(), "hello");
+        assert_eq!(lower_word_byte_len(&word), 5);
+
+        assert_eq!(
+            LowerWord::try_new(String::from("hi2")),
+            Err(StubError::BadChar { index: 2 })
+        );
+    }
+
+    #[test]
+    fn record_round_trip_preserves_domain_vec_and_opaque_clone() {
+        let primary = DomainType::try_new(String::from("root1")).expect("primary");
+        let tag = DomainType::try_new(String::from("tag2")).expect("tag");
+        let id = Opaque(CopyThirdParty { hi: 1, lo: 42 });
+        assert_eq!(id.verified_clone(), id);
+
+        let (ext1, ext2) = clone_verified_external_id(id).expect("non-nil id");
+        assert_eq!(ext1, ext2);
+        assert_eq!(
+            clone_verified_external_id(Opaque(CopyThirdParty { hi: 0, lo: 0 })),
+            Err(RecordError::NilExternalId)
+        );
+
+        let (rec, cloned, bytes) =
+            downstream_round_trip(primary.clone(), vec![tag.clone()], id).expect("valid record");
+        assert_eq!(rec, cloned);
+        assert_eq!(bytes, 5);
+
+        assert_eq!(
+            downstream_round_trip(primary.clone(), vec![], id),
+            Err(RecordError::EmptyTags)
+        );
+        assert_eq!(
+            downstream_round_trip(primary, vec![tag], Opaque(CopyThirdParty { hi: 0, lo: 0 })),
+            Err(RecordError::NilExternalId)
+        );
+    }
+}
