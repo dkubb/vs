@@ -1,5 +1,6 @@
-/target
-/.tools
 **/*.rs.bk
-Cargo.lock.bak
 /.claude/
+/.tools
+/mutants.out.old
+/target
+Cargo.lock.bak
