@@ -1,16 +1,5 @@
 # Continuous integration: server-side mirror of the local gate set
-# described in docs/ARCHITECTURE.md §5 ("Toolchain and Gates").
-#
-# Three jobs:
-#   gates    — `just ci` (fmt-check, lint, test, test-default-build,
-#              doc-build, docs) on the nightly pinned by
-#              rust-toolchain.toml.
-#   coverage — the `cargo coverage` alias (.cargo/config.toml):
-#              llvm-cov nextest with --branch and 100% thresholds,
-#              the same gate scripts/hooks/pre-push enforces locally.
-#   msrv     — `cargo check` on stable 1.94.0, verifying the
-#              `rust-version = "1.94"` claim for the non-nightly
-#              feature surface (everything except `regex`).
+# described in docs/ARCHITECTURE.md §4 ("ARC-TC-01").
 name: CI
 
 on:
@@ -25,39 +14,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Full local gate: `just ci` on the pinned toolchain. rustup
-  # resolves the channel and components from rust-toolchain.toml.
   gates:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # No-arg `rustup toolchain install` reads rust-toolchain.toml,
-      # installing the pinned nightly plus its listed components.
       - name: Install pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # just drives the gate recipes; cargo-binstall fetches mado.
       - name: Install just and cargo-binstall
         uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-binstall
-      # mado (akiomik/mado) lints the tracked Markdown set in the
-      # `just docs` gate. Pinned by version; binstall pulls the
-      # prebuilt release binary and falls back to a source build.
       - name: Install mado
         run: cargo binstall --no-confirm mado@0.3.0
       - name: Run gates
         run: just ci
 
-  # 100% coverage gate (regions, functions, lines, branches) via the
-  # `cargo coverage` alias. llvm-tools-preview comes from the
-  # rust-toolchain.toml component list.
   coverage:
     runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: "nightly-2026-09-03"
     steps:
       - uses: actions/checkout@v4
-      - name: Install pinned toolchain
-        run: rustup toolchain install
+      - name: Install coverage nightly toolchain
+        run: rustup toolchain install nightly-2026-09-03 --profile minimal --component llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@v2
@@ -66,26 +46,18 @@ jobs:
       - name: Run coverage
         run: cargo coverage
 
-  # MSRV verification: `rust-version = "1.94"` in Cargo.toml is only
-  # a claim until something builds on stable 1.94.0. RUSTUP_TOOLCHAIN
-  # overrides the nightly pin in rust-toolchain.toml for this job.
-  # The `regex` feature still requires nightly, so the stable surface
-  # is checked with no features and with every feature except it.
   msrv:
     runs-on: ubuntu-latest
     env:
-      RUSTUP_TOOLCHAIN: "1.94.0"
+      RUSTUP_TOOLCHAIN: "1.99.1"
     steps:
       - uses: actions/checkout@v4
-      # The `toolchain` input overrides the action ref's channel.
-      - name: Install Rust 1.94.0
+      - name: Install Rust 1.99.1
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.99.1"
       - uses: Swatinem/rust-cache@v2
       - name: Check no-default-features on MSRV
-        run: cargo check -p whittle-core --no-default-features
-      - name: Check non-nightly features on MSRV
-        run: >-
-          cargo check -p whittle-core
-          --features serde,proptest,hex,unicode,decimal,chrono,url
+        run: cargo check -p vs-core --no-default-features
+      - name: Check all features on MSRV
+        run: cargo check --workspace --all-features

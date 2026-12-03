@@ -1,21 +1,25 @@
 [package]
-name        = "whittle-macros"
-version     = "0.0.0"
+name                   = "vs-macros"
+version                = "0.0.0"
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
 authors.workspace      = true
 repository.workspace   = true
-description = "Whittle proc-macros: the compile-time-validated `pattern!` macro."
+description            = "vs proc-macros: compile-time literal helpers and regex pattern definitions."
 
 [lib]
 proc-macro = true
+
+[features]
+default = []
+regex   = ["dep:regex"]
 
 [dependencies]
 proc-macro2      = { workspace = true }
 proc-macro-crate = { workspace = true }
 quote            = { workspace = true }
-regex            = { workspace = true }
+regex            = { workspace = true, optional = true }
 syn              = { workspace = true }
 
 [lints]

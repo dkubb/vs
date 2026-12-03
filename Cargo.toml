@@ -1,95 +1,96 @@
 [workspace]
 resolver = "3"
-members  = ["crates/whittle-core", "crates/whittle-macros"]
+members  = ["crates/vs-core", "crates/vs-macros"]
 
 [workspace.package]
 edition      = "2024"
-rust-version = "1.94"
+rust-version = "1.99.1"
 license      = "MIT OR Apache-2.0"
 authors      = ["Dan Kubb <dan.kubb@gmail.com>"]
 repository   = "https://github.com/dkubb/whittle"
 
 [workspace.lints.rust]
 # Core rust lints
-unsafe_code             = "deny"                                # Unsafe is rejected by default; per-site `#[expect(unsafe_code, reason = "...")]` opt-ins are reviewed in diffs
-warnings                = "deny"                                # Base warnings group
-future_incompatible     = { level = "deny", priority = -1 }     # Future compatibility lints
-missing_docs            = "deny"                                # Enforce documentation on public items
-let_underscore_drop     = "deny"                                # Catch unintentional drops
-unused                  = { level = "deny", priority = -1 }     # Unused code
-rust_2018_idioms        = { level = "deny", priority = -1 }     # Require idiomatic 2018 edition code
-rust_2024_compatibility = { level = "deny", priority = -1 }     # Enforce compatibility with Rust 2024 edition
+unsafe_code             = "forbid"
+warnings                = "deny"
+future_incompatible     = { level = "deny", priority = -1 }
+missing_docs            = "deny"
+let_underscore_drop     = "deny"
+unused                  = { level = "deny", priority = -1 }
+rust_2018_idioms        = { level = "deny", priority = -1 }
+rust_2024_compatibility = { level = "deny", priority = -1 }
+unexpected_cfgs         = { level = "deny", check-cfg = [
+    'cfg(verus_only)',
+    'cfg(verus_keep_ghost)',
+    'cfg(coverage)',
+    'cfg(coverage_nightly)',
+] }
 
 # Lints intentionally allowed
-missing_debug_implementations = "allow"                                                 # Zero-sized rule tags (e.g. `pub struct NotNan;`, `pub struct And<A,B>(PhantomData<(A,B)>)`) are never inspected as values
-missing_copy_implementations  = "allow"                                                 # Zero-sized rule tags are uninstantiated; Copy is unnecessary
-unreachable_pub               = "allow"                                                 # The `refinement!` macro emits `pub` items used inside private test modules
-unexpected_cfgs               = { level = "warn", check-cfg = ["cfg(coverage_nightly)"] } # Set by cargo-llvm-cov
-unused_crate_dependencies     = "allow"                                                 # Workspace deps sometimes appear unused per-crate
+missing_debug_implementations = "allow" # Zero-sized rule markers are never inspected as values
+missing_copy_implementations  = "allow" # Zero-sized rule markers are uninstantiated
+unreachable_pub               = "allow" # Declarative macros emit `pub` items inside private test modules
+unused_crate_dependencies     = "allow" # Workspace deps sometimes appear unused per feature set
 
 [workspace.lints.clippy]
 # Base clippy groups
-all         = { level = "deny", priority = -1 } # All Clippy lints
-pedantic    = { level = "deny", priority = -1 } # Stricter style lints
-nursery     = { level = "deny", priority = -1 } # Experimental lints
-cargo       = { level = "deny", priority = -1 } # Cargo.toml lints
-complexity  = { level = "deny", priority = -1 } # Code complexity lints
-correctness = { level = "deny", priority = -1 } # Correctness lints
-perf        = { level = "deny", priority = -1 } # Performance lints
-style       = { level = "deny", priority = -1 } # Style lints
-suspicious  = { level = "deny", priority = -1 } # Suspicious code constructs
+all         = { level = "deny", priority = -1 }
+pedantic    = { level = "deny", priority = -1 }
+nursery     = { level = "deny", priority = -1 }
+cargo       = { level = "deny", priority = -1 }
+complexity  = { level = "deny", priority = -1 }
+correctness = { level = "deny", priority = -1 }
+perf        = { level = "deny", priority = -1 }
+style       = { level = "deny", priority = -1 }
+suspicious  = { level = "deny", priority = -1 }
 
 # Restricted clippy group
-blanket_clippy_restriction_lints = "allow"                       # Allow restricted lint groups to be blanket denied
-restriction = { level = "deny", priority = -1 }                  # Ultra-strict lints (deliberately opted in)
+blanket_clippy_restriction_lints = "allow"
+restriction                      = { level = "deny", priority = -1 }
 
-# Allow specific lints back from restriction (with reasons)
-expect_used                     = "allow" # Allow expect() for better error messages and reasoning
-implicit_return                 = "allow" # Allow implicit return
-inline_modules                  = "allow" # Inline `mod sealed`/`mod tests` keep a rule and its tests in one file — the project's convention
-inline_trait_bounds             = "allow" # `Rule<T>: Sized + 'static where T: 'static` states the bound inline; splitting it into a where-clause adds no clarity
-min_ident_chars                 = "allow" # Allow short identifiers (e.g. `T`, `R`, `A`, `B`)
-multiple_crate_versions         = "allow" # Allow multiple versions of the same crate
-pub_with_shorthand              = "allow" # Allow pub with shorthand syntax
-question_mark_used              = "allow" # Allow ? operator
-separated_literal_suffix        = "allow" # Allow underscore-separated suffixes (0_i32) — conflicts with unseparated_literal_suffix
-single_call_fn                  = "allow" # Allow single-call helpers without per-site expect
-pub_use                         = "allow" # Allow pub use re-exports — intentionally used for flat API surfaces
-cargo_common_metadata           = "allow" # v0.0.0 placeholder crates lack metadata
-std_instead_of_alloc            = "allow" # whittle kernel is no_std; tests and examples use std
-# whittle-specific allow-backs from the restriction group
-absolute_paths                  = "allow" # Macro-expanded paths (`::core::result::Result`, `::core::option::Option`) and no_std `core::*` qualifications are intentional
-arbitrary_source_item_ordering  = "allow" # whittle orders items by logical relevance (rule + impl + test) rather than alphabetically
-arithmetic_side_effects         = "allow" # Integer arithmetic in tests/property generators is bounded by construction
-as_conversions                  = "allow" # `as` is needed for f32/f64 -> integer bound conversions in primitive rule impls
-default_numeric_fallback        = "allow" # Test code uses bare integer literals (0..=100) — adding `_i32` suffixes is noise
-exhaustive_enums                = "allow" # Whittle's error enums are part of the public API contract; new variants would be a SemVer break by design
-exhaustive_structs              = "allow" # Same as above for error structs
-float_arithmetic                = "allow" # The float primitive module performs arithmetic in its `refine` impls
-indexing_slicing                = "allow" # Bounded indexing in primitive impls where length is rule-checked
-map_err_ignore                  = "allow" # Some `map_err(|_| ConstantError)` patterns intentionally drop a richer inner error
-missing_docs_in_private_items   = "allow" # `missing_docs` already covers the public surface; private helpers stay terse
-missing_inline_in_public_items  = "allow" # Inlining decisions are left to the compiler outside hot paths
-missing_trait_methods           = "allow" # Default trait methods are intentional and idiomatic
-mod_module_files                = "allow" # `crates/whittle-core/src/primitive/mod.rs` is the conventional layout
-module_name_repetitions         = "allow" # Repetition (`primitive::FloatError`) is intentional for module clarity
-non_ascii_literal               = "allow" # The string primitive module tests Unicode behaviour with literal non-ASCII characters
-pattern_type_mismatch           = "allow" # Pattern ergonomics around `&Option<_>` are common in `refine` impls
-redundant_type_annotations      = "allow" # Explicit annotations on `Refined<T, R>` document intent in doc tests
-renamed_function_params         = "allow" # Trait impls sometimes rename `self` parameters for clarity
-shadow_reuse                    = "allow" # Local rebind via `let x = x.refine()?;` is idiomatic in builder-style code
-shadow_unrelated                = "allow" # Same as above
-str_to_string                   = "allow" # Tests use `"...".to_string()` for clarity; `String::from` would not improve readability
-tests_outside_test_module       = "allow" # Integration tests in `tests/` are conventionally top-level `#[test]` fns, not nested in `#[cfg(test)] mod tests`
-unreachable                     = "allow" # `unreachable!("composition emits only ...")` documents arms in exhaustive matches where the rule composition guarantees a subset of variants
-unused_trait_names              = "allow" # `use Trait as _;` would obscure that the trait is the API surface
+# Minimal allow-back list from restriction (no blanket allows for
+# `as_conversions`, `indexing_slicing`, `arithmetic_side_effects`, or
+# `unreachable` in Layers 0-3).
+expect_used                     = "allow"
+implicit_return                 = "allow"
+inline_modules                  = "allow"
+inline_trait_bounds             = "allow"
+min_ident_chars                 = "allow"
+multiple_crate_versions         = "allow"
+pub_with_shorthand              = "allow"
+question_mark_used              = "allow"
+separated_literal_suffix        = "allow"
+single_call_fn                  = "allow"
+pub_use                         = "allow"
+cargo_common_metadata           = "allow"
+std_instead_of_alloc            = "allow"
+absolute_paths                  = "allow"
+arbitrary_source_item_ordering  = "allow"
+default_numeric_fallback        = "allow"
+exhaustive_enums                = "allow"
+exhaustive_structs              = "allow"
+float_arithmetic                = "allow"
+map_err_ignore                  = "allow"
+missing_docs_in_private_items   = "allow"
+missing_inline_in_public_items  = "allow"
+missing_trait_methods           = "allow"
+mod_module_files                = "allow"
+module_name_repetitions         = "allow"
+non_ascii_literal               = "allow"
+pattern_type_mismatch           = "allow"
+redundant_type_annotations      = "allow"
+renamed_function_params         = "allow"
+shadow_reuse                    = "allow"
+shadow_unrelated                = "allow"
+str_to_string                   = "allow"
+tests_outside_test_module       = "allow"
+unused_trait_names              = "allow"
 
 [workspace.lints.rustdoc]
-# Rustdoc lints
-all                      = { level = "deny", priority = -1 } # All rustdoc lints
-missing_crate_level_docs = "deny"                            # Enforce crate-level docs
-private_doc_tests        = "deny"                            # No private doc tests
-unescaped_backticks      = "deny"                            # No unescaped backticks
+all                      = { level = "deny", priority = -1 }
+missing_crate_level_docs = "deny"
+private_doc_tests        = "deny"
+unescaped_backticks      = "deny"
 
 [workspace.dependencies]
 chrono                   = { version = "0.4", default-features = false }
@@ -106,116 +107,44 @@ syn                      = { version = "2", features = ["full"] }
 thiserror                = "2"
 unicode-general-category = { version = "1.1", default-features = false }
 url                      = { version = "2.5.8", default-features = false }
-whittle-macros           = { version = "0.0.0", path = "crates/whittle-macros" }
+vstd                     = { version = "=0.0.0-2026-11-01-0251", default-features = false, features = ["alloc"] }
+vs-core                  = { version = "0.0.0", path = "crates/vs-core" }
+vs-macros                = { version = "0.0.0", path = "crates/vs-macros" }
 
 [package]
-name        = "whittle"
-version     = "0.0.0"
+name                   = "vs"
+version                = "0.0.0"
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
 authors.workspace      = true
 repository.workspace   = true
-description = "Parse-don't-validate types in Rust: narrow values at the boundary, trust them downstream."
+description            = "Verus-verified, self-hosted parse-don't-validate refinement types in Rust."
 
 [dependencies]
-whittle-core = { version = "0.0.0", path = "crates/whittle-core" }
+vs-core = { workspace = true }
 
 [dev-dependencies]
-chrono     = { workspace = true }
-proptest   = { workspace = true }
+chrono       = { workspace = true }
+proptest     = { workspace = true }
 rust_decimal = { workspace = true }
-serde      = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
-serde_test = { workspace = true }
-thiserror  = { workspace = true }
-url        = { workspace = true }
+serde        = { workspace = true, features = ["derive"] }
+serde_json   = { workspace = true }
+serde_test   = { workspace = true }
+thiserror    = { workspace = true }
+url          = { workspace = true }
 
 [features]
 default  = []
-chrono   = ["whittle-core/chrono"]
-decimal  = ["whittle-core/decimal"]
-hex      = ["whittle-core/hex"]
-proptest = ["whittle-core/proptest"]
-regex    = ["whittle-core/regex"]
-serde    = ["whittle-core/serde"]
-unicode  = ["whittle-core/unicode"]
-url      = ["whittle-core/url"]
+chrono   = ["vs-core/chrono"]
+decimal  = ["vs-core/decimal"]
+hex      = ["vs-core/hex"]
+literals = ["vs-core/literals"]
+proptest = ["vs-core/proptest"]
+regex    = ["vs-core/regex"]
+serde    = ["vs-core/serde"]
+unicode  = ["vs-core/unicode"]
+url      = ["vs-core/url"]
 
 [lints]
 workspace = true
-
-[[test]]
-name             = "hex_and_normalization"
-path             = "tests/hex_and_normalization.rs"
-required-features = ["hex"]
-
-[[test]]
-name             = "transformer_newtype"
-path             = "tests/transformer_newtype.rs"
-required-features = ["hex"]
-
-[[test]]
-name             = "proptest_arbitrary"
-path             = "tests/proptest_arbitrary.rs"
-required-features = ["proptest", "hex"]
-
-[[test]]
-name             = "property_harness"
-path             = "tests/property_harness.rs"
-required-features = ["proptest"]
-
-[[test]]
-name             = "serde_roundtrip"
-path             = "tests/serde_roundtrip.rs"
-required-features = ["serde"]
-
-[[test]]
-name             = "closed_set_serde"
-path             = "tests/closed_set_serde.rs"
-required-features = ["serde"]
-
-[[test]]
-name             = "total_map_serde"
-path             = "tests/total_map_serde.rs"
-required-features = ["serde"]
-
-[[test]]
-name             = "total_map_proptest"
-path             = "tests/total_map_proptest.rs"
-required-features = ["proptest", "serde"]
-
-[[test]]
-name             = "index_below_serde"
-path             = "tests/index_below_serde.rs"
-required-features = ["serde"]
-
-[[test]]
-name             = "index_below_proptest"
-path             = "tests/index_below_proptest.rs"
-required-features = ["proptest", "serde"]
-
-[[test]]
-name             = "serialize_flat"
-path             = "tests/serialize_flat.rs"
-required-features = ["serde"]
-
-[[test]]
-name             = "pattern_macro"
-path             = "tests/pattern_macro.rs"
-required-features = ["regex"]
-
-[[test]]
-name             = "http_url"
-path             = "tests/http_url.rs"
-required-features = ["url"]
-
-[[test]]
-name             = "http_url_serde"
-path             = "tests/http_url_serde.rs"
-required-features = ["url", "serde"]
-
-[[test]]
-name             = "http_url_proptest"
-path             = "tests/http_url_proptest.rs"
-required-features = ["url", "proptest"]

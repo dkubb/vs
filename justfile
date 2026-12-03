@@ -1,23 +1,20 @@
-# whittle development recipes.
+# vs development recipes.
 #
 # Each recipe runs one gate from the verify set used in `ci`. The
-# recipe set tracks `docs/ARCHITECTURE.md` §5 ("Toolchain and Gates")
-# — extend here when the spec gains a new gate.
+# recipe set tracks `docs/ARCHITECTURE.md` §4 ("ARC-TC-01").
 
 # Default: list recipes.
 default:
     @just --list
 
-# Run every gate in `ci` order: fmt-check, lint, test,
-# test-default-build, doc-build, docs.
+# Run every gate in `ci` order.
 ci: fmt-check lint test test-default-build doc-build docs
 
-# Markdown lint over the committed Markdown set. `git ls-files` is
-# the single determinant: tracked files are linted, local-only
-# working files (e.g. the gitignored docs/DOGFOODING.md scratchpad)
-# are not, and newly tracked Markdown joins the gate automatically.
+# Markdown lint over the committed Markdown set. Redirect stdin from
+# /dev/null so `mado` never blocks waiting on stdin in non-interactive
+# shells.
 docs:
-    mado check $(git ls-files '*.md')
+    mado check $(git ls-files '*.md') </dev/null
 
 # Rustfmt drift check; fails if anything is unformatted.
 fmt-check:
@@ -27,11 +24,7 @@ fmt-check:
 lint:
     cargo clippy --workspace --all-features --all-targets
 
-# Mutation testing over the high-value surface scoped by
-# .cargo/mutants.toml. Requires `cargo install cargo-mutants`. Not
-# part of `ci` — a full run takes hours; CI runs it weekly via
-# .github/workflows/mutants.yml instead. Coverage proves the tests
-# execute the code; mutation proves they observe its behavior.
+# Mutation testing over the verified surface scoped by .cargo/mutants.toml.
 mutants:
     cargo mutants --workspace --no-shuffle -j 2
 
@@ -39,16 +32,10 @@ mutants:
 test:
     cargo test --workspace --all-features
 
-# Default-features test compile. Every other gate runs
-# --all-features, so a test that uses a feature-gated item without
-# a cfg gate breaks only here; `scripts/hooks/pre-push` enforces
-# the same threshold before a branch leaves the machine.
+# Default-features test compile for vs-core.
 test-default-build:
-    cargo test -p whittle-core --no-run
+    cargo test -p vs-core --no-run
 
-# Build the rustdoc tree without dependencies. Part of `ci`: the
-# workspace denies `rustdoc::all`, so a broken intra-doc link fails
-# this gate instead of surviving until someone runs `cargo doc` by
-# hand.
+# Build the rustdoc tree without dependencies.
 doc-build:
     cargo doc --workspace --all-features --no-deps

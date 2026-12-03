@@ -14,16 +14,11 @@ coverage = [
   "0",
   "--final-status-level",
   "fail",
-  # whittle-macros is a proc-macro crate: its code runs inside the
-  # compiler during expansion, not inside the test binaries, so
-  # cargo-llvm-cov cannot observe its execution and reports it as
-  # uncovered. Its runtime output (`Pattern<RE>`) is fully covered by
-  # whittle-core's tests, and its expansion is exercised by the facade
-  # `pattern!` tests + the compile-fail doctest. Exclude its source
-  # from the line/region/function gate rather than lowering any
-  # threshold.
+  # vs-macros is a proc-macro crate: its code executes inside rustc
+  # during expansion, not inside test binaries. Exclude its source
+  # from the line/region/function gate rather than lowering thresholds.
   "--ignore-filename-regex",
-  "crates/whittle-macros/",
+  "crates/vs-macros/",
   "--no-cfg-coverage",
   "--no-cfg-coverage-nightly",
   "--status-level",
