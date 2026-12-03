@@ -11,10 +11,17 @@
 
 extern crate alloc;
 
+pub mod composition;
+#[cfg(any(test, verus_only))]
+mod composition_witnesses;
 pub mod kernel;
 pub mod macros;
 pub mod trusted_std;
 
+pub use composition::{
+    All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Or, OrCompatible,
+    PipelineCompatible,
+};
 pub use kernel::{
     Check, Filter, Implies, Model, Opaque, PureFilter, Refined, Rejected, Rule, SpecRule,
     StableModel, VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd, unwrap_proved_some,

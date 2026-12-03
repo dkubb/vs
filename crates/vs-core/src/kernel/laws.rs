@@ -113,7 +113,6 @@ impl<T: StableModel, R: SpecRule<T>> Rejected<T, R> {
 
     /// Crate-internal proof-carrying constructor called exclusively on `Err`
     /// from `R::refine`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by MapErr in L1-00"))]
     #[inline]
     pub(crate) const fn new(err: R::Error, raw: Ghost<T::M>) -> (out: Self)
         requires
