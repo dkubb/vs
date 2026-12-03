@@ -269,14 +269,14 @@ tasks:
     IDs: VS-SELF-03, VS-PRIM-06, VS-CORE-05, VS-VERUS-04 | ARC-L2-03, ARC-MIG-01.
     Implement algebra/closed_set_error.rs (Refined<String, LenChars<0, 64>> with verified UTF-8-safe char-prefix truncation) and algebra/total_map.rs (verified cardinality invariant, O(1) verified get/Index, members()-scanning try_get defending specifically against faulty index_of with documented members()/PartialEq obligations, single-pass bounded try_new, from_fn, map, zip, pointwise PartialOrd). Test with a handwritten ClosedSet (tests/closed_set.rs and tests/total_map.rs use closed_set! and port in L3-02).
     Acceptance: verifies with 0 errors, tests duplicate/missing/faulty-index_of behavior with handwritten ClosedSet, and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L1-02
   - L1-04a
   git_branch: dkubb/add/l2-03-closed-set-error-total-map
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-03
-  git_base_revision: 239217afb0505411e8df33b96c2f6ce59d179b20
-  git_head_revision: 239217afb0505411e8df33b96c2f6ce59d179b20
+  git_base_revision: 14dbac0170776091ce5cda37f89ad085902fd1f2
+  git_head_revision: 1ca8f0b0e3fd2b43448808b5f43ab6c42b2f6e3f
+  evidence: 'Post-rebase head gate green on main (1ca8f0b0e3fd2b43448808b5f43ab6c42b2f6e3f): just ci + just coverage (2347 verified/0 errors default+non-hex, 2390 verified/0 errors hex+all-features, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 14913/14913 regions, 926/926 functions, 11046/11046 lines, 742/742 branches, 0 missed); self-hosted ClosedSetError (repr-transparent over LenChars<0,64> + RuleMarker) and TotalMap (type_invariant cardinality, O(1) get/Index, members()-scanning try_get, bounded try_new, pointwise PartialOrd, cargo-mutants 67 tested/0 missed).'
 - id: SPIKE-03
   title: 'Spike: CharSet surrogate-gap, opaque BranchList recursive Schema, and SchemaRule exactness'
   description: |-
