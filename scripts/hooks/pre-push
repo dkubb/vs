@@ -14,7 +14,7 @@ DEFAULT_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
 COVERAGE_TOOLCHAIN="nightly-2026-09-03"
 
 echo "pre-push: building default-features tests (feature-gate gate)..." >&2
-if ! RUSTUP_TOOLCHAIN="$DEFAULT_TOOLCHAIN" cargo test -p vs-core --no-run >/tmp/vs-prepush-default-build.log 2>&1; then
+if ! RUSTUP_TOOLCHAIN="$DEFAULT_TOOLCHAIN" cargo test -p vs-core --no-run --offline >/tmp/vs-prepush-default-build.log 2>&1; then
     echo "pre-push: default-features test build FAILED — see /tmp/vs-prepush-default-build.log" >&2
     tail -20 /tmp/vs-prepush-default-build.log >&2
     echo "pre-push: push aborted. Add cfg gates so the default feature set builds." >&2
@@ -30,7 +30,7 @@ LLVM_BIN="$SYSROOT/lib/rustlib/$HOST/bin"
 
 echo "pre-push: running cargo coverage (100% gate)..." >&2
 if ! LLVM_COV="$LLVM_BIN/llvm-cov" LLVM_PROFDATA="$LLVM_BIN/llvm-profdata" \
-      cargo coverage >/tmp/vs-prepush-coverage.log 2>&1; then
+      cargo coverage --offline >/tmp/vs-prepush-coverage.log 2>&1; then
     echo "pre-push: coverage gate FAILED — see /tmp/vs-prepush-coverage.log" >&2
     tail -20 /tmp/vs-prepush-coverage.log >&2
     echo "pre-push: push aborted. Add tests to restore 100% coverage." >&2

@@ -20,7 +20,6 @@ coverage = [
   "--ignore-filename-regex",
   "crates/vs-macros/",
   "--no-cfg-coverage",
-  "--no-cfg-coverage-nightly",
   "--status-level",
   "fail",
   "--summary-only",

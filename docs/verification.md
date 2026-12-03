@@ -20,6 +20,17 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   enforces `verus_syn` AST proof hygiene and lower-to-higher layer-import
   acyclicity, runs `cargo verus verify --locked --offline` across all feature
   profiles, and rejects zero verified project library bodies.
+- **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
+  `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
+  (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100%
+  thresholds on regions, functions, lines, and branches). `vs-core` enables
+  `#![cfg_attr(coverage_nightly, feature(coverage_attribute))]` exclusively
+  under `cfg(coverage_nightly)` (inactive under stable `1.99.1` and Verus).
+  Verus-proved dead `unreachable!()` arms route through a single Layer-0
+  `#[cfg_attr(coverage_nightly, coverage(off))]` helper (`unwrap_proved_some`)
+  whose `None` branch carries `requires opt.is_some()` and `assert(false)`,
+  keeping all reachable classification and mapping logic 100% instrumented and
+  covered.
 
 ## 2. Verified Executable Code
 

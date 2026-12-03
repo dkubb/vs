@@ -47,3 +47,15 @@ test-default-build:
 # Build the rustdoc tree without dependencies.
 doc-build:
     cargo doc --workspace --all-features --no-deps
+
+# 100% 4-axis branch coverage gate on the qualified >=1.99.1 nightly pin
+# (SPIKE-05: nightly-2026-09-03, offline).
+coverage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
+    HOST="$(rustc -vV | sed -n 's/^host: //p')"
+    export PATH="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$HOST/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+    SYSROOT="$(rustc --print sysroot)"
+    LLVM_BIN="$SYSROOT/lib/rustlib/$HOST/bin"
+    LLVM_COV="$LLVM_BIN/llvm-cov" LLVM_PROFDATA="$LLVM_BIN/llvm-profdata" cargo coverage --offline
