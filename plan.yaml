@@ -326,12 +326,16 @@ tasks:
     IDs: VS-CORE-06, VS-VERUS-03, VS-VERUS-04, VS-PRIM-06, VS-API-03 | ARC-L3-02, ARC-MIG-01.
     Implement crates/vs-core/src/macros/record_closed_set.rs (separate file from L3-01 for parallel work): full record! (Check+Filter+Model+StableModel, pure single-source form + split exec_rule/spec_rule/proof_equiv escape hatch, __vs_emit_* dispatch), closed_set! (enum + Model/StableModel + members()/member_at() + schema() via L2-02a LabelSet/Schema + declaration-time const _: () = assert!(...) without Gate axiom + Z3 lemma_table_wf/lemma_bijection + ClosedSetError + FromStr/TryFrom/Display + __vs_emit_* dispatch), deserialize_rule!, and verbatim serialize_flat!. Port non-serde tests/closed_set.rs and tests/total_map.rs plus dedicated record! cross-field invariant unit/downstream tests.
     Acceptance: verifies in vs-core and tests/verus_downstream with 0 errors, checks closed_set! parse/format/schema and record! cross-field invariants, and passes Common DoD.
-  status: pending
+  status: active
   depends_on:
   - SPIKE-01
   - L2-02a
   - L2-03
   - L3-00
+  git_branch: dkubb/add/l3-02-record-closed-set-macros
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L3-02
+  git_base_revision: ef7e07dd8b9e545a15f8691bcd3c1bc8fa73a8c8
+  git_head_revision: ef7e07dd8b9e545a15f8691bcd3c1bc8fa73a8c8
 - id: SPIKE-04
   title: 'Spike: BTreeMap owned-entry canonicalisation and VerifiedOrd proofs under vstd (alloc)'
   description: |-
@@ -382,10 +386,14 @@ tasks:
     IDs: VS-SCH-01, VS-VERUS-02, VS-VERUS-04 | ARC-L2-02.
     Implement SchemaRule with proved lemma_schema_exact (denotes(val) <==> spec_carried(val)) for all Layer 1 structural rules: numeric bounds (including ported inline numeric SchemaRule tests), Not/Xor via SchemaInterval, string grammar and char predicates via SchemaChar, collection rules, pure compositions (And/Or/All/Any/LiftErr/AndLift/AllLift), and canonicalising string transformers. Document absent/frozen families (Net, IndexBelow, opaque rules).
     Acceptance: every Layer 1 SchemaRule exactness proof passes scripts/verify with 0 errors and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - L1-05
   - L2-02a
+  git_branch: dkubb/add/l2-02b-schema-exactness-proofs
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-02b
+  git_base_revision: ef7e07dd8b9e545a15f8691bcd3c1bc8fa73a8c8
+  git_head_revision: ef7e07dd8b9e545a15f8691bcd3c1bc8fa73a8c8
 - id: L3-01
   title: Implement Layer 3 dual-target refinement! macro with flat Verus specs, dead-arm proofs, and weaken bridges
   description: |-
