@@ -60,6 +60,20 @@ impl<R> Copy for RuleMarker<R> {
 
 }
 
+/// Unit-type uniqueness for `RuleMarker<R>`: `RuleMarker<R>` wraps only
+/// `PhantomData<fn() -> R>` (a single-inhabitant zero-sized type), so all
+/// instances are equal (`ARC-L0-01`, `ARC-L1-03`).
+///
+/// Restores the singleton property that `vstd::std_specs::core::ExPhantomData`
+/// has natively, which is hidden from Verus only because `RuleMarker<R>` must
+/// be `#[verifier::external_body]` to encapsulate `fn() -> R`.
+#[verifier::external_body]
+pub(crate) proof fn lemma_rule_marker_unique<R>(a: RuleMarker<R>, b: RuleMarker<R>)
+    ensures
+        a == b,
+{
+}
+
 /// Sealed compile-time validation gate bridging `const { G::VALID }`
 /// (enforced at monomorphisation in ordinary Rust) to `G::gate_wf()`
 /// (verified by Z3 under Verus).
@@ -335,13 +349,6 @@ pub(crate) const fn char_from_u32(code: u32) -> (out: Option<char>)
 /// stable `BTreeMap::pop_first` (Rust `1.66.0`) with zero auxiliary allocation
 /// and conditions its postcondition on `vstd::laws_cmp::obeys_cmp::<K>()`
 /// identically to `vstd::std_specs::btree`.
-#[cfg_attr(
-    not(any(test, verus_only)),
-    expect(
-        dead_code,
-        reason = "consumed by Layer 1 BTreeMap rules in L1-03b and SPIKE-04 witnesses"
-    )
-)]
 #[verifier::external_body]
 #[inline]
 pub(crate) fn btree_map_pop_first<K: Ord, V>(map: &mut BTreeMap<K, V>) -> (res: Option<(K, V)>)
@@ -361,6 +368,38 @@ pub(crate) fn btree_map_pop_first<K: Ord, V>(map: &mut BTreeMap<K, V>) -> (res: 
         },
 {
     map.pop_first()
+}
+
+/// Empty-type elimination for Rust's uninhabited `core::convert::Infallible`
+/// (`ARC-L1-05`).
+///
+/// `vstd::std_specs::control_flow::ExInfallible` declares `Infallible` as
+/// `#[verifier::external_body]`, hiding its zero-variant enum definition from
+/// Verus. This ghost-only lemma restores `Infallible`'s uninhabitedness with
+/// zero runtime code.
+#[verifier::external_body]
+pub(crate) proof fn lemma_infallible_absurd(_never: core::convert::Infallible)
+    ensures
+        false,
+{
+}
+
+/// Extensionality for `BTreeMap<K, V>` in Verus's abstract model (`ARC-L1-03`).
+///
+/// `vstd::std_specs::btree::ExBTreeMap` is `#[verifier::external_body]` with
+/// no observer beyond `m@` (unlike `Vec`, `BTreeMap` exposes no `capacity()`
+/// or raw-buffer API). When `K` obeys `obeys_cmp` and `obeys_concrete_eq`,
+/// two maps with identical logical views `a@ == b@` are observationally
+/// indistinguishable across every safe Rust and `vstd` operation.
+#[verifier::external_body]
+pub(crate) proof fn lemma_btree_map_ext_eq<K: Ord, V>(a: BTreeMap<K, V>, b: BTreeMap<K, V>)
+    requires
+        vstd::laws_cmp::obeys_cmp::<K>(),
+        vstd::laws_eq::obeys_concrete_eq::<K>(),
+        a@ == b@,
+    ensures
+        a == b,
+{
 }
 
 } // verus!

@@ -9,6 +9,9 @@ pub mod float_bits;
 pub mod index;
 #[cfg(any(test, verus_only))]
 mod index_witnesses;
+pub mod map;
+#[cfg(any(test, verus_only))]
+mod map_witnesses;
 pub mod net;
 pub mod numeric;
 #[cfg(any(test, verus_only))]
@@ -22,6 +25,10 @@ pub use duration::{
     NANOS_PER_SEC, checked_duration_from_nanos, nanos_to_secs_subsec,
 };
 pub use index::{IndexBelow, IndexError};
+pub use map::{
+    AllKeys, AllMap, AllValues, LenEntries, MapError, MapKeyLift, MapLenLift, MapValLift,
+    VerifiedBTreeKey,
+};
 pub use net::{HostPort, NetError, NetErrorModel, NonLoopback, NonMulticast, NonUnspecified};
 pub use numeric::{
     AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Negative, NonZero, Not, NotEqualTo, Numeric,

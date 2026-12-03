@@ -23,8 +23,6 @@ pub mod primitive;
 mod spike02_witnesses;
 #[cfg(any(test, verus_only))]
 mod spike03_witnesses;
-#[cfg(any(test, verus_only))]
-mod spike04_witnesses;
 pub mod trusted_std;
 
 /// Internal `vstd` re-export used by declarative macros so callers in ordinary
@@ -42,11 +40,12 @@ pub use kernel::{
     StableModel, VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd, unwrap_proved_some,
 };
 pub use primitive::{
-    AtLeast, AtMost, ClosedSet, ClosedSetTableError, DURATION_MAX_NANOS, DurationAtLeast,
-    DurationAtMost, DurationError, DurationInRange, EqualTo, GreaterThan, HostPort, IndexBelow,
-    IndexError, LessThan, NANOS_PER_SEC, Negative, NetError, NetErrorModel, NonLoopback,
+    AllKeys, AllMap, AllValues, AtLeast, AtMost, ClosedSet, ClosedSetTableError,
+    DURATION_MAX_NANOS, DurationAtLeast, DurationAtMost, DurationError, DurationInRange, EqualTo,
+    GreaterThan, HostPort, IndexBelow, IndexError, LenEntries, LessThan, MapError, MapKeyLift,
+    MapLenLift, MapValLift, NANOS_PER_SEC, Negative, NetError, NetErrorModel, NonLoopback,
     NonMulticast, NonUnspecified, NonZero, NotEqualTo, Numeric, NumericError, PathError,
-    PathErrorModel, Positive, RelativePath, Within, checked_duration_from_nanos,
+    PathErrorModel, Positive, RelativePath, VerifiedBTreeKey, Within, checked_duration_from_nanos,
     nanos_to_secs_subsec, verify_table,
 };
 pub use trusted_std::Gate;

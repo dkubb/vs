@@ -83,26 +83,42 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   accepting `.` and rejecting `..` / empty segments), plus the formal
   mixed-failure witness `"/a\\b"` -> `Backslash { offset: 2 }`.
 
-### `BTreeMap` Owned-Traversal & `VerifiedOrd` Spike (`SPIKE-04`)
+### Layer 1 `BTreeMap` Laws, Rules, and Heterogeneous Lifts (`L1-03b`)
 
-Implemented in `crates/vs-core/src/spike04_witnesses.rs`
-(`#[cfg(any(test, verus_only))]`):
+Implemented in `crates/vs-core/src/primitive/map.rs` (with proof and runtime
+witnesses in `crates/vs-core/src/primitive/map_witnesses.rs`, retiring the
+throwaway `SPIKE-04` prototype):
 
-- `VerifiedBTreeKey`: pure-Verus contract connecting `Ord::cmp_spec`
-  (`vstd::laws_cmp::obeys_cmp` + `vstd::laws_eq::obeys_concrete_eq`) to
-  `VerifiedOrd::spec_lt`, deriving `K::model()` injectivity and exact
-  `btree_map_model` lookup correspondence without any TCB assumption.
-- Existence and uniqueness proofs for `spec_sorted_keys::<K>(dom)` and
-  `spec_first_bad_index::<K, V, R>(raw)` under any strict total `VerifiedOrd`.
-- Owned-map `SpikeAllValues<R>` traversal over `BTreeMap<K, V>` with zero
-  `Clone` bounds on `K` or `V` (witnessed on strictly non-`Clone`
-  `NonCloneKey` + `NonCloneVal` and built-in `i32` keys), proving exact
-  key-set preservation, pointwise value canonicalisation, idempotence, and
-  the exact 0-based first failing sorted-order index.
-- Note for `L1-03b`: pinned `vstd = 0.0.0-2026-11-01-0251` supplies
-  `OrdSpecImpl` for integers, tuples, `&T`, `Option<T>`, and `NonZero<T>`,
-  and local structs can implement `OrdSpecImpl` in pure Verus, whereas
-  `String`, `&str`, `char`, and `bool` currently lack `OrdSpecImpl` in `vstd`.
+- `VerifiedBTreeKey`: pure-Verus order-authority contract connecting
+  `Ord::cmp_spec` (`vstd::laws_cmp::obeys_cmp` +
+  `vstd::laws_eq::obeys_concrete_eq`) to `VerifiedOrd::spec_lt`, deriving
+  `K::model()` injectivity, exact `btree_map_model` lookup correspondence, and
+  `m.model().len() == m@.len()`. Implemented for integers (`i8..=i128`,
+  `isize`, `u8..=u64`, `usize`), `Option<K>`, tuples `2..=8`, and
+  `Refined<K, R>` (via verified `PartialEqSpecImpl`/`PartialOrdSpecImpl`/
+  `OrdSpecImpl` on `Refined` in `kernel/carrier.rs`).
+- Lexicographical `VerifiedEq` and `VerifiedOrd` for `BTreeMap<K, V>` over
+  sorted `(K, V)` pairs with zero `Clone` bounds on `K` or `V`.
+- Existence and uniqueness proofs for `spec_sorted_keys::<K>(dom)`,
+  `spec_first_bad_key_index`, and `spec_first_bad_value_index`.
+- Map rules with zero `Clone` bounds on `K` or `V`: `LenEntries<MIN, MAX>`
+  (enforcing `MIN <= MAX` via sealed `BoundOrderGate` + `PureFilter`),
+  `AllKeys<R: PureFilter<K>>` (pure filter rejecting key-collision
+  canonicalisation and reporting exact 0-based ascending sorted-order error
+  indices), and `AllValues<R: Rule<V>>` (owned-map traversal over
+  `trusted_std::btree_map_pop_first`, preserving exact key set, pointwise value
+  canonicalisation, and `PureFilter` when `R: PureFilter<V>`).
+- Coherence-safe heterogeneous error plumbing: `MapError<EK, EV>` (injective
+  `Model`), zero-sized `ErrorLift` markers (`MapLenLift`, `MapKeyLift`,
+  `MapValLift`, coexisting with `IdLift` at `Infallible`), and `AllMap` for
+  2-tuple and 3-tuple map compositions (including canonicalising value rules).
+- Toolchain note: pinned `vstd = 0.0.0-2026-11-01-0251` supplies `OrdSpecImpl`
+  for integers, tuples, `&T`, and `Option<T>`, while local structs (including
+  `Refined<K, R>`) can implement `OrdSpecImpl` in pure Verus. `NonZero<T>`
+  (`NonZeroUsize`), `String`, `&str`, `char`, and `bool` currently lack
+  `OrdSpecImpl` in `vstd` (`vstd/std_specs/nonzero.rs` omits `OrdSpecImpl` due
+  to the `Destruct` bound), so `NonZeroUsize` cannot satisfy `obeys_cmp`
+  without an external spec.
 
 ### Layer 2 Self-Hosted Algebra (`L2-01a`)
 
@@ -130,7 +146,9 @@ The following components are outside direct Z3 discharge:
 2. **Foundation TCB (`crates/vs-core/src/trusted_std.rs`, `L0-01`):**
    - `RuleMarker<R>`: `#[verifier::external_body]`,
      `#[verifier::reject_recursive_types(R)]`, `#[repr(transparent)]` over
-     `PhantomData<fn() -> R>` with `new()`, `Clone`, and `Copy`.
+     `PhantomData<fn() -> R>` with `new()`, `Clone`, `Copy`, and ghost-only
+     `lemma_rule_marker_unique` (`a == b`, restoring the single-inhabitant ZST
+     equality of `PhantomData` needed for `obeys_concrete_eq::<Refined<K, R>>()`).
    - `Gate` (`sealed::GateSealed`) + `AlwaysValidGate` + `force_gate<G>()`:
      forces `const { G::VALID }` and establishes `G::gate_wf()`.
    - `spec_capacity<T>(&Vec<T>) -> nat` (`uninterp`), `vec_try_reserve`
@@ -171,6 +189,23 @@ The following components are outside direct Z3 discharge:
      (`primitive/pure_engines.rs`), numeric/index gates
      (`primitive/numeric.rs`, `primitive/index.rs`), `DurationBoundGate<NANOS>`,
      and `DurationRangeGate<MIN_NANOS, MAX_NANOS>` (`primitive/duration.rs`).
+   - Ghost-only empty-type elimination (`L1-03b`, `ARC-L1-05`):
+     `lemma_infallible_absurd(_never: core::convert::Infallible)`
+     (`ensures false`, zero runtime code). Restores the zero-variant
+     uninhabitedness of `core::convert::Infallible` hidden by
+     `vstd::std_specs::control_flow::ExInfallible`
+     (`#[verifier::external_body]`), allowing `MapLenLift`/`MapKeyLift`/
+     `MapValLift` to omit unreachable `Infallible` arms in runtime code with
+     100% branch coverage.
+   - Ghost-only `BTreeMap` view extensionality (`L1-03b`, `ARC-L1-03`):
+     `lemma_btree_map_ext_eq<K: Ord, V>(a, b)`
+     (`requires obeys_cmp::<K>(), obeys_concrete_eq::<K>(), a@ == b@`,
+     `ensures a == b`, zero runtime code).
+     Unlike `Vec`, `BTreeMap` exposes no `capacity()` or raw-buffer API in safe
+     Rust or `vstd`; every safe observer depends solely on `m@`. Allows owned
+     `BTreeMap` pure-filter traversals (`AllKeys<R>` and `AllValues<Pure>`) to
+     discharge `PureFilter`'s `out == raw` contract with zero `Clone` bounds on
+     `K` or `V`.
 3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
    populated (lands in `L4-01`..`L4-09`). Every external adapter will be
    enumerated here.

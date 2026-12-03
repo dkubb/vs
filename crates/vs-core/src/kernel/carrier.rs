@@ -10,6 +10,10 @@ use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::cmp::{
+    OrdSpec, OrdSpecImpl, PartialEqSpec, PartialEqSpecImpl, PartialOrdSpec, PartialOrdSpecImpl,
+};
 
 verus! {
 
@@ -87,6 +91,23 @@ impl<T: StableModel, R: SpecRule<T>> Refined<T, R> {
     /// Ghost accessor for the underlying `T` value.
     pub closed spec fn spec_inner(self) -> T {
         self.inner
+    }
+
+    /// Structural equality from inner equality (via unit-type `RuleMarker<R>`).
+    pub(crate) proof fn lemma_eq_from_inner(a: Self, b: Self)
+        requires
+            a.spec_inner() == b.spec_inner(),
+        ensures
+            a == b,
+    {
+        crate::trusted_std::lemma_rule_marker_unique::<R>(a.rule, b.rule);
+    }
+
+    /// Relate a `Refined<T, R>`'s closed `Model` directly to its `spec_inner().model()`.
+    pub(crate) proof fn lemma_model_eq_inner(self)
+        ensures
+            self.model() == self.spec_inner().model(),
+    {
     }
 
     /// Type invariant establishing rule well-formedness and carried membership.
@@ -262,6 +283,70 @@ impl<T: StableModel, R: SpecRule<T>> AsRef<T> for Refined<T, R> {
     }
 }
 
+#[cfg(verus_only)]
+impl<T: StableModel + PartialEq + PartialEqSpec, R: SpecRule<T>> PartialEqSpecImpl for Refined<
+    T,
+    R,
+> {
+    open spec fn obeys_eq_spec() -> bool {
+        T::obeys_eq_spec()
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        self.spec_inner().eq_spec(&other.spec_inner())
+    }
+}
+
+impl<T: StableModel + PartialEq, R: SpecRule<T>> PartialEq for Refined<T, R> {
+    #[inline]
+    fn eq(&self, other: &Self) -> (r: bool) {
+        self.as_inner() == other.as_inner()
+    }
+}
+
+impl<T: StableModel + Eq, R: SpecRule<T>> Eq for Refined<T, R> {
+
+}
+
+#[cfg(verus_only)]
+impl<T: StableModel + PartialOrd + PartialOrdSpec, R: SpecRule<T>> PartialOrdSpecImpl for Refined<
+    T,
+    R,
+> {
+    open spec fn obeys_partial_cmp_spec() -> bool {
+        T::obeys_partial_cmp_spec()
+    }
+
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<Ordering> {
+        self.spec_inner().partial_cmp_spec(&other.spec_inner())
+    }
+}
+
+impl<T: StableModel + PartialOrd, R: SpecRule<T>> PartialOrd for Refined<T, R> {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> (r: Option<Ordering>) {
+        self.as_inner().partial_cmp(other.as_inner())
+    }
+}
+
+#[cfg(verus_only)]
+impl<T: StableModel + Ord + OrdSpec, R: SpecRule<T>> OrdSpecImpl for Refined<T, R> {
+    open spec fn obeys_cmp_spec() -> bool {
+        T::obeys_cmp_spec()
+    }
+
+    open spec fn cmp_spec(&self, other: &Self) -> Ordering {
+        self.spec_inner().cmp_spec(&other.spec_inner())
+    }
+}
+
+impl<T: StableModel + Ord, R: SpecRule<T>> Ord for Refined<T, R> {
+    #[inline]
+    fn cmp(&self, other: &Self) -> (r: Ordering) {
+        self.as_inner().cmp(other.as_inner())
+    }
+}
+
 } // verus!
 impl<T: StableModel + Debug, R: SpecRule<T>> Debug for Refined<T, R> {
     #[inline]
@@ -281,28 +366,5 @@ impl<T: StableModel + Hash, R: SpecRule<T>> Hash for Refined<T, R> {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_inner().hash(state);
-    }
-}
-
-impl<T: StableModel + PartialEq, R: SpecRule<T>> PartialEq for Refined<T, R> {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.as_inner() == other.as_inner()
-    }
-}
-
-impl<T: StableModel + Eq, R: SpecRule<T>> Eq for Refined<T, R> {}
-
-impl<T: StableModel + PartialOrd, R: SpecRule<T>> PartialOrd for Refined<T, R> {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        self.as_inner().partial_cmp(other.as_inner())
-    }
-}
-
-impl<T: StableModel + Ord, R: SpecRule<T>> Ord for Refined<T, R> {
-    #[inline]
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.as_inner().cmp(other.as_inner())
     }
 }
