@@ -95,14 +95,30 @@ Non-interactive follow-up query:
 Always mutate `/Users/dkubb/workspace/dkubb/whittle/plan.yaml` through the
 `dag-chart` CLI rather than hand-editing YAML.
 
-- **Required skill (load in every task agent's instructions):**
-  `/Users/dkubb/workspace/dkubb/dag-chart/SKILL.md` (with modular references in
-  `/Users/dkubb/workspace/dkubb/dag-chart/references/cli-and-locking.md` and
-  `/Users/dkubb/workspace/dkubb/dag-chart/references/git-and-commits.md`).
-  Every newly spawned agent working on `plan.yaml` must load `SKILL.md` first
-  and follow its goal-driven, 1:1 dedicated task-worktree/branch convergence
-  loop (`git -C "$worktree"`, live re-observation via `dag-chart git inspect`,
-  atomic ownership via `claim`, and `overview`/`build-checkout` checks).
+- **Required skills (load in every task/session's instructions):**
+  1. **`dag-chart`:** `/Users/dkubb/workspace/dkubb/dag-chart/SKILL.md` (with
+     modular references in
+     `/Users/dkubb/workspace/dkubb/dag-chart/references/cli-and-locking.md` and
+     `/Users/dkubb/workspace/dkubb/dag-chart/references/git-and-commits.md`).
+     Every newly spawned agent working on `plan.yaml` must load `SKILL.md`
+     first and follow its goal-driven, 1:1 dedicated task-worktree/branch
+     convergence loop (`git -C "$worktree"`, live re-observation via
+     `dag-chart git inspect`, atomic ownership via `claim`, and
+     `overview`/`build-checkout` checks).
+  2. **`data-modelling`:**
+     `/Users/dkubb/workspace/dkubb/skills/skills/data-modelling/SKILL.md`
+     (version `2026-12-v2`, globally available as `data-modelling`, with
+     progressive reference modules under
+     `/Users/dkubb/workspace/dkubb/skills/skills/data-modelling/references/`).
+     Every new task/session must load `data-modelling` to **Steer** new code
+     (allowlist contracts, continuous state-space narrowing, canonical
+     representations, single audited construction points, dual-mode
+     exclusivity, proof-carrying rejection witnesses, minimal TCB, ratcheted
+     verification + execution coverage + mutation evidence) and to **Audit**
+     existing code (reconstructing per-observer contracts, challenging claims
+     with concrete witnesses, verifying post-construction transitions and TCB
+     seams). Capture any evidence-backed skill-refinement candidates for the
+     owner without auto-editing `data-modelling`.
 - **Binary:** `/Users/dkubb/workspace/dkubb/dag-chart/target/debug/dag-chart`
 - **Verified version:** `dag-chart 0.1.0` (revision
   `12131bb3b6a1016e60184469c8c7c84072deeb61`)
