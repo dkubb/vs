@@ -83,9 +83,12 @@ tasks:
     IDs: VS-CORE-01, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-05.
     Implement composition.rs core BEFORE primitives: And, Or (requiring VerifiedClone + OrCompatible, with blanket proved OrCompatible<T, A, B> whenever A: PureFilter<T> plus a positive Or fixture combining a pure left operand and a canonicalising right operand), All/Any (arities 2..=8), MapErr (constructing Rejected<T, R> exclusively on Err), sealed PipelineCompatible (blanket proved impl for PureFilter B), ErrorLift trait + IdLift, LiftErr, AndLift, and AllLift. Unblocks composed primitive aliases (BoundedLine, BoundedText, DurationInRange) cleanly.
     Acceptance: verifies under scripts/verify with 0 errors, proves whole-pipeline idempotence and pure-left OrCompatible, and passes Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L0-04
+  assignee: antigravity://worker/L1-00
+  git_branch: dkubb/add/l1-00-composition-core
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-00
 - id: L1-01
   title: Implement Layer 1 numeric rules, Not/Xor, and IndexBelow<N> with verified Fin indexing
   description: |-
@@ -101,9 +104,12 @@ tasks:
     IDs: VS-PRIM-06, VS-VERUS-02, VS-VERUS-04 | ARC-L1-04, ARC-MIG-01.
     Implement primitive/closed_set_core.rs: ClosedSet with single authoritative members() linked pointwise to spec_members() (no diverging const MEMBERS), fallible member_at, parameterless lemma_table_wf, lemma_bijection, index_of, as_str, and verify_table helper for non-Verus hand-written impls. Activate ClosedSet verbatim ARCHITECTURE.md block in scripts/verify.
     Acceptance: ClosedSet block verifies verbatim with 0 errors and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - L0-04
+  assignee: antigravity://worker/L1-04a
+  git_branch: dkubb/add/l1-04a-closed-set-core
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-04a
 - id: L1-04b
   title: Implement Layer 1 Duration, Net, and RelativePath rules with comparison laws
   description: |-
@@ -119,18 +125,24 @@ tasks:
     IDs: VS-SELF-04, VS-VERUS-04 | ARC-L1-06, ARC-STRAT-01.
     Implement crates/vs-core/src/macros_core.rs providing the core record! macro expanding strictly to Layer 0 (Refined, Check, Filter, Model, StableModel) with zero references to Layer 2-4 types so Layer 2 LenBound/CharRange invoke it acyclically.
     Acceptance: verifies with 0 errors, passes automated layer-import audit, and passes Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L0-04
+  assignee: antigravity://worker/L1-06a
+  git_branch: dkubb/add/l1-06a-macros-core
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-06a
 - id: L1-06b
   title: Implement Layer 1 float_bits and unconditional pure_engines state machines
   description: |-
     IDs: VS-CORE-07, VS-SELF-04, VS-TCB-01, VS-TCB-02, VS-VERUS-04 | ARC-L1-06, ARC-STRAT-01.
     Implement primitive/float_bits.rs (NonNanCanonicalF64 via u64 IEEE-754 masks, -0.0->+0.0, total VerifiedEq/VerifiedOrd over u64 bits) and primitive/pure_engines.rs (StreamingSeqBound, StreamingMapBound with distinct-key last-wins semantics, HttpUrlLenGuard 1..=2048, DateDaysBound, DateTimeTicksBound at 2_000_000_000 ticks/sec preserving sub-second + leap-second order, DecimalRangeBound).
     Acceptance: verifies unconditionally on default features with 0 errors, passes layer-import audit, and passes Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L0-04
+  assignee: antigravity://worker/L1-06b
+  git_branch: dkubb/add/l1-06b-float-bits-pure-engines
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-06b
 - id: L2-01a
   title: Implement Layer 2 self-hosted LenBound, CharRange, and SizeProfile
   description: |-
@@ -146,9 +158,13 @@ tasks:
     IDs: VS-SELF-04, VS-API-03 | ARC-STRAT-01, ARC-L3-01, ARC-L3-02.
     Create the feature-selected helper macro dispatch module in vs-core exporting #[doc(hidden)] __vs_emit_serde! and __vs_emit_proptest! with their final call signatures as no-ops under BOTH enabled and disabled feature states (so L3-01/L3-02 pass --all-features Clippy/tests/coverage cleanly before L4-01/L4-02 replace the feature-enabled variants). Prevents consumer-side #[cfg(feature = "...")] bugs.
     Acceptance: helper expansion test passes under both --no-default-features and --all-features, and Common DoD passes.
-  status: pending
+  status: completed
   depends_on:
   - L0-04
+  assignee: antigravity://primary/L3-00
+  git_branch: dkubb/add/l3-00-feature-dispatch-macros
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L3-00
+  evidence: commit 23adfa9a38d0900b8fce050ebac0cdd0487ebf41; both --no-default-features and --all-features expansion tests pass; just ci green (210 verified, 0 errors across 9 Verus profiles + 7 verified Layer-0 arch blocks; AST/layer audit green; 20/20 tests); just coverage 100% 4-axis (1041/1041 regions, 113/113 functions, 664/664 lines, 24/24 branches).
 - id: L3-03
   title: Implement Layer 3 vs-macros compile-time literal proc-macros (parsing, diagnostics, and duration! end-to-end)
   description: |-
