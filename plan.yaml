@@ -83,12 +83,13 @@ tasks:
     IDs: VS-CORE-01, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-05.
     Implement composition.rs core BEFORE primitives: And, Or (requiring VerifiedClone + OrCompatible, with blanket proved OrCompatible<T, A, B> whenever A: PureFilter<T> plus a positive Or fixture combining a pure left operand and a canonicalising right operand), All/Any (arities 2..=8), MapErr (constructing Rejected<T, R> exclusively on Err), sealed PipelineCompatible (blanket proved impl for PureFilter B), ErrorLift trait + IdLift, LiftErr, AndLift, and AllLift. Unblocks composed primitive aliases (BoundedLine, BoundedText, DurationInRange) cleanly.
     Acceptance: verifies under scripts/verify with 0 errors, proves whole-pipeline idempotence and pure-left OrCompatible, and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L0-04
   assignee: antigravity://worker/L1-00
   git_branch: dkubb/add/l1-00-composition-core
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-00
+  evidence: commit 4becbde6174a29d6e7cd9b4fcd86b78bda291aa5; just ci green (vs-core 372 verified/0 errors across 9 profiles + 7 verified Layer-0 arch blocks + tests/verus_downstream 85 verified/0 errors; 29/29 unit tests + 7/7 doctests incl 4 compile_fail); just coverage 100% 4-axis (1502/1502 regions, 157/157 functions, 1046/1046 lines, 42/42 branches).
 - id: L1-01
   title: Implement Layer 1 numeric rules, Not/Xor, and IndexBelow<N> with verified Fin indexing
   description: |-
@@ -195,9 +196,12 @@ tasks:
     Prototype (using local stub AllItems; proof witness is RETAINED and re-run against production Trim in L1-02 and combined Trim+AllItems in L1-05): verify a pure Verus byte/char loop Trim<String> and nested Vec<String> AllItems<Trim<NonEmpty>> proving out.model() == spec_canon(raw.model()) and carried fixed-point idempotence over deep Seq<Seq<char>> without assume_specification.
     Failure exit: if deep-model canonicalisation fails to verify, revise docs/ARCHITECTURE.md before L1-02/L1-03a start.
     Acceptance: named witness lemmas verify with 0 errors under scripts/verify.
-  status: pending
+  status: active
   depends_on:
   - L0-04
+  assignee: antigravity://worker/SPIKE-02
+  git_branch: dkubb/add/spike-02-trim-allitems-deep-model
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-02
 - id: L1-02
   title: Implement Layer 1 string grammar, verified transformers, string ordering laws, and Preserves*/StableUnder*
   description: |-
@@ -235,9 +239,12 @@ tasks:
     Prototype (throwaway spike proving Layer 2 architecture): verify char_succ (U+D7FF/U+E000 merge + U+10FFFF overlap rejection), CharSet exactness/confluence, opaque recursive BranchList (len>=2, sorted, flat by BranchKind), and one concrete SchemaRule::lemma_schema_exact proof over SchemaValue with named overlap, disjoint, and Schema::Empty witnesses.
     Failure exit: if recursive BranchList or exactness proof hits a Verus restriction, revise docs/ARCHITECTURE.md before L2-01b/L2-02a start.
     Acceptance: all named witnesses verify with 0 errors under scripts/verify.
-  status: pending
+  status: active
   depends_on:
   - L0-04
+  assignee: antigravity://worker/SPIKE-03
+  git_branch: dkubb/add/spike-03-charset-branchlist-schema
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-03
 - id: L2-01b
   title: Implement Layer 2 self-hosted surrogate-aware CharSet
   description: |-
