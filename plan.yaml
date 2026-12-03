@@ -312,10 +312,14 @@ tasks:
     IDs: VS-SELF-02, VS-SCH-01, VS-VERUS-02, VS-VERUS-04 | ARC-L2-02, ARC-MIG-01.
     Implement algebra/schema.rs: sealed IntInterval/FloatInterval (I_repr = empty, using Layer 1 NonNanCanonicalF64), canonical Schema::Empty (total panic-free intersection), opaque BranchList (BranchKind, len>=2, sorted, distinct, flat), opaque LabelSet (len>=1, sorted, distinct), fallible Schema::try_interval, borrowed SchemaView, human-readable Display, sound canonical Eq/Ord, SchemaValue, SchemaRule trait, SchemaInterval, SchemaChar, and admitted_set! residual reporting. Activate SchemaRule verbatim ARCHITECTURE.md block locally in scripts/verify (the full all-7-blocks assertion runs downstream in L4-02 once L1-01, L1-04a, and L2-02a have all joined).
     Acceptance: SchemaRule block verifies verbatim with 0 errors, human-readable Display and canonical Eq/Ord tests pass, and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - L1-06b
   - L2-01b
+  git_branch: dkubb/add/l2-02a-schema-engine
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-02a
+  git_base_revision: 2e0e40f8459dbfb711018618e7905453ce4abde3
+  git_head_revision: 2e0e40f8459dbfb711018618e7905453ce4abde3
 - id: L3-02
   title: Implement Layer 3 dual-target record!, closed_set!, deserialize_rule!, and serialize_flat!
   description: |-
