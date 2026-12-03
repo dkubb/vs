@@ -33,6 +33,10 @@ lint:
 verify:
     scripts/verify
 
+# Verify-gate and downstream negative-control fixtures (parallel via nextest).
+verify-gate:
+    cargo nextest run --test verify_gate --run-ignored only
+
 # Mutation testing over the verified surface scoped by .cargo/mutants.toml.
 mutants:
     cargo mutants --workspace --no-shuffle -j 2

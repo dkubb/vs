@@ -90,4 +90,5 @@ The following components are outside direct Z3 discharge:
    enumerated here.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
-   covered by `rust-script --test` and `tests/test_verify_gate.py`.
+   covered by `rust-script --test` and `tests/verify_gate.rs`
+   (`just verify-gate`).
