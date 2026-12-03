@@ -386,14 +386,14 @@ tasks:
     IDs: VS-SCH-01, VS-VERUS-02, VS-VERUS-04 | ARC-L2-02.
     Implement SchemaRule with proved lemma_schema_exact (denotes(val) <==> spec_carried(val)) for all Layer 1 structural rules: numeric bounds (including ported inline numeric SchemaRule tests), Not/Xor via SchemaInterval, string grammar and char predicates via SchemaChar, collection rules, pure compositions (And/Or/All/Any/LiftErr/AndLift/AllLift), and canonicalising string transformers. Document absent/frozen families (Net, IndexBelow, opaque rules).
     Acceptance: every Layer 1 SchemaRule exactness proof passes scripts/verify with 0 errors and Common DoD passes.
-  status: active
+  status: completed
   depends_on:
   - L1-05
   - L2-02a
   git_branch: dkubb/add/l2-02b-schema-exactness-proofs
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-02b
-  git_base_revision: ef7e07dd8b9e545a15f8691bcd3c1bc8fa73a8c8
-  git_head_revision: ef7e07dd8b9e545a15f8691bcd3c1bc8fa73a8c8
+  git_base_revision: 1051dc4bda49e844f30f646befcf9bd78434d9d8
+  git_head_revision: 41d9f938309c05d13ce3bb34b35f1e2c4065644e
+  evidence: "Post-rebase head gate green on main (41d9f938309c05d13ce3bb34b35f1e2c4065644e): just coverage + just ci (verification results:: 14 verified, 0 errors\r;verification results:: 221 verified, 0 errors\r;verification results:: 3126 verified, 0 errors\r;verification results:: 3180 verified, 0 errors\r; coverage TOTAL 22616 0 100.00% 1382 0 100.00% 16958 0 100.00% 960 0 100.00%\r); SchemaRule::lemma_schema_exact proved across all Layer 1 structural rules (numeric, Not/Xor, Duration, 18 CharPredicates, string grammar, collections, pure compositions, Trim/AsciiLowercase/AsciiUppercase), SchemaValue::spec_in_domain, total SchemaChar -> Option<CharSet>, synced ARC-L2-02 ARCHITECTURE.md block, absent/opaque families documented."
 - id: L3-01
   title: Implement Layer 3 dual-target refinement! macro with flat Verus specs, dead-arm proofs, and weaken bridges
   description: |-
