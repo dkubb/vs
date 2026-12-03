@@ -1198,6 +1198,10 @@ verus! {
 
 pub trait SchemaValue: StableModel {
     spec fn to_schema_val(v: Self::M) -> SpecSchemaValue;
+
+    open spec fn spec_in_domain(_v: Self::M) -> bool {
+        true
+    }
 }
 
 pub trait SchemaRule<T: SchemaValue + 'static>: SpecRule<T> {
@@ -1209,7 +1213,9 @@ pub trait SchemaRule<T: SchemaValue + 'static>: SpecRule<T> {
 
     /// Machine-checked equivalence replacing external Lean export (`VS-SCH-01`).
     proof fn lemma_schema_exact(v: T::M)
-        requires Self::rule_wf(),
+        requires
+            Self::rule_wf(),
+            T::spec_in_domain(v),
         ensures Self::spec_schema().denotes(T::to_schema_val(v))
             <==> Self::spec_carried(v);
 }

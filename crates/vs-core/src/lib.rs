@@ -108,11 +108,12 @@ pub use boundary::serde::{
 pub use algebra::{
     AdmittedSet, BranchKind, BranchList, CLOSED_SET_ERROR_MAX_CHARS, CharRange, CharRangeError,
     CharSet, CharSetError, ClosedSetError, DATETIME_TICKS_PER_SECOND, DescribeAdmitted,
-    DescribeOpaque, FloatInterval, IntInterval, IntScalarKind, LabelSet, LenBound, LenBoundError,
-    LenUnit, MAX_CHAR_SET_RANGES, Morphism, NotStrictlySeparatedError, ScalarInterval, Schema,
-    SchemaChar, SchemaError, SchemaInterval, SchemaRule, SchemaValue, SchemaView, SizeProfile,
-    StrictlySeparatedRanges, TotalMap, TotalMapError, TotalMapIter, char_pred, char_succ,
-    integer_interval_from_bounds, is_strictly_separated, parse_closed_set, truncate_char_prefix,
+    DescribeOpaque, FloatInterval, IntInterval, IntScalarKind, IntSchemaValue, LabelSet, LenBound,
+    LenBoundError, LenUnit, MAX_CHAR_SET_RANGES, Morphism, NotStrictlySeparatedError,
+    ScalarInterval, Schema, SchemaChar, SchemaEqValue, SchemaError, SchemaInterval, SchemaOrdValue,
+    SchemaRule, SchemaValue, SchemaView, SizeProfile, StrSchemaValue, StrictlySeparatedRanges,
+    TotalMap, TotalMapError, TotalMapIter, char_pred, char_succ, integer_interval_from_bounds,
+    is_strictly_separated, parse_closed_set, truncate_char_prefix,
 };
 #[cfg(verus_only)]
 pub use algebra::{

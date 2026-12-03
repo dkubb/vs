@@ -27,7 +27,6 @@
 //!   (carrying machine-checked denotational exactness `lemma_schema_exact`),
 //!   [`SchemaInterval`], [`SchemaChar`], and [`crate::admitted_set!`] residual
 //!   reporting.
-
 #[cfg(verus_only)]
 use crate::algebra::char_range::{CharRange, lemma_char_succ_exact, spec_char_succ};
 use crate::algebra::char_set::CharSet;
@@ -5806,7 +5805,10 @@ proof fn lemma_ranges_strictly_ordered(rs: Seq<(char, char)>, i: int, j: int)
     }
 }
 
-proof fn lemma_spec_ranges_intersect_raw_props(a: Seq<(char, char)>, b: Seq<(char, char)>)
+pub(crate) proof fn lemma_spec_ranges_intersect_raw_props(
+    a: Seq<(char, char)>,
+    b: Seq<(char, char)>,
+)
     requires
         forall|k: int| 0 <= k < a.len() ==> CharRange::spec_admits(#[trigger] a[k]),
         spec_strictly_separated_ranges(a),
@@ -8955,6 +8957,14 @@ impl Schema {
 pub trait SchemaValue: StableModel {
     /// Embed a logical carrier model into [`SpecSchemaValue`].
     spec fn to_schema_val(v: Self::M) -> SpecSchemaValue;
+
+    /// Carrier-intrinsic domain predicate satisfied by every runtime value of
+    /// `Self` (for example `i128::MIN <= v <= i128::MAX` for integer carriers,
+    /// `encode_utf8(v).len() <= usize::MAX` for strings, and
+    /// `v.len() <= usize::MAX` with elementwise domain membership for vectors).
+    open spec fn spec_in_domain(_v: Self::M) -> bool {
+        true
+    }
 }
 
 /// Verified schema reflection contract (`VS-SCH-01`, `ARC-L2-02`).
@@ -8974,6 +8984,7 @@ pub trait SchemaRule<T: SchemaValue + 'static>: SpecRule<T> {
     proof fn lemma_schema_exact(v: T::M)
         requires
             Self::rule_wf(),
+            T::spec_in_domain(v),
         ensures
             Self::spec_schema().denotes(T::to_schema_val(v)) <==> Self::spec_carried(v),
     ;
@@ -9044,25 +9055,66 @@ pub const fn integer_interval_from_bounds(bounds: (Option<i128>, Option<i128>)) 
     )
 }
 
-/// A [`CharPredicate`] whose admitted scalar set is expressible as a canonical
-/// non-empty [`CharSet`] with machine-checked exactness (`ARC-L2-02`,
-/// `ARC-MIG-01`).
-pub trait SchemaChar: CharPredicate {
-    /// Canonical sequence of strictly separated `(char, char)` ranges.
-    spec fn spec_char_set() -> Seq<(char, char)>;
+/// Build an `IntScalarKind::Duration` [`Schema`] directly from statically
+/// proved nanosecond bounds (`lo <= hi`).
+#[must_use]
+pub(crate) const fn duration_interval_from_bounds(bounds: (Option<i128>, Option<i128>)) -> (s:
+    Schema)
+    requires
+        match (bounds.0, bounds.1) {
+            (Some(lo), Some(hi)) => lo <= hi,
+            _ => true,
+        },
+    ensures
+        s.model() == SpecSchema::Interval(
+            SpecScalarInterval::Int(
+                SpecIntInterval {
+                    kind: IntScalarKind::Duration,
+                    lo: spec_opt_i128_model(bounds.0),
+                    hi: spec_opt_i128_model(bounds.1),
+                },
+            ),
+        ),
+{
+    Schema::interval(
+        ScalarInterval::Int(
+            IntInterval { kind: IntScalarKind::Duration, lo: bounds.0, hi: bounds.1 },
+        ),
+    )
+}
 
-    /// Executable canonical [`CharSet`] matching `Self::spec_char_set`.
-    fn char_set() -> (cs: CharSet)
+/// A [`CharPredicate`] whose admitted scalar set is expressible as an optional
+/// canonical [`CharSet`] with machine-checked exactness (`ARC-L2-02`,
+/// `ARC-MIG-01`).
+///
+/// Returns `None` iff no Unicode scalar matches `Self` (for example
+/// `CharExcept<AsciiDigit, AsciiDigit>`), preserving [`CharSet`]'s strict
+/// non-emptiness invariant (`I_repr = ∅`) while keeping set-difference
+/// predicates total and panic-free.
+pub trait SchemaChar: CharPredicate {
+    /// Optional canonical sequence of strictly separated `(char, char)` ranges
+    /// (`None` denotes the empty character set `∅`).
+    spec fn spec_char_set() -> Option<Seq<(char, char)>>;
+
+    /// Executable optional canonical [`CharSet`] matching `Self::spec_char_set`.
+    fn char_set() -> (cs: Option<CharSet>)
         ensures
             cs.model() == Self::spec_char_set(),
-            spec_canonical_ranges(cs.model()),
+            match cs {
+                Some(c) => spec_canonical_ranges(c.model()),
+                None => true,
+            },
     ;
 
-    /// Machine-checked exactness: `Self::spec_char_set()` contains `c` iff
-    /// `Self::spec_matches(c)`.
+    /// Machine-checked exactness and canonicality: `Self::spec_char_set()` is
+    /// canonical when `Some` and contains `c` iff `Self::spec_matches(c)`.
     proof fn lemma_char_set_exact(c: char)
         ensures
-            spec_ranges_contains(Self::spec_char_set(), c) <==> Self::spec_matches(c),
+            match Self::spec_char_set() {
+                Some(rs) => spec_canonical_ranges(rs) && (spec_ranges_contains(rs, c)
+                    <==> Self::spec_matches(c)),
+                None => !Self::spec_matches(c),
+            },
     ;
 }
 
@@ -9071,11 +9123,19 @@ impl SchemaValue for NonZeroUsize {
     open spec fn to_schema_val(v: int) -> SpecSchemaValue {
         SpecSchemaValue::Int(v)
     }
+
+    open spec fn spec_in_domain(v: int) -> bool {
+        1 <= v && v <= usize::MAX as int
+    }
 }
 
 impl SchemaValue for Duration {
     open spec fn to_schema_val(v: int) -> SpecSchemaValue {
         SpecSchemaValue::Duration(v)
+    }
+
+    open spec fn spec_in_domain(v: int) -> bool {
+        0 <= v && v <= crate::primitive::duration::DURATION_MAX_NANOS as int
     }
 }
 
@@ -9095,11 +9155,19 @@ impl SchemaValue for String {
     open spec fn to_schema_val(v: Seq<char>) -> SpecSchemaValue {
         SpecSchemaValue::Str(v)
     }
+
+    open spec fn spec_in_domain(v: Seq<char>) -> bool {
+        encode_utf8(v).len() <= usize::MAX as int
+    }
 }
 
 impl SchemaValue for &str {
     open spec fn to_schema_val(v: Seq<char>) -> SpecSchemaValue {
         SpecSchemaValue::Str(v)
+    }
+
+    open spec fn spec_in_domain(v: Seq<char>) -> bool {
+        encode_utf8(v).len() <= usize::MAX as int
     }
 }
 
@@ -9107,11 +9175,19 @@ impl SchemaValue for Box<str> {
     open spec fn to_schema_val(v: Seq<char>) -> SpecSchemaValue {
         SpecSchemaValue::Str(v)
     }
+
+    open spec fn spec_in_domain(v: Seq<char>) -> bool {
+        encode_utf8(v).len() <= usize::MAX as int
+    }
 }
 
 impl SchemaValue for Cow<'_, str> {
     open spec fn to_schema_val(v: Seq<char>) -> SpecSchemaValue {
         SpecSchemaValue::Str(v)
+    }
+
+    open spec fn spec_in_domain(v: Seq<char>) -> bool {
+        encode_utf8(v).len() <= usize::MAX as int
     }
 }
 
@@ -9119,16 +9195,24 @@ impl<T: SchemaValue> SchemaValue for Vec<T> {
     open spec fn to_schema_val(v: Seq<T::M>) -> SpecSchemaValue {
         SpecSchemaValue::Collection(Seq::new(v.len(), |i: int| T::to_schema_val(v[i])))
     }
+
+    open spec fn spec_in_domain(v: Seq<T::M>) -> bool {
+        v.len() <= usize::MAX as int && forall|i: int|
+            0 <= i < v.len() ==> T::spec_in_domain(#[trigger] v[i])
+    }
 }
 
 impl<T: SchemaValue, R: SpecRule<T>> SchemaValue for Refined<T, R> {
     open spec fn to_schema_val(v: T::M) -> SpecSchemaValue {
         T::to_schema_val(v)
     }
+
+    open spec fn spec_in_domain(v: T::M) -> bool {
+        T::spec_in_domain(v)
+    }
 }
 
 } // verus!
-
 macro_rules! impl_schema_value_int {
     ($($ty:ty),+ $(,)?) => {
         $(
@@ -9137,9 +9221,13 @@ macro_rules! impl_schema_value_int {
                     open spec fn to_schema_val(v: int) -> SpecSchemaValue {
                         SpecSchemaValue::Int(v)
                     }
+
+                    open spec fn spec_in_domain(v: int) -> bool {
+                        <$ty>::MIN as int <= v && v <= <$ty>::MAX as int
+                    }
                 }
             }
-        )+
+            )+
     };
 }
 
@@ -9776,13 +9864,15 @@ impl CharPredicate for WitnessSurrogateBridge {
 }
 
 impl SchemaChar for WitnessSurrogateBridge {
-    open spec fn spec_char_set() -> Seq<(char, char)> {
-        seq![('\u{D700}', '\u{E0FF}')]
+    open spec fn spec_char_set() -> Option<Seq<(char, char)>> {
+        Some(seq![('\u{D700}', '\u{E0FF}')])
     }
 
-    fn char_set() -> (cs: CharSet) {
-        CharSet::from_range(
-            crate::algebra::char_range::CharRange::from_proven('\u{D700}', '\u{E0FF}'),
+    fn char_set() -> (cs: Option<CharSet>) {
+        Some(
+            CharSet::from_range(
+                crate::algebra::char_range::CharRange::from_proven('\u{D700}', '\u{E0FF}'),
+            ),
         )
     }
 
@@ -9872,7 +9962,6 @@ fn witness_recursive_branch_list_and_decimal_scale() -> (out: (Schema, Result<Sc
 }
 
 } // verus!
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -11125,7 +11214,7 @@ mod tests {
         assert!(!WitnessSurrogateBridge::test('a'));
         assert_eq!(
             WitnessSurrogateBridge::char_set(),
-            CharSet::from_range(range('\u{D700}', '\u{E0FF}'))
+            Some(CharSet::from_range(range('\u{D700}', '\u{E0FF}')))
         );
 
         assert_eq!(

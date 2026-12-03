@@ -4,7 +4,6 @@
 //! Operates strictly over IEEE-754 `u64` bit patterns bridged via
 //! [`crate::trusted_std`], feeding Layer 2 `algebra::schema` without any
 //! dependency on Layer 4 floating-point arithmetic.
-
 use crate::kernel::carrier::Refined;
 use crate::kernel::traits::{
     Model, Rule, SpecRule, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd,
@@ -288,6 +287,12 @@ impl VerifiedOrd for NonNanCanonicalF64 {
     fn verified_cmp(&self, other: &Self) -> (ord: Ordering) {
         let lhs = total_order_key(self.bits);
         let rhs = total_order_key(other.bits);
+        proof {
+            assert(Self::spec_lt(self.model(), other.model()) == (spec_total_order_key(self.bits)
+                < spec_total_order_key(other.bits)));
+            assert(Self::spec_lt(other.model(), self.model()) == (spec_total_order_key(other.bits)
+                < spec_total_order_key(self.bits)));
+        }
         if lhs < rhs {
             Ordering::Less
         } else if lhs > rhs {
@@ -491,7 +496,6 @@ impl Rule<f64> for NonNanCanonicalF64Rule {
 }
 
 } // verus!
-
 impl Display for FloatBitsError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {

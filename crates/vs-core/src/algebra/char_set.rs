@@ -22,7 +22,6 @@
 //!   identical character membership if and only if their range sequences are
 //!   structurally identical, making `union`, `intersection`, `difference`,
 //!   `complement`, and `from_ranges` exact and confluent.
-
 use crate::algebra::char_range::{CharRange, char_pred, char_succ};
 #[cfg(verus_only)]
 use crate::algebra::char_range::{
@@ -1784,6 +1783,23 @@ impl CharSet {
         }
     }
 
+    /// Construct a canonical `CharSet` directly from a statically proved
+    /// canonical range vector (`spec_canonical_ranges`).
+    #[inline]
+    #[must_use]
+    pub(crate) const fn from_proven_ranges(ranges: Vec<CharRange>) -> (out: Self)
+        requires
+            spec_canonical_ranges(ranges.model()),
+        ensures
+            out.model() == ranges.model(),
+            spec_canonical_ranges(out.model()),
+    {
+        proof {
+            lemma_canonical_eq_carried(ranges.model());
+        }
+        Self { inner: Refined::<Vec<CharRange>, CanonicalCharRanges>::from_proven(ranges) }
+    }
+
     /// Construct a `CharSet` containing exactly one [`CharRange`].
     #[inline]
     #[must_use]
@@ -2583,7 +2599,6 @@ pub proof fn lemma_charset_extensional(tracked a: &CharSet, tracked b: &CharSet)
 }
 
 } // verus!
-
 impl Display for CharSet {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str("[")?;
@@ -2782,7 +2797,6 @@ fn witness_set_algebra_laws() -> (out: (
 }
 
 } // verus!
-
 #[cfg(test)]
 mod tests {
     use alloc::string::ToString;

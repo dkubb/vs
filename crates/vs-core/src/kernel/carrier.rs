@@ -1,6 +1,5 @@
 //! Layer 0 zero-overhead verified carrier `Refined<T, R>` (`ARC-L0-01`,
 //! `VS-CORE-02`, `VS-CORE-03`, `VS-CORE-04`, `VS-API-02`, `VS-API-03`).
-
 use crate::kernel::laws::Implies;
 use crate::kernel::traits::{
     Model, Rule, SpecRule, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd,
@@ -87,6 +86,16 @@ impl<T: StableModel + VerifiedOrd, R: SpecRule<T>> VerifiedOrd for Refined<T, R>
 
     #[inline]
     fn verified_cmp(&self, other: &Self) -> (ord: Ordering) {
+        proof {
+            assert(Self::spec_lt(self.model(), other.model()) == T::spec_lt(
+                self.model(),
+                other.model(),
+            ));
+            assert(Self::spec_lt(other.model(), self.model()) == T::spec_lt(
+                other.model(),
+                self.model(),
+            ));
+        }
         self.as_inner().verified_cmp(other.as_inner())
     }
 }

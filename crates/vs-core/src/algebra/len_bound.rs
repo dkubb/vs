@@ -4,7 +4,6 @@
 //! Built via Layer 1 [`crate::record_core!`] over `(lo: usize, hi: usize)`
 //! enforcing `lo <= hi`, so inverted or empty length intervals are
 //! unrepresentable by construction.
-
 #[cfg(verus_only)]
 use crate::kernel::Model;
 use crate::kernel::Refined;
@@ -111,6 +110,19 @@ impl LenBound {
             rhs.1
         };
         (lo, hi)
+    }
+
+    /// Construct a verified [`LenBound`] directly from statically proved
+    /// endpoints (`lo <= hi`).
+    #[inline]
+    #[must_use]
+    pub(crate) const fn from_proven(lo: usize, hi: usize) -> (out: Self)
+        requires
+            lo <= hi,
+        ensures
+            out.model() == (lo as int, hi as int),
+    {
+        Self(Refined::from_proven((lo, hi)))
     }
 
     /// Construct a singleton length bound admitting only `n` (`n..=n`).
@@ -248,7 +260,6 @@ impl LenBound {
 }
 
 } // verus!
-
 #[cfg(any(test, verus_only))]
 verus! {
 
@@ -277,7 +288,6 @@ const fn witness_len_bound_exact_in_unbounded(n: usize) -> (out: (bool, Option<L
 }
 
 } // verus!
-
 #[cfg(test)]
 mod tests {
     use alloc::string::ToString;

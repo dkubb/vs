@@ -185,7 +185,7 @@ superseded `spike02_witnesses.rs` prototype):
   idempotence witnesses now execute against the production `AllItems` and
   `Trim` rules directly.
 
-### Layer 2 Self-Hosted Algebra (`L2-01a`, `L2-01b`, `L2-02a`, `L2-03`)
+### Layer 2 Self-Hosted Algebra (`L2-01a`, `L2-01b`, `L2-02a`, `L2-02b`, `L2-03`)
 
 - `crates/vs-core/src/algebra/len_bound.rs`: `LenBound` and `LenBoundError`
   built via Layer 1 `record_core!` (`lo <= hi`, `VerifiedClone`, `VerifiedEq`,
@@ -231,11 +231,49 @@ superseded `spike02_witnesses.rs` prototype):
   `intersect_many` proved exact against `spec_schema_union` and
   `spec_schema_intersect*` (with unconditional
   `lemma_spec_schema_union_denotes`, `lemma_spec_schema_intersect_denotes`, and
-  `lemma_spec_schema_intersect_nonempty_denotes`), `SchemaValue`, verbatim
-  `ARC-L2-02` `SchemaRule`, `SchemaInterval` + `integer_interval_from_bounds`,
-  `SchemaChar`, `#[verifier::opaque]` `spec_regex_denotes` (keeping regex
+  `lemma_spec_schema_intersect_nonempty_denotes`), `SchemaValue` (including
+  `spec_in_domain` carrier-domain representability), verbatim `ARC-L2-02`
+  `SchemaRule`, `SchemaInterval` + `integer_interval_from_bounds` +
+  `duration_interval_from_bounds`, `SchemaChar` (`Option<CharSet>` so empty
+  character differences remain total while preserving `CharSet`'s non-empty
+  invariant), `#[verifier::opaque]` `spec_regex_denotes` (keeping regex
   denotation in Layer 4 TCB), and `AdmittedSet` / `DescribeAdmitted` /
   `DescribeOpaque` / `admitted_set!` autoref residual reporting.
+- `crates/vs-core/src/algebra/schema_rules.rs` (`L2-02b`): machine-checked
+  `SchemaRule::lemma_schema_exact`
+  (`SpecSchema::denotes(T::to_schema_val(v)) <==> Self::spec_carried(v)` for
+  all `v` in `T::spec_in_domain`) across every Layer 1 structural rule family
+  with zero `assume`/`admit`/`external_body`, zero new TCB bridges, and zero
+  new `coverage(off)` annotations: pure-ghost capability traits
+  (`IntSchemaValue`, `StrSchemaValue`, `SchemaEqValue`, `SchemaOrdValue`);
+  De Morgan `CharSet` algebra (`spec_charset_complement`,
+  `spec_charset_difference`, `spec_charset_union`); numeric bounds and
+  combinators (`AtLeast`, `AtMost`, `Within`, `GreaterThan`, `LessThan`,
+  `EqualTo` implementing both `SchemaRule` and `SchemaInterval`, covering
+  `Positive` and `Negative`, plus `Not` covering `NotEqualTo`/`NonZero` and
+  `i128::MIN`/`i128::MAX` extremes, and flat canonical `Xor`); duration bounds
+  (`DurationAtLeast`, `DurationAtMost`, `DurationInRange`); `SchemaChar` for
+  all 16 unconditional predicates (`Ascii`, `AsciiGraphic`, `AsciiAlphabetic`,
+  `AsciiAlphanumeric`, `AsciiUppercase`, `AsciiLowercase`, `AsciiDigit`,
+  `IdentChar`, `IdentStart`, `IdentDashChar`, `NonControl`, `PrintableLine`,
+  `PrintableMultiline`, `CharLiteral`, `CharEither`, `CharExcept`) plus
+  `#[cfg(feature = "hex")]` `HexChar` / `HexLowerChar`; string grammar rules
+  (`LenChars`, `LenBytes`, `NonEmpty`, `EachChar`, `FirstChar`, covering
+  `BoundedLine` and `BoundedText`, plus `#[cfg(feature = "hex")]`
+  `HexFixedLower`, `HexFixedAny`, `HexFixedNormalized`); collection rules
+  (`LenItems` / `NonEmptyVec`, `AllItems`, `Distinct`,
+  `UniqueByKey<IdentityKey>`, `Sorted<IdentityKey>`, covering `AndCollection`);
+  compositions (`And`, `Or`, `All` `2..=8`, `Any` `2..=8`, `LiftErr`,
+  `AndLift`, `AllLift` `2..=8`, `MapErr`); and canonicalising string
+  transformers (`Trim`, `transform::AsciiLowercase`,
+  `transform::AsciiUppercase`) across all supported carriers. Intentionally
+  absent, frozen, and opaque families (`VS-SCH-01`) — `IndexBelow`,
+  `NonLoopback` / `NonUnspecified` / `NonMulticast` / `HostPort`,
+  `RelativePath`, custom-key `UniqueByKey<K>` / `Sorted<K>` (`K != IdentityKey`),
+  `NoneOf` / `AnyOf`, `BTreeMap` rules (`LenEntries`, `AllKeys`, `AllValues`,
+  `AllMap`), `Filter<Check>`, hand-written `Rule` implementations, and Layer 4
+  TCB rules — deliberately omit `SchemaRule`, and `admitted_set!` gracefully
+  falls back to `"opaque (hand-written refine)"` for all of them.
 - `crates/vs-core/src/algebra/size_profile.rs`: `SizeProfile` wrapping
   `LenBound` (`#[repr(transparent)]`) so inverted sizing bands are statically
   unrepresentable, with `FULL_BOUNDARY`, `small_valid`, `from_bound`,

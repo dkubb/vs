@@ -3,12 +3,12 @@
 //!
 //! Imports strictly from Foundation TCB (`trusted_std`), Layer 0 (`kernel`),
 //! and Layer 1 (`macros_core`, primitives) with zero references to Layer 3–4.
-
 pub mod char_range;
 pub mod char_set;
 pub mod closed_set_error;
 pub mod len_bound;
 pub mod schema;
+pub mod schema_rules;
 pub mod size_profile;
 pub mod total_map;
 
@@ -53,6 +53,12 @@ pub use schema::{
     spec_scalar_interval_denotes, spec_scalar_interval_lt, spec_schema_intersect,
     spec_schema_intersect_many, spec_schema_intersect_nonempty, spec_schema_lt, spec_schema_rank,
     spec_schema_seq_lt, spec_schema_union, spec_schema_val_lt, spec_str_schema_denotes,
+};
+pub use schema_rules::{IntSchemaValue, SchemaEqValue, SchemaOrdValue, StrSchemaValue};
+#[cfg(verus_only)]
+pub use schema_rules::{
+    spec_charset_complement, spec_charset_difference, spec_charset_union, spec_complement_left,
+    spec_complement_right, spec_interval_complement, spec_interval_xor,
 };
 pub use size_profile::SizeProfile;
 pub use total_map::{TotalMap, TotalMapError, TotalMapIter};
