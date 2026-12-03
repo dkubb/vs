@@ -312,14 +312,14 @@ tasks:
     IDs: VS-SELF-02, VS-SCH-01, VS-VERUS-02, VS-VERUS-04 | ARC-L2-02, ARC-MIG-01.
     Implement algebra/schema.rs: sealed IntInterval/FloatInterval (I_repr = empty, using Layer 1 NonNanCanonicalF64), canonical Schema::Empty (total panic-free intersection), opaque BranchList (BranchKind, len>=2, sorted, distinct, flat), opaque LabelSet (len>=1, sorted, distinct), fallible Schema::try_interval, borrowed SchemaView, human-readable Display, sound canonical Eq/Ord, SchemaValue, SchemaRule trait, SchemaInterval, SchemaChar, and admitted_set! residual reporting. Activate SchemaRule verbatim ARCHITECTURE.md block locally in scripts/verify (the full all-7-blocks assertion runs downstream in L4-02 once L1-01, L1-04a, and L2-02a have all joined).
     Acceptance: SchemaRule block verifies verbatim with 0 errors, human-readable Display and canonical Eq/Ord tests pass, and Common DoD passes.
-  status: active
+  status: completed
   depends_on:
   - L1-06b
   - L2-01b
   git_branch: dkubb/add/l2-02a-schema-engine
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-02a
-  git_base_revision: 2e0e40f8459dbfb711018618e7905453ce4abde3
-  git_head_revision: 2e0e40f8459dbfb711018618e7905453ce4abde3
+  git_base_revision: 180ecde4bbc74e0f75c0ff46454eb351eed6be4d
+  git_head_revision: 5a319e188730cc124e8221767313b584f64be6bc
+  evidence: "Post-rebase head gate green on main (5a319e188730cc124e8221767313b584f64be6bc): just coverage + just ci + just verify-gate (verification results:: 14 verified, 0 errors\r;verification results:: 169 verified, 0 errors\r;verification results:: 2805 verified, 0 errors\r;verification results:: 2848 verified, 0 errors\r; verify-gate 17/17 passed, coverage TOTAL 20720 0 100.00% 1240 0 100.00% 15454 0 100.00% 928 0 100.00%\r); sealed regime-typed canonical Schema engine (algebra/schema.rs), IntInterval/FloatInterval/LabelSet/BranchList/SchemaView/Display/Eq/Ord/SchemaRule/admitted_set!, all 7/7 verbatim ARCHITECTURE.md blocks active and verified, spike03_witnesses.rs retired, cargo-mutants 116 tested/0 missed."
 - id: L3-02
   title: Implement Layer 3 dual-target record!, closed_set!, deserialize_rule!, and serialize_flat!
   description: |-
