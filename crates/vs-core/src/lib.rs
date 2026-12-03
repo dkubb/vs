@@ -16,6 +16,7 @@ pub mod composition;
 mod composition_witnesses;
 pub mod kernel;
 pub mod macros;
+pub mod primitive;
 pub mod trusted_std;
 
 pub use composition::{
@@ -26,6 +27,7 @@ pub use kernel::{
     Check, Filter, Implies, Model, Opaque, PureFilter, Refined, Rejected, Rule, SpecRule,
     StableModel, VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd, unwrap_proved_some,
 };
+pub use primitive::{ClosedSet, ClosedSetTableError, verify_table};
 pub use trusted_std::Gate;
 
 /// Placeholder kernel crate name constant.

@@ -170,7 +170,8 @@ fn verify() -> Result<(), ScriptError> {
     }
 
     // 5. Verify active verbatim Rust blocks from `docs/ARCHITECTURE.md` (staged
-    //    as layers land: Layer 0 blocks `ARC-L0-01` and `ARC-L0-02` active as of `L0-03`).
+    //    as layers land: Layer 0 blocks `ARC-L0-01` and `ARC-L0-02` plus Layer 1
+    //    `ClosedSet` block `ARC-L1-04` active as of `L1-04a`).
     verify_architecture_blocks(&root, &verus, &target_dir)?;
 
     // 6. Verify separate downstream consumer fixture crate when present.
@@ -715,7 +716,7 @@ fn is_refined_type(ty: &verus_syn::Type) -> bool {
 
 /// Active `docs/ARCHITECTURE.md` sections whose verbatim Rust blocks are
 /// verified on every `scripts/verify` run (expanded as later layers land).
-const ACTIVE_ARCH_SECTIONS: &[&str] = &["ARC-L0-01", "ARC-L0-02"];
+const ACTIVE_ARCH_SECTIONS: &[&str] = &["ARC-L0-01", "ARC-L0-02", "ARC-L1-04"];
 
 /// Extract and Verus-verify the active verbatim Rust blocks in `docs/ARCHITECTURE.md`.
 fn verify_architecture_blocks(
@@ -728,9 +729,9 @@ fn verify_architecture_blocks(
         .into_iter()
         .filter(|b| ACTIVE_ARCH_SECTIONS.contains(&b.section.as_str()))
         .collect();
-    if active_blocks.len() < 4 {
+    if active_blocks.len() < 5 {
         return Err(io::Error::other(format!(
-            "expected at least 4 active Layer 0 verbatim blocks in docs/ARCHITECTURE.md, found {}",
+            "expected at least 5 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-04) in docs/ARCHITECTURE.md, found {}",
             active_blocks.len()
         ))
         .into());
@@ -777,7 +778,7 @@ impl<R> RuleMarker<R> {
 
     let arch_dir = target_dir.join("arch-blocks");
     fs::create_dir_all(&arch_dir)?;
-    let harness_path = arch_dir.join("layer0_arch_blocks.rs");
+    let harness_path = arch_dir.join("active_arch_blocks.rs");
     fs::write(&harness_path, harness)?;
 
     let output = Command::new(verus_dir.join("verus"))
@@ -787,13 +788,13 @@ impl<R> RuleMarker<R> {
     io::stderr().write_all(&output.stderr)?;
     if !output.status.success() {
         return Err(io::Error::other(
-            "Verus verification failed for verbatim docs/ARCHITECTURE.md Layer 0 blocks",
+            "Verus verification failed for active verbatim docs/ARCHITECTURE.md blocks",
         )
         .into());
     }
     if !has_verified_project_body(&output.stdout) {
         return Err(io::Error::other(
-            "Verus reported no verified bodies for docs/ARCHITECTURE.md Layer 0 blocks",
+            "Verus reported no verified bodies for active docs/ARCHITECTURE.md blocks",
         )
         .into());
     }
@@ -838,7 +839,10 @@ fn extract_architecture_rust_blocks(markdown: &str) -> Vec<ArchRustBlock> {
 
 #[cfg(test)]
 mod tests {
-    use super::{audit_source_file, extract_architecture_rust_blocks, has_verified_project_body};
+    use super::{
+        ACTIVE_ARCH_SECTIONS, audit_source_file, extract_architecture_rust_blocks,
+        has_verified_project_body,
+    };
 
     #[test]
     fn requires_a_nonzero_final_library_summary() {
@@ -938,10 +942,13 @@ impl<T, R> Refined<T, R> {
 
     #[test]
     fn extracts_architecture_rust_blocks() {
-        let md = "### ARC-L0-01: Test\n```rust\nfn a() {}\n```\n### ARC-L1-01: Next\n```rust\nfn b() {}\n```\n";
+        let md = "### ARC-L0-01: Test\n```rust\nfn a() {}\n```\n### ARC-L1-04: ClosedSet\n```rust\nfn b() {}\n```\n";
         let blocks = extract_architecture_rust_blocks(md);
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].section, "ARC-L0-01");
-        assert_eq!(blocks[1].section, "ARC-L1-01");
+        assert_eq!(blocks[1].section, "ARC-L1-04");
+        assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L0-01"));
+        assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L0-02"));
+        assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L1-04"));
     }
 }
