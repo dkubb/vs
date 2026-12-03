@@ -3,6 +3,7 @@
 pub mod carrier;
 #[cfg(any(test, verus_only))]
 mod carrier_witnesses;
+pub mod carriers;
 pub mod laws;
 #[cfg(any(test, verus_only))]
 mod laws_witnesses;

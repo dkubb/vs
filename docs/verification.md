@@ -83,6 +83,8 @@ The following components are outside direct Z3 discharge:
      accessors `ip_to_octets`, `socket_addr_ip`, `socket_addr_port`.
    - Bit-level `f64` bridges: `f64_to_bits_exec` and `f64_from_bits_exec`
      linked directly to `vstd::float::f64_to_bits`.
+   - `Box<str>` clone bridge (`L0-04`): `box_str_clone` (`ensures out@ == value@`)
+     because `vstd`'s `Box<T>::clone` spec requires `T: Sized`.
 3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
    populated (lands in `L4-01`..`L4-09`). Every external adapter will be
    enumerated here.

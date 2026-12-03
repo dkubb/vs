@@ -5,6 +5,7 @@
 //! explicitly enumerated in `docs/verification.md` (`VS-TCB-01`).
 //! No other Layer 0–3 module may use those directives (enforced by the
 //! `verus_syn` AST audit in `scripts/verify`).
+use alloc::boxed::Box;
 use alloc::collections::TryReserveError;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -291,6 +292,23 @@ pub(crate) const fn f64_from_bits_exec(bits: u64) -> (value: f64)
         vstd::prelude::f64_to_bits(value) == bits,
 {
     f64::from_bits(bits)
+}
+
+/// Clone a `Box<str>` while preserving its character sequence view (`L0-04`).
+///
+/// `vstd`'s `Box<T>::clone` spec requires `T: Sized`, so `Box<str>` cloning
+/// needs this minimal audited bridge.
+#[expect(
+    clippy::borrowed_box,
+    reason = "Verus preserves Box<str>@ directly without needing Deref<Target = str>"
+)]
+#[verifier::external_body]
+#[inline]
+pub(crate) fn box_str_clone(value: &Box<str>) -> (out: Box<str>)
+    ensures
+        out@ == value@,
+{
+    value.clone()
 }
 
 } // verus!

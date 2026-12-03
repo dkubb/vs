@@ -72,9 +72,11 @@ tasks:
     IDs: VS-CORE-02, VS-CORE-04, VS-VERUS-02 | ARC-L0-01.
     Implement per-carrier trait table in vs-core: (1) Model + StableModel + VerifiedClone for i8..=i128, u8..=u64, isize, usize, NonZeroUsize, f32, f64, char, bool, String, &str, Box<str>, Cow<str>, Duration, IpAddr, SocketAddr, Vec<T>, BTreeMap<K, V>, Option<T>, and tuples (2..=8) with propagated element bounds; (2) VerifiedEq + VerifiedOrd ONLY for carriers with faithful total order here: integers, NonZeroUsize, char, bool, Option<T>, and tuples (explicitly EXCLUDING raw f32/f64 where NaN != NaN and Ord does not exist; total float ordering uses Layer 1 NonNanCanonicalF64). String/Vec ordering laws land in L1-02/L1-03a, BTreeMap laws in L1-03b, and Duration/Net comparison laws in L1-04b (any new trusted_std comparison bridge follows SPIKE-04's audit route); external boundary carriers land in L4-05/L4-07/L4-08.
     Acceptance: all assigned carrier impls verify under scripts/verify with 0 errors and pass Common DoD.
-  status: pending
+  status: completed
   depends_on:
   - L0-03
+  assignee: antigravity://primary/1
+  evidence: just ci green (210 verified, 0 errors across 9 Verus profiles + 7 verified, 0 errors on 4 verbatim Layer-0 ARCHITECTURE.md blocks; AST/layer audit green; 19/19 tests; doc-build + mado green); just coverage 100% 4-axis (1031/1031 regions, 112/112 functions, 658/658 lines, 24/24 branches).
 - id: L1-00
   title: Implement Layer 1 core generic composition operators, OrCompatible/PipelineCompatible, and ErrorLift
   description: |-
