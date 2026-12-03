@@ -432,12 +432,16 @@ tasks:
     IDs: VS-SCH-02, VS-TCB-01, VS-TEST-01 | ARC-L4-01, ARC-TEST-01, ARC-MIG-01.
     Implement boundary/proptest.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): ArbitraryRule for inhabited primitives, edge-biased numeric/index, profiled_refined/SizeProfile, opt-in ArbitraryCheck<T> forwarding to Filter<P>, PureFilter-gated cross-filtered conjunctions failing loudly on empty intersections, ClosedSet admissible/reject generators, TotalMap generators, enabled __vs_emit_proptest! helpers replacing L3-00 no-op, and testing.rs (prop_total, prop_image_refines, boundary matrices, schema cross-check oracles). Port macro-free proptest fixtures (tests/property_harness.rs, serde-free IndexBelow proptest fixture, TotalMap/ClosedSet proptest via handwritten ClosedSet; serde-using tests/index_below_proptest.rs ports in L4-03). Because L4-02 is downstream of L1-01, L1-04a, and L2-02a, assert ALL 7 verbatim ARCHITECTURE.md blocks verify together here.
     Acceptance: verifies --features proptest, all 7 ARCHITECTURE.md blocks verify together with 0 errors, exercises inadmissible-generator panic, uninhabited-primitive failure, and opaque custom rule with manual strategy, and passes Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L1-04b
   - L2-02b
   - L2-03
   - L3-00
+  git_branch: dkubb/add/l4-02-proptest-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L4-02
+  git_base_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
+  git_head_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
 - id: L4-03
   title: Verify Layer 3 macro + Layer 4 serde/proptest end-to-end integration in consumer crates
   description: |-
