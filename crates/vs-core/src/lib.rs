@@ -2,6 +2,67 @@
 //!
 //! Refer to `docs/IDEA.md` and `docs/ARCHITECTURE.md` in the repository
 //! root for the authoritative specification and stratified architecture.
+#![cfg_attr(
+    feature = "literals",
+    doc = "
+
+## Compile-time literal macros (`literals` feature)
+
+Direct `vs_core` consumers resolve [`duration!`] directly through `::vs_core`:
+
+```
+use core::time::Duration;
+use vs_core::{DurationError, Refined, duration};
+
+type RetryBackoff = duration!(250ms..=30s);
+type MinDelay = duration!(1s..);
+type MaxTimeout = duration!(..=1d);
+
+let ok = Refined::<Duration, RetryBackoff>::try_new(Duration::from_secs(5)).unwrap();
+assert_eq!(ok.as_inner().as_secs(), 5);
+
+let too_long = Duration::from_secs(31);
+assert_eq!(
+    Refined::<Duration, RetryBackoff>::try_new(too_long),
+    Err(DurationError::OutOfRange { value: too_long }),
+);
+
+assert!(Refined::<Duration, MinDelay>::try_new(Duration::from_secs(1)).is_ok());
+assert!(Refined::<Duration, MaxTimeout>::try_new(Duration::from_secs(3_600)).is_ok());
+```
+
+Inverted bounds fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use core::time::Duration;
+use vs_core::{Refined, duration};
+
+type Inverted = duration!(30s..=250ms);
+let _ = Refined::<Duration, Inverted>::try_new(Duration::from_secs(1));
+```
+
+Bounds exceeding `core::time::Duration::MAX` fail at compile time on the direct
+`vs_core` path:
+
+```compile_fail
+use core::time::Duration;
+use vs_core::{Refined, duration};
+
+type Overflow = duration!(..=18446744073709551616000000000ns);
+let _ = Refined::<Duration, Overflow>::try_new(Duration::ZERO);
+```
+
+Half-open duration ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use core::time::Duration;
+use vs_core::{Refined, duration};
+
+type HalfOpen = duration!(1s..10s);
+let _ = Refined::<Duration, HalfOpen>::try_new(Duration::from_secs(5));
+```
+"
+)]
 #![no_std]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // Verus's `verus!` macro synthesizes undocumented `pub spec fn is_<Variant>`
@@ -49,6 +110,12 @@ pub use primitive::{
     nanos_to_secs_subsec, verify_table,
 };
 pub use trusted_std::Gate;
+
+#[cfg(feature = "literals")]
+pub use vs_macros::{date, decimal, duration, float_range};
+
+#[cfg(feature = "regex")]
+pub use vs_macros::define_pattern;
 
 /// Placeholder kernel crate name constant.
 pub const CRATE_NAME: &str = "vs-core";
