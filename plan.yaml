@@ -388,11 +388,15 @@ tasks:
     IDs: VS-ID-03, VS-CORE-02, VS-CORE-05, VS-VERUS-03, VS-VERUS-04, VS-VERUS-05, VS-API-02, VS-API-03 | ARC-L3-01.
     Implement crates/vs-core/src/macros/refinement.rs: simple and error-block refinement! emitting Model + StableModel, two-tier flat declarative TT-matched (handling nested >>) vs trait-projected Verus specs, pure spec-level broadcast derived lemmas, biconditional try_new, Rejected::into_err VerifiedErrorMapper with Z3-proved dead unreachable arms (rejecting _), from_refined, cross-module weaken => TargetType and try_weaken => TargetType, AsRef, concrete TryFrom, opt-in Display, optional const try_new, hygienic vstd imports, and __vs_emit_serde!/__vs_emit_proptest! dispatch. Add VS-ID-03 adoption fixture comparing refinement! LOC against a hand-written equivalent and using an external named type without naming its rule. Port non-serde flat_domain_error/transformer_newtype/smart_constructor_newtype tests.
     Acceptance: verifies inside vs-core and tests/verus_downstream (including dead-arm negative proof test and cross-module weaken) under default and --all-features with 0 errors, and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - SPIKE-01
   - L1-05
   - L3-00
+  git_branch: dkubb/add/l3-01-refinement-macro
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L3-01
+  git_base_revision: 224c120cd9a468be12b19b36fd6d64e3e48b3b98
+  git_head_revision: 224c120cd9a468be12b19b36fd6d64e3e48b3b98
 - id: L4-01
   title: Implement Layer 4 serde integration, verified streaming adapters, and enabled __vs_emit_serde!
   description: |-
