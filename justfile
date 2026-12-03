@@ -8,7 +8,7 @@ default:
     @just --list
 
 # Run every gate in `ci` order.
-ci: fmt-check lint test test-default-build doc-build docs
+ci: fmt-check verusfmt-check lint verify test test-default-build doc-build docs
 
 # Markdown lint over the committed Markdown set. Redirect stdin from
 # /dev/null so `mado` never blocks waiting on stdin in non-interactive
@@ -20,9 +20,17 @@ docs:
 fmt-check:
     cargo fmt --all --check
 
+# Verusfmt drift check over `verus!` blocks.
+verusfmt-check:
+    .tools/bin/verusfmt --check $(git ls-files 'crates/vs-core/src/*.rs')
+
 # Clippy across the full workspace, all features, all targets.
 lint:
     cargo clippy --workspace --all-features --all-targets
+
+# Verus formal verification, AST hygiene, and layer-import gate.
+verify:
+    scripts/verify
 
 # Mutation testing over the verified surface scoped by .cargo/mutants.toml.
 mutants:

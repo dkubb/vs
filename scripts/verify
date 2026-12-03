@@ -1,0 +1,856 @@
+#!/usr/bin/env rust-script
+//! Development command: verify.
+//!
+//! ```cargo
+//! [dependencies]
+//! vstd = "=0.0.0-2026-11-01-0251"
+//! verus_syn = { version = "=0.0.0-2026-11-01-0251", features = ["full", "visit"] }
+//! thiserror = "=2.0.21"
+//! serde_json = "1"
+//! [lints.rust]
+//! unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
+//! ```
+#![forbid(unsafe_code)]
+
+#[cfg(verus_only)]
+#[allow(
+    unused_imports,
+    reason = "Verus requires its builtins in each executable crate"
+)]
+use vstd::prelude::*;
+
+/// Process execution shared by the development commands.
+mod support;
+
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::Command,
+};
+use support::{ScriptError, enter_repository, finish, run};
+use verus_syn::{
+    Attribute, Expr, ExprCall, ExprField, ExprStruct, File, FnMode, ImplItem, ImplItemConst,
+    ImplItemFn, Item, ItemImpl, ItemMacro, Member, Path as SynPath, Publish, Signature, TraitItem,
+    TraitItemFn, UseTree,
+    visit::{self, Visit},
+};
+
+/// Feature profiles verified for `vs-core` per `docs/ARCHITECTURE.md` (`ARC-TC-01`).
+const VERIFY_PROFILES: &[(&str, &[&str])] = &[
+    ("default", &["--no-default-features"]),
+    ("hex", &["--no-default-features", "--features", "hex"]),
+    ("serde", &["--no-default-features", "--features", "serde"]),
+    ("url", &["--no-default-features", "--features", "url"]),
+    ("chrono", &["--no-default-features", "--features", "chrono"]),
+    (
+        "decimal",
+        &["--no-default-features", "--features", "decimal"],
+    ),
+    (
+        "unicode",
+        &["--no-default-features", "--features", "unicode"],
+    ),
+    (
+        "regex,literals",
+        &["--no-default-features", "--features", "regex,literals"],
+    ),
+    ("all-features", &["--all-features"]),
+];
+
+/// Verifier attributes forbidden outside explicitly allowlisted TCB modules.
+const FORBIDDEN_VERIFIER_ATTRS: &[&str] = &[
+    "external",
+    "external_body",
+    "external_fn_specification",
+    "external_type_specification",
+    "external_trait_specification",
+    "exec_allows_no_decreases_clause",
+    "axiom",
+];
+
+/// Function call identifiers forbidden in non-TCB proof/exec code.
+const FORBIDDEN_CALLS: &[&str] = &["admit", "assume", "assume_new"];
+
+/// Execute the command and report its result.
+fn main() {
+    finish(entry());
+}
+
+/// Dispatch CLI options (`--extract-arch-blocks` or full verification).
+fn entry() -> Result<(), ScriptError> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--extract-arch-blocks") {
+        let root = enter_repository()?;
+        let arch = fs::read_to_string(root.join("docs/ARCHITECTURE.md"))?;
+        let blocks: Vec<serde_json::Value> = extract_architecture_rust_blocks(&arch)
+            .into_iter()
+            .map(|block| {
+                serde_json::json!({
+                    "section": block.section,
+                    "index": block.index,
+                    "code": block.code,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&blocks).map_err(io::Error::other)?
+        );
+        return Ok(());
+    }
+    verify()
+}
+
+/// Check every opted-in crate with AST hygiene, layer-import audit, and Verus.
+fn verify() -> Result<(), ScriptError> {
+    let root = enter_repository()?;
+    let verus = root.join(".tools/verus-arm64-macos");
+    if !verus.join("cargo-verus").is_file() {
+        return Err(io::Error::other("run scripts/bootstrap-verus first").into());
+    }
+
+    // 1. Confirm `vs-core` explicitly opts into Verus verification.
+    let vs_core_manifest = root.join("crates/vs-core/Cargo.toml");
+    check_crate_verus_opt_in(&vs_core_manifest, "vs-core")?;
+
+    // 2. AST hygiene + layer-import audit across all `vs-core` Rust sources.
+    let audit_errors = audit_repository(&root)?;
+    if !audit_errors.is_empty() {
+        let joined = audit_errors.join("\n");
+        return Err(io::Error::other(format!(
+            "AST hygiene / layer-import audit failed:\n{joined}"
+        ))
+        .into());
+    }
+
+    // 3. Prepare PATH with pinned `.tools/verus-arm64-macos` first.
+    let mut paths = vec![verus];
+    if let Some(path) = env::var_os("PATH") {
+        paths.extend(env::split_paths(&path));
+    }
+    let path = env::join_paths(paths).map_err(io::Error::other)?;
+    let target_dir = root.join("target/verus");
+
+    // 4. Verify `vs-core` across every required feature profile.
+    for &(label, flags) in VERIFY_PROFILES {
+        run(Command::new("cargo")
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .args(["clean", "--package", "vs-core"]))?;
+
+        let mut cmd = Command::new("cargo");
+        cmd.env("PATH", &path)
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .args([
+                "verus",
+                "verify",
+                "--locked",
+                "--offline",
+                "-p",
+                "vs-core",
+            ])
+            .args(flags)
+            .arg("--lib");
+
+        let output = cmd.output()?;
+        io::stdout().write_all(&output.stdout)?;
+        io::stderr().write_all(&output.stderr)?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "Verus library verification failed for vs-core profile `{label}`"
+            ))
+            .into());
+        }
+        if !has_verified_project_body(&output.stdout) {
+            return Err(io::Error::other(format!(
+                "Verus reported no verified project library bodies for vs-core profile `{label}`"
+            ))
+            .into());
+        }
+    }
+
+    // 5. Verify separate downstream consumer fixture crate when present.
+    let downstream_dir = root.join("tests/verus_downstream");
+    let downstream_manifest = downstream_dir.join("Cargo.toml");
+    if downstream_manifest.is_file() {
+        check_crate_verus_opt_in(&downstream_manifest, "verus_downstream")?;
+        let ds_target = target_dir.join("downstream");
+        run(Command::new("cargo")
+            .current_dir(&downstream_dir)
+            .env("CARGO_TARGET_DIR", &ds_target)
+            .args(["clean", "--package", "verus_downstream"]))?;
+        let output = Command::new("cargo")
+            .current_dir(&downstream_dir)
+            .env("PATH", &path)
+            .env("CARGO_TARGET_DIR", &ds_target)
+            .args(["verus", "verify", "--locked", "--offline", "--lib"])
+            .output()?;
+        io::stdout().write_all(&output.stdout)?;
+        io::stderr().write_all(&output.stderr)?;
+        if !output.status.success() {
+            return Err(
+                io::Error::other("Verus verification failed for tests/verus_downstream").into(),
+            );
+        }
+        if !has_verified_project_body(&output.stdout) {
+            return Err(io::Error::other(
+                "Verus reported no verified project library bodies for tests/verus_downstream",
+            )
+            .into());
+        }
+    }
+
+    Ok(())
+}
+
+/// Confirm the crate at `manifest_path` sets `[package.metadata.verus] verify = true`.
+fn check_crate_verus_opt_in(manifest_path: &Path, label: &str) -> Result<(), ScriptError> {
+    let metadata = Command::new("cargo")
+        .args([
+            "metadata",
+            "--locked",
+            "--offline",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
+        .arg(manifest_path)
+        .output()?;
+    if !metadata.status.success() {
+        return Err(io::Error::other(format!("cargo metadata failed for {label}")).into());
+    }
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&metadata.stdout).map_err(io::Error::other)?;
+    let canonical_manifest = fs::canonicalize(manifest_path)?;
+    let opted_in = metadata["packages"].as_array().is_some_and(|packages| {
+        packages.iter().any(|package| {
+            package["manifest_path"]
+                .as_str()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .is_some_and(|p| p == canonical_manifest)
+                && package["metadata"]["verus"]["verify"] == true
+        })
+    });
+    if !opted_in {
+        return Err(io::Error::other(format!(
+            "project package {label} must opt into Verus verification"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Require the final verifier summary for the library to report at least one verified body.
+fn has_verified_project_body(output: &[u8]) -> bool {
+    let Ok(output) = std::str::from_utf8(output) else {
+        return false;
+    };
+    output
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("verification results:: ")?
+                .split_once(" verified, ")
+        })
+        .last()
+        .is_some_and(|(count, errors)| {
+            count.parse::<usize>().is_ok_and(|count| count > 0) && errors == "0 errors"
+        })
+}
+
+/// Stratification rank for a `vs-core` source file or top-level module name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LayerRank {
+    TrustedStd = 0,
+    Layer0 = 1,
+    Layer1 = 2,
+    Layer2 = 3,
+    Layer3 = 4,
+    Layer4 = 5,
+}
+
+impl LayerRank {
+    fn from_top_module(module: &str) -> Option<Self> {
+        match module {
+            "trusted_std" => Some(Self::TrustedStd),
+            "kernel" => Some(Self::Layer0),
+            "primitive" | "transform" | "composition" | "implies" | "macros_core" => {
+                Some(Self::Layer1)
+            }
+            "algebra" => Some(Self::Layer2),
+            "macros" => Some(Self::Layer3),
+            "boundary" => Some(Self::Layer4),
+            _ => None,
+        }
+    }
+
+    fn from_relative_path(rel: &str) -> Option<Self> {
+        let normalized = rel.replace('\\', "/");
+        let first = normalized.split('/').next()?;
+        let stem = first.strip_suffix(".rs").unwrap_or(first);
+        Self::from_top_module(stem)
+    }
+
+    fn is_tcb_allowlisted(rel: &str) -> bool {
+        let normalized = rel.replace('\\', "/");
+        normalized == "trusted_std.rs" || normalized.starts_with("boundary/")
+    }
+}
+
+/// Audit all Rust files under `crates/vs-core/src` (and `tests/verus_downstream/src` if present).
+fn audit_repository(root: &Path) -> Result<Vec<String>, ScriptError> {
+    let mut violations = Vec::new();
+    let vs_core_src = root.join("crates/vs-core/src");
+    if vs_core_src.is_dir() {
+        let mut files = Vec::new();
+        collect_rs_files(&vs_core_src, &mut files)?;
+        files.sort();
+        for file_path in files {
+            let rel = file_path
+                .strip_prefix(&vs_core_src)
+                .map_err(io::Error::other)?
+                .to_string_lossy()
+                .to_string();
+            let source = fs::read_to_string(&file_path)?;
+            audit_source_file(&rel, &source, true, &mut violations);
+        }
+    }
+    let downstream_src = root.join("tests/verus_downstream/src");
+    if downstream_src.is_dir() {
+        let mut files = Vec::new();
+        collect_rs_files(&downstream_src, &mut files)?;
+        files.sort();
+        for file_path in files {
+            let rel = format!(
+                "tests/verus_downstream/src/{}",
+                file_path
+                    .strip_prefix(&downstream_src)
+                    .map_err(io::Error::other)?
+                    .to_string_lossy()
+            );
+            let source = fs::read_to_string(&file_path)?;
+            audit_source_file(&rel, &source, false, &mut violations);
+        }
+    }
+    Ok(violations)
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ScriptError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files(&path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Audit a single Rust source file for Verus proof hygiene and layer stratification.
+fn audit_source_file(
+    rel_path: &str,
+    source: &str,
+    check_layers: bool,
+    violations: &mut Vec<String>,
+) {
+    let parsed = match verus_syn::parse_file(source) {
+        Ok(file) => file,
+        Err(err) => {
+            violations.push(format!("{rel_path}: failed to parse with verus_syn: {err}"));
+            return;
+        }
+    };
+    let is_tcb = check_layers && LayerRank::is_tcb_allowlisted(rel_path);
+    let source_rank = if check_layers {
+        LayerRank::from_relative_path(rel_path)
+    } else {
+        None
+    };
+
+    let mut auditor = FileAuditor {
+        rel_path,
+        is_tcb,
+        source_rank,
+        inside_verus: false,
+        inside_cfg_test: false,
+        inside_gate_impl: false,
+        inside_refined_impl: false,
+        violations,
+    };
+    auditor.visit_file(&parsed);
+}
+
+struct FileAuditor<'a> {
+    rel_path: &'a str,
+    is_tcb: bool,
+    source_rank: Option<LayerRank>,
+    inside_verus: bool,
+    inside_cfg_test: bool,
+    inside_gate_impl: bool,
+    inside_refined_impl: bool,
+    violations: &'a mut Vec<String>,
+}
+
+impl FileAuditor<'_> {
+    fn push(&mut self, message: impl AsRef<str>) {
+        self.violations
+            .push(format!("{}: {}", self.rel_path, message.as_ref()));
+    }
+
+    fn check_attrs(&mut self, attrs: &[Attribute], allow_gate_valid_external_body: bool) {
+        if self.is_tcb {
+            return;
+        }
+        for attr in attrs {
+            if let Some(name) = verifier_attr_name(attr) {
+                if FORBIDDEN_VERIFIER_ATTRS.contains(&name.as_str()) {
+                    if allow_gate_valid_external_body && name == "external_body" {
+                        continue;
+                    }
+                    self.push(format!("forbidden verifier attribute `#[verifier::{name}]`"));
+                }
+            }
+        }
+    }
+
+    fn check_signature(&mut self, sig: &Signature) {
+        if sig.unsafety.is_some() {
+            self.push("forbidden `unsafe fn`");
+        }
+        if self.is_tcb {
+            return;
+        }
+        if matches!(sig.mode, FnMode::ProofAxiom(_)) {
+            self.push("forbidden `axiom` proof function outside TCB");
+        }
+        if matches!(sig.publish, Publish::Uninterp(_)) {
+            self.push("forbidden `uninterp` spec function outside TCB");
+        }
+        if sig.spec.unwind.is_some() {
+            self.push("forbidden `no_unwind` specification outside TCB");
+        }
+    }
+
+    fn check_use_tree(&mut self, tree: &UseTree, prefix: &[String]) {
+        if self.inside_cfg_test {
+            return;
+        }
+        let Some(src_rank) = self.source_rank else {
+            return;
+        };
+        match tree {
+            UseTree::Path(path) => {
+                let mut next = prefix.to_vec();
+                next.push(path.ident.to_string());
+                if next.len() == 2 && next[0] == "crate" {
+                    if let Some(target_rank) = LayerRank::from_top_module(&next[1]) {
+                        if target_rank > src_rank {
+                            self.push(format!(
+                                "forbidden lower-to-higher layer import `crate::{}` ({:?} -> {:?})",
+                                next[1], src_rank, target_rank
+                            ));
+                        }
+                    }
+                }
+                self.check_use_tree(&path.tree, &next);
+            }
+            UseTree::Name(name) => {
+                if prefix.len() == 1 && prefix[0] == "crate" {
+                    let seg = name.ident.to_string();
+                    if let Some(target_rank) = LayerRank::from_top_module(&seg) {
+                        if target_rank > src_rank {
+                            self.push(format!(
+                                "forbidden lower-to-higher layer import `crate::{seg}` ({src_rank:?} -> {target_rank:?})"
+                            ));
+                        }
+                    }
+                }
+            }
+            UseTree::Rename(rename) => {
+                if prefix.len() == 1 && prefix[0] == "crate" {
+                    let seg = rename.ident.to_string();
+                    if let Some(target_rank) = LayerRank::from_top_module(&seg) {
+                        if target_rank > src_rank {
+                            self.push(format!(
+                                "forbidden lower-to-higher layer import `crate::{seg}` ({src_rank:?} -> {target_rank:?})"
+                            ));
+                        }
+                    }
+                }
+            }
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.check_use_tree(item, prefix);
+                }
+            }
+            UseTree::Glob(_) => {}
+        }
+    }
+
+    fn check_path_layer_reference(&mut self, path: &SynPath) {
+        if self.inside_cfg_test {
+            return;
+        }
+        let Some(src_rank) = self.source_rank else {
+            return;
+        };
+        if path.segments.len() >= 2 && path.segments[0].ident == "crate" {
+            let target = path.segments[1].ident.to_string();
+            if let Some(target_rank) = LayerRank::from_top_module(&target) {
+                if target_rank > src_rank {
+                    self.push(format!(
+                        "forbidden lower-to-higher layer path `crate::{target}` ({src_rank:?} -> {target_rank:?})"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for FileAuditor<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        match item {
+            Item::AssumeSpecification(_) => {
+                if !self.is_tcb {
+                    self.push("forbidden `assume_specification` outside TCB");
+                }
+            }
+            Item::Mod(item_mod) => {
+                let prev_test = self.inside_cfg_test;
+                if is_cfg_test(&item_mod.attrs) {
+                    self.inside_cfg_test = true;
+                }
+                self.check_attrs(&item_mod.attrs, false);
+                visit::visit_item_mod(self, item_mod);
+                self.inside_cfg_test = prev_test;
+                return;
+            }
+            Item::Use(item_use) => {
+                self.check_use_tree(&item_use.tree, &[]);
+                return;
+            }
+            Item::Macro(item_macro) => {
+                if is_verus_macro(item_macro) {
+                    let prev_verus = self.inside_verus;
+                    self.inside_verus = true;
+                    match verus_syn::parse2::<File>(item_macro.mac.tokens.clone()) {
+                        Ok(inner_file) => self.visit_file(&inner_file),
+                        Err(err) => {
+                            self.push(format!("failed to parse `verus!` block: {err}"));
+                        }
+                    }
+                    self.inside_verus = prev_verus;
+                    return;
+                }
+            }
+            Item::Fn(item_fn) => {
+                self.check_attrs(&item_fn.attrs, false);
+                self.check_signature(&item_fn.sig);
+            }
+            Item::Trait(item_trait) => {
+                if item_trait.unsafety.is_some() {
+                    self.push("forbidden `unsafe trait`");
+                }
+                self.check_attrs(&item_trait.attrs, false);
+            }
+            Item::Impl(item_impl) => {
+                if item_impl.unsafety.is_some() {
+                    self.push("forbidden `unsafe impl`");
+                }
+                self.check_attrs(&item_impl.attrs, false);
+                let prev_gate = self.inside_gate_impl;
+                let prev_refined = self.inside_refined_impl;
+                self.inside_gate_impl = is_gate_trait_impl(item_impl);
+                self.inside_refined_impl = is_refined_type(&item_impl.self_ty);
+                visit::visit_item_impl(self, item_impl);
+                self.inside_gate_impl = prev_gate;
+                self.inside_refined_impl = prev_refined;
+                return;
+            }
+            Item::Struct(item_struct) => {
+                self.check_attrs(&item_struct.attrs, false);
+            }
+            Item::Enum(item_enum) => {
+                self.check_attrs(&item_enum.attrs, false);
+            }
+            Item::Const(item_const) => {
+                self.check_attrs(&item_const.attrs, false);
+            }
+            _ => {}
+        }
+        visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        match item {
+            ImplItem::Fn(ImplItemFn { attrs, sig, .. }) => {
+                self.check_attrs(attrs, false);
+                self.check_signature(sig);
+            }
+            ImplItem::Const(ImplItemConst { attrs, ident, .. }) => {
+                let allow_gate_valid = self.inside_gate_impl && ident == "VALID";
+                self.check_attrs(attrs, allow_gate_valid);
+            }
+            _ => {}
+        }
+        visit::visit_impl_item(self, item);
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if let TraitItem::Fn(TraitItemFn { attrs, sig, .. }) = item {
+            self.check_attrs(attrs, false);
+            self.check_signature(sig);
+        }
+        visit::visit_trait_item(self, item);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match expr {
+            Expr::Unsafe(_) => {
+                self.push("forbidden `unsafe` block");
+            }
+            Expr::Assume(_) => {
+                if !self.is_tcb {
+                    self.push("forbidden `assume(...)` outside TCB");
+                }
+            }
+            Expr::Call(ExprCall { func, .. }) => {
+                if !self.is_tcb {
+                    if let Expr::Path(expr_path) = func.as_ref() {
+                        if let Some(last) = expr_path.path.segments.last() {
+                            let name = last.ident.to_string();
+                            if FORBIDDEN_CALLS.contains(&name.as_str()) {
+                                self.push(format!("forbidden call `{name}(...)` outside TCB"));
+                            }
+                        }
+                    }
+                }
+            }
+            Expr::Struct(ExprStruct { path, .. }) => {
+                if !self.inside_verus && !self.inside_cfg_test {
+                    let constructs_refined = path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| seg.ident == "Refined")
+                        || (self.inside_refined_impl
+                            && path.segments.last().is_some_and(|seg| seg.ident == "Self"));
+                    if constructs_refined {
+                        self.push("forbidden `Refined { ... }` construction outside `verus!`");
+                    }
+                }
+            }
+            Expr::Field(ExprField { member, .. }) => {
+                if !self.inside_verus && !self.inside_cfg_test && self.inside_refined_impl {
+                    if let Member::Named(ident) = member {
+                        if ident == "inner" {
+                            self.push(
+                                "forbidden access to `Refined.inner` inside impl outside `verus!`",
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        visit::visit_expr(self, expr);
+    }
+
+    fn visit_path(&mut self, path: &'ast SynPath) {
+        self.check_path_layer_reference(path);
+        visit::visit_path(self, path);
+    }
+}
+
+fn verifier_attr_name(attr: &Attribute) -> Option<String> {
+    let segs = &attr.path().segments;
+    if segs.len() == 2 && segs[0].ident == "verifier" {
+        return Some(segs[1].ident.to_string());
+    }
+    None
+}
+
+fn is_cfg_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        attr.meta
+            .require_list()
+            .is_ok_and(|list| list.tokens.to_string().trim() == "test")
+    })
+}
+
+fn is_verus_macro(item: &ItemMacro) -> bool {
+    item.mac
+        .path
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "verus")
+}
+
+fn is_gate_trait_impl(item_impl: &ItemImpl) -> bool {
+    item_impl
+        .trait_
+        .as_ref()
+        .and_then(|(_, path, _)| path.segments.last())
+        .is_some_and(|seg| seg.ident == "Gate")
+}
+
+fn is_refined_type(ty: &verus_syn::Type) -> bool {
+    if let verus_syn::Type::Path(type_path) = ty {
+        return type_path
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "Refined");
+    }
+    false
+}
+
+/// A verbatim fenced Rust block extracted from `docs/ARCHITECTURE.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArchRustBlock {
+    section: String,
+    index: usize,
+    code: String,
+}
+
+/// Extract verbatim ` ```rust ` blocks from `docs/ARCHITECTURE.md` tagged by section heading.
+fn extract_architecture_rust_blocks(markdown: &str) -> Vec<ArchRustBlock> {
+    let mut blocks = Vec::new();
+    let mut current_section = String::from("HEADER");
+    let mut in_rust_fence = false;
+    let mut current_code = String::new();
+
+    for line in markdown.lines() {
+        if let Some(heading) = line.strip_prefix("### ") {
+            current_section = heading.split(':').next().unwrap_or(heading).trim().to_string();
+        } else if line.trim() == "```rust" {
+            in_rust_fence = true;
+            current_code.clear();
+        } else if in_rust_fence && line.trim() == "```" {
+            in_rust_fence = false;
+            blocks.push(ArchRustBlock {
+                section: current_section.clone(),
+                index: blocks.len(),
+                code: current_code.clone(),
+            });
+        } else if in_rust_fence {
+            current_code.push_str(line);
+            current_code.push('\n');
+        }
+    }
+    blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{audit_source_file, extract_architecture_rust_blocks, has_verified_project_body};
+
+    #[test]
+    fn requires_a_nonzero_final_library_summary() {
+        assert!(has_verified_project_body(
+            b"verification results:: 2159 verified, 0 errors\nverification results:: 1 verified, 0 errors\n"
+        ));
+        assert!(!has_verified_project_body(
+            b"verification results:: 2159 verified, 0 errors\nverification results:: 0 verified, 0 errors\n"
+        ));
+        assert!(!has_verified_project_body(b""));
+        assert!(!has_verified_project_body(
+            b"verification results:: 1 verified, 1 errors\n"
+        ));
+        assert!(!has_verified_project_body(&[0xff]));
+    }
+
+    #[test]
+    fn hygiene_rejects_forbidden_directives_in_non_tcb_modules() {
+        let bad = r#"
+use vstd::prelude::*;
+verus! {
+    pub proof fn bad_admit() { admit(); }
+    pub proof fn bad_assume() { assume(true); }
+    pub axiom fn bad_axiom() ensures true;
+    pub uninterp spec fn bad_uninterp() -> bool;
+    #[verifier::external_body]
+    pub fn bad_ext() {}
+    pub fn bad_no_unwind() no_unwind {}
+    pub assume_specification[core::option::Option::<u8>::is_some](x: &Option<u8>) -> bool;
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("kernel/carrier.rs", bad, true, &mut violations);
+        assert!(
+            violations.len() >= 7,
+            "expected at least 7 violations, got: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_allows_trusted_std_boundary_and_gate_valid() {
+        let gate_code = r#"
+use vstd::prelude::*;
+verus! {
+    impl Gate for MyGate {
+        #[verifier::external_body]
+        const VALID: () = assert!(true);
+        open spec fn gate_wf() -> bool { true }
+    }
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("primitive/numeric.rs", gate_code, true, &mut violations);
+        assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+
+        let tcb_code = r#"
+use vstd::prelude::*;
+verus! {
+    #[verifier::external_body]
+    pub fn bridge() {}
+}
+"#;
+        audit_source_file("trusted_std.rs", tcb_code, true, &mut violations);
+        audit_source_file("boundary/serde.rs", tcb_code, true, &mut violations);
+        assert!(violations.is_empty(), "unexpected TCB violations: {violations:?}");
+    }
+
+    #[test]
+    fn hygiene_rejects_refined_construction_and_inner_access_outside_verus() {
+        let bad = r#"
+impl<T, R> Refined<T, R> {
+    pub fn sneaky(inner: T) -> Self {
+        Self { inner, rule: RuleMarker::new() }
+    }
+    pub fn peek(&self) -> &T {
+        &self.inner
+    }
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("kernel/carrier.rs", bad, true, &mut violations);
+        assert_eq!(violations.len(), 2, "got: {violations:?}");
+    }
+
+    #[test]
+    fn layer_audit_rejects_lower_to_higher_imports_and_allows_higher_to_lower() {
+        let bad_import = "use crate::algebra::schema::Schema;\n";
+        let mut violations = Vec::new();
+        audit_source_file("kernel/carrier.rs", bad_import, true, &mut violations);
+        assert_eq!(violations.len(), 1, "got: {violations:?}");
+
+        let ok_import = "use crate::kernel::carrier::Refined;\n";
+        violations.clear();
+        audit_source_file("algebra/schema.rs", ok_import, true, &mut violations);
+        assert!(violations.is_empty(), "got: {violations:?}");
+    }
+
+    #[test]
+    fn extracts_architecture_rust_blocks() {
+        let md = "### ARC-L0-01: Test\n```rust\nfn a() {}\n```\n### ARC-L1-01: Next\n```rust\nfn b() {}\n```\n";
+        let blocks = extract_architecture_rust_blocks(md);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].section, "ARC-L0-01");
+        assert_eq!(blocks[1].section, "ARC-L1-01");
+    }
+}

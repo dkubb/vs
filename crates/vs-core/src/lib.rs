@@ -2,8 +2,40 @@
 //!
 //! Refer to `docs/IDEA.md` and `docs/ARCHITECTURE.md` in the repository
 //! root for the authoritative specification and stratified architecture.
-
 #![no_std]
 
-/// Placeholder kernel module marker replaced as Layers 0–4 land.
+use vstd::prelude::*;
+
+/// Placeholder kernel crate name constant.
 pub const CRATE_NAME: &str = "vs-core";
+
+verus! {
+
+/// Sentinel proof body verifying that the `vs-core` Verus gate executes
+/// non-vacuously before Layer 0 lands.
+#[must_use]
+pub const fn sentinel_non_negative_increment(value: u32) -> (result: Option<u32>)
+    ensures
+        match result {
+            Some(next) => value < u32::MAX && next == value + 1,
+            None => value == u32::MAX,
+        },
+{
+    if value < u32::MAX {
+        Some(value.wrapping_add(1))
+    } else {
+        None
+    }
+}
+
+} // verus!
+#[cfg(test)]
+mod tests {
+    use super::sentinel_non_negative_increment;
+
+    #[test]
+    fn sentinel_increments_and_stops_at_max() {
+        assert_eq!(sentinel_non_negative_increment(0), Some(1));
+        assert_eq!(sentinel_non_negative_increment(u32::MAX), None);
+    }
+}

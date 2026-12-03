@@ -1,0 +1,154 @@
+#!/usr/bin/env rust-script
+//! Development command: bootstrap-verus.
+//!
+//! ```cargo
+//! [dependencies]
+//! vstd = "=0.0.0-2026-11-01-0251"
+//! thiserror = "=2.0.21"
+//! tempfile = "3"
+//! sha2 = "0.10"
+//! [lints.rust]
+//! unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
+//! ```
+#![forbid(unsafe_code)]
+
+#[cfg(verus_only)]
+#[allow(
+    unused_imports,
+    reason = "Verus requires its builtins in each executable crate"
+)]
+use vstd::prelude::*;
+
+/// Process execution shared by the development commands.
+mod support;
+
+use sha2::{Digest as _, Sha256};
+use std::{env, fs, io, process::Command};
+use support::{ScriptError, enter_repository, finish, run};
+
+/// SHA-256 identity of the pinned Verus `0.2026.11.02.8bf68ee` arm64-macos archive.
+const ARCHIVE_SHA256: [u8; 32] = [
+    0x30, 0x86, 0x97, 0x4d, 0x1a, 0xfe, 0xbf, 0x8b, 0x9f, 0x6f, 0xee, 0x29, 0x39, 0xb6, 0x26, 0x48,
+    0x6a, 0x12, 0x24, 0x8c, 0x0d, 0xab, 0x52, 0x8b, 0x92, 0x62, 0xea, 0x65, 0x2b, 0x86, 0x33, 0x26,
+];
+
+/// Reject an archive whose complete byte stream does not match its pinned digest.
+fn verify_archive(mut reader: impl io::Read, expected: [u8; 32]) -> Result<(), ScriptError> {
+    let mut digest = Sha256::new();
+    io::copy(&mut reader, &mut digest)?;
+    let actual: [u8; 32] = digest.finalize().into();
+    if actual != expected {
+        return Err(
+            io::Error::other("Verus archive SHA-256 does not match the pinned release").into(),
+        );
+    }
+    Ok(())
+}
+
+/// Install and check the pinned Verus, Rust 1.99.1, and verusfmt 0.7.4 tools under `.tools/`.
+fn bootstrap() -> Result<(), ScriptError> {
+    enter_repository()?;
+    if env::consts::OS != "macos" || env::consts::ARCH != "aarch64" {
+        return Err(
+            io::Error::other("bootstrap currently supports Apple Silicon macOS only").into(),
+        );
+    }
+    let archive = tempfile::NamedTempFile::new()?;
+    run(Command::new("curl")
+        .args([
+            "-fL",
+            "https://github.com/verus-lang/verus/releases/download/release/0.2026.11.02.8bf68ee/verus-0.2026.11.02.8bf68ee-arm64-macos.zip",
+            "-o",
+        ])
+        .arg(archive.path()))?;
+    verify_archive(fs::File::open(archive.path())?, ARCHIVE_SHA256)?;
+    fs::create_dir_all(".tools")?;
+    run(Command::new("unzip")
+        .arg("-qo")
+        .arg(archive.path())
+        .args(["-d", ".tools"]))?;
+    run(Command::new("rustup").args([
+        "toolchain",
+        "install",
+        "1.99.1",
+        "--profile",
+        "minimal",
+        "--component",
+        "rustfmt",
+        "--component",
+        "clippy",
+    ]))?;
+    run(Command::new("cargo").args([
+        "install",
+        "verusfmt",
+        "--version",
+        "0.7.4",
+        "--locked",
+        "--root",
+        ".tools",
+    ]))
+}
+
+/// Execute the command and report its result.
+fn main() {
+    // Returning from bootstrap drops the temporary archive even on failure.
+    finish(bootstrap());
+}
+
+#[cfg(test)]
+mod tests {
+    mod verify_archive {
+        use super::super::verify_archive;
+        use std::{
+            fs::OpenOptions,
+            io::{self, Cursor},
+        };
+        use tempfile::NamedTempFile;
+
+        /// Independent SHA-256 test vector for the bytes `abc`.
+        const ABC_DIGEST: [u8; 32] = [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+            0xf2, 0x00, 0x15, 0xad,
+        ];
+
+        #[test]
+        fn accepts_matching_bytes() {
+            let reader = Cursor::new(b"abc");
+
+            let result = verify_archive(reader, ABC_DIGEST);
+
+            assert_eq!(result.map_err(|error| error.to_string()), Ok(()));
+        }
+
+        #[test]
+        fn propagates_read_failure() {
+            let file = NamedTempFile::new().expect("temporary archive");
+            let reader = OpenOptions::new()
+                .write(true)
+                .open(file.path())
+                .expect("write-only archive handle");
+
+            let result = verify_archive(reader, ABC_DIGEST);
+
+            assert_eq!(
+                result
+                    .expect_err("unreadable archive must fail")
+                    .to_string(),
+                io::Error::from_raw_os_error(9).to_string()
+            );
+        }
+
+        #[test]
+        fn rejects_changed_bytes() {
+            let reader = Cursor::new(b"abd");
+
+            let result = verify_archive(reader, ABC_DIGEST);
+
+            assert_eq!(
+                result.expect_err("changed archive must fail").to_string(),
+                "Verus archive SHA-256 does not match the pinned release"
+            );
+        }
+    }
+}
