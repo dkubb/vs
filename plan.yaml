@@ -96,12 +96,13 @@ tasks:
     IDs: VS-PRIM-01, VS-CORE-01, VS-CORE-05, VS-VERUS-02, VS-VERUS-04 | ARC-L1-01, ARC-L1-05, ARC-MIG-01.
     Implement primitive/numeric.rs (Within, AtLeast, AtMost, GreaterThan, LessThan, EqualTo, Not, Xor, aliases NotEqualTo/NonZero/Positive/Negative, Numeric including NonZeroUsize and carrier-width Gate impls rejecting Within<0,300> and GreaterThan<255> on u8, const fn try_new_* constructors) and primitive/index.rs (IndexBelow<N> with Gate N>0, const try_new, checked_add, checked_sub, verified get_from/get_mut_from using self.model() as int). Activate get_from/get_mut_from verbatim ARCHITECTURE.md block in scripts/verify. Port pure numeric/index unit tests plus tests/numeric_bounds.rs, tests/index_below.rs, and tests/cross_field_invariant.rs (numeric SchemaRule tests land in L2-02b).
     Acceptance: verifies with 0 errors, full cargo build compile-fail tests reject invalid bounds/widths with positive controls, and Common DoD passes.
-  status: active
+  status: completed
   depends_on:
   - L1-00
   assignee: antigravity://worker/L1-01
   git_branch: dkubb/add/l1-01-numeric-and-index-below
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-01
+  evidence: commit f24740d99f9afce85bc28e9dcd02c735ef856894; just ci green (vs-core 1030 verified/0 errors across 9 profiles + 14 verified on 6 verbatim ARCHITECTURE.md blocks incl ARC-L1-01 IndexBelow + tests/verus_downstream 85 verified/0 errors; 31/31 compile_fail + positive doctests; cross_field_invariant/index_below/numeric_bounds integration tests pass); just coverage 100% 4-axis (7626/7626 regions, 572/572 functions, 5516/5516 lines, 362/362 branches); rust-script --test scripts/verify 6/6; cargo-mutants 21 tested (9 caught, 12 unviable, 0 missed).
 - id: L1-04a
   title: Implement Layer 1 core ClosedSet trait with single authoritative members() table
   description: |-
