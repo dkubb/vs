@@ -297,15 +297,15 @@ tasks:
     IDs: VS-SELF-01, VS-SELF-04, VS-VERUS-04 | ARC-L2-01.
     Implement algebra/char_set.rs over Layer 1 Refined<Vec<CharRange>, ...> with Unicode scalar successor char_succ separation (Some(s) && s < next_lo merging U+D7FF/U+E000 and rejecting U+10FFFF overlap), proved exact/canonical/confluent union/intersection/difference, and panic-free complement_sample.
     Acceptance: verifies with 0 errors, passes surrogate-gap and char::MAX overlap tests, and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - SPIKE-03
   - L1-03a
   - L2-01a
   git_branch: dkubb/add/l2-01b-self-hosted-charset
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-01b
-  git_base_revision: efd2bc03126e3eee037289ecf81855d17123d46b
-  git_head_revision: efd2bc03126e3eee037289ecf81855d17123d46b
+  git_base_revision: db7b7b78dce50f18d80113319b6cf8c9411c3996
+  git_head_revision: b75c8b1864ac522f31a25f037d83d8ecdcfdce41
+  evidence: 'Post-rebase head gate green on main (b75c8b1864ac522f31a25f037d83d8ecdcfdce41): just ci + just coverage (2280 verified/0 errors default+non-hex, 2323 verified/0 errors hex+all-features, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 13674/13674 regions, 845/845 functions, 9779/9779 lines, 698/698 branches, 0 missed); self-hosted CharSet over Refined<Vec<CharRange>, CanonicalCharRanges> (MAX_CHAR_SET_RANGES=556_032), surrogate-aware char_succ/char_pred, exact/canonical/confluent set algebra, deterministic least-non-member complement_sample, cargo-mutants 0 missed.'
 - id: L2-02a
   title: Implement Layer 2 sealed regime-typed canonical Schema engine, BranchList, and LabelSet
   description: |-
