@@ -187,12 +187,14 @@ tasks:
     IDs: VS-ID-03, VS-VERUS-01, VS-PRIM-02, VS-PRIM-05, VS-API-04 | ARC-L3-03, ARC-MIG-01.
     Implement crates/vs-macros/src/lib.rs on 100% stable Rust 1.99.1 (zero nightly features): duration! (closed + open-ended), date! (closed + open-ended), float_range! (closed only), decimal! (closed only), and define_pattern! (validating exact anchored \A(?:RE)\z with runtime flags/limits to catch (?x)x #tail, emitting #[doc(hidden)] RegexPattern + Pattern<Id>), resolving ::vs -> ::vs_core via proc-macro-crate. Test parsing, span diagnostics, emitted token streams, and end-to-end duration! on both facade and direct vs-core paths; end-to-end tests for date!/float_range!/decimal!/define_pattern! live in L4-04/L4-06/L4-07/L4-08.
     Acceptance: unit token/diagnostic tests and duration! end-to-end + compile-fail (with positive controls) pass Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L1-04b
   assignee: antigravity://worker/L3-03
   git_branch: dkubb/add/l3-03-vs-macros-literals
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L3-03
+  git_base_revision: c11c1ee5c9150fb607471d399b7e3eb15568c68a
+  git_head_revision: f0a1ab1eaccf658a46abe8f953bcdaa85f86d13c
+  evidence: 'Post-rebase head gate green on main (f0a1ab1eaccf658a46abe8f953bcdaa85f86d13c): just ci + just coverage (1243 verified/0 errors across 9 Verus profiles, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 9909/9909 regions, 670/670 functions, 7020/7020 lines, 454/454 branches, 0 missed); vs-macros proc-macros duration!/date!/decimal!/float_range!/define_pattern! implemented with zero Verus involvement and dual standalone+wrapped regex validation.'
 - id: SPIKE-01
   title: 'Spike: refinement! declarative TT-matcher (nested >>) and tests/verus_downstream consumer crate'
   description: |-
