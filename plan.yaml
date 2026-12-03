@@ -105,12 +105,13 @@ tasks:
     IDs: VS-PRIM-06, VS-VERUS-02, VS-VERUS-04 | ARC-L1-04, ARC-MIG-01.
     Implement primitive/closed_set_core.rs: ClosedSet with single authoritative members() linked pointwise to spec_members() (no diverging const MEMBERS), fallible member_at, parameterless lemma_table_wf, lemma_bijection, index_of, as_str, and verify_table helper for non-Verus hand-written impls. Activate ClosedSet verbatim ARCHITECTURE.md block in scripts/verify.
     Acceptance: ClosedSet block verifies verbatim with 0 errors and Common DoD passes.
-  status: active
+  status: completed
   depends_on:
   - L0-04
   assignee: antigravity://worker/L1-04a
   git_branch: dkubb/add/l1-04a-closed-set-core
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-04a
+  evidence: commit 1cc762556b5aa1e29f277165b61f086f66628c79 (tree verified at eb62702); just ci green (vs-core 386 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks incl ARC-L1-04 ClosedSet + tests/verus_downstream 85 verified/0 errors; 40/40 unit tests); just coverage 100% 4-axis (1890/1890 regions, 209/209 functions, 1355/1355 lines, 60/60 branches); rust-script --test scripts/verify 6/6; cargo-mutants 19 tested (9 caught, 10 unviable, 0 missed).
 - id: L1-04b
   title: Implement Layer 1 Duration, Net, and RelativePath rules with comparison laws
   description: |-
