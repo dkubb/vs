@@ -407,13 +407,17 @@ tasks:
     IDs: VS-CORE-06, VS-CORE-07, VS-TCB-01, VS-TCB-02 | ARC-L4-01.
     Implement boundary/serde.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): DeserializeRule<'de, T> (including Filter<P> impl and parse_then_refine), thin SeqAccess/MapAccess adapters driven by Layer 1 StreamingSeqBound and StreamingMapBound (leading-operand streaming forwarding on And/All/AndLift/AllLift; LenEntries last-wins distinct-key count vs TotalMap hard duplicate rejection), transparent Serialize + Opaque<T> serde forwarding, and enabled __vs_emit_serde! helpers replacing L3-00 no-op. Port macro-free serde fixtures (Refined round-trip/rejection per Layer 1-2 family, LenEntries duplicate/drain/precedence, TotalMap/ClosedSet serde via handwritten ClosedSet, tests/index_below_serde.rs); macro-using serde tests run in L4-03.
     Acceptance: passes scripts/verify --features serde, all macro-free serde round-trip/rejection/streaming fixtures, and Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L1-04b
   - L1-05
   - L1-06b
   - L2-03
   - L3-00
+  git_branch: dkubb/add/l4-01-serde-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L4-01
+  git_base_revision: b89cadfe9df73afdea1e288a855a90c87ddbdd64
+  git_head_revision: b89cadfe9df73afdea1e288a855a90c87ddbdd64
 - id: L4-02
   title: Implement Layer 4 proptest integration, ArbitraryCheck, testing oracles, and enabled __vs_emit_proptest!
   description: |-
