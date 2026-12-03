@@ -58,6 +58,27 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   while Verus-verified bodies rely on Z3 contract discharge plus 100% 4-axis
   branch coverage (`just coverage`).
 
+### `BTreeMap` Owned-Traversal & `VerifiedOrd` Spike (`SPIKE-04`)
+
+Implemented in `crates/vs-core/src/spike04_witnesses.rs`
+(`#[cfg(any(test, verus_only))]`):
+
+- `VerifiedBTreeKey`: pure-Verus contract connecting `Ord::cmp_spec`
+  (`vstd::laws_cmp::obeys_cmp` + `vstd::laws_eq::obeys_concrete_eq`) to
+  `VerifiedOrd::spec_lt`, deriving `K::model()` injectivity and exact
+  `btree_map_model` lookup correspondence without any TCB assumption.
+- Existence and uniqueness proofs for `spec_sorted_keys::<K>(dom)` and
+  `spec_first_bad_index::<K, V, R>(raw)` under any strict total `VerifiedOrd`.
+- Owned-map `SpikeAllValues<R>` traversal over `BTreeMap<K, V>` with zero
+  `Clone` bounds on `K` or `V` (witnessed on strictly non-`Clone`
+  `NonCloneKey` + `NonCloneVal` and built-in `i32` keys), proving exact
+  key-set preservation, pointwise value canonicalisation, idempotence, and
+  the exact 0-based first failing sorted-order index.
+- Note for `L1-03b`: pinned `vstd = 0.0.0-2026-11-01-0251` supplies
+  `OrdSpecImpl` for integers, tuples, `&T`, `Option<T>`, and `NonZero<T>`,
+  and local structs can implement `OrdSpecImpl` in pure Verus, whereas
+  `String`, `&str`, `char`, and `bool` currently lack `OrdSpecImpl` in `vstd`.
+
 ## 3. Trusted Computing Base (TCB) Inventory
 
 The following components are outside direct Z3 discharge:
@@ -90,6 +111,19 @@ The following components are outside direct Z3 discharge:
      because `vstd = 0.0.0-2026-11-01-0251` omits `char::from_u32`,
      `char::try_from`, and safe `core::str::from_utf8` while `vs-core` forbids
      `unsafe`.
+   - `BTreeMap` owned-entry bridge (`SPIKE-04`, `ARC-L1-03`):
+     `btree_map_pop_first<K: Ord, V>(&mut BTreeMap<K, V>) -> Option<(K, V)>`
+     (1-line `#[verifier::external_body]` delegating to stable
+     `BTreeMap::pop_first`, zero `Clone` bounds on `K`/`V`, zero auxiliary
+     allocation, zero `uninterp`/axioms). Required because pinned
+     `vstd = 0.0.0-2026-11-01-0251` omits `BTreeMap::into_iter` and
+     `BTreeMap::pop_first` specs, while its `CursorMut` specs target unstable
+     `#![feature(btree_cursors)]` (forbidden under stable Rust `1.99.1`).
+     Audited postcondition is guarded by `vstd::laws_cmp::obeys_cmp::<K>()`
+     (matching `vstd::std_specs::btree`): `None` implies empty `old(map)@` and
+     `final(map)@`; `Some((k, v))` implies `old(map)@.contains_key(k)`,
+     `old(map)@[k] == v`, `final(map)@ == old(map)@.remove(k)`, and
+     `k.cmp_spec(&other) == Ordering::Less` for every remaining key `other`.
 3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
    populated (lands in `L4-01`..`L4-09`). Every external adapter will be
    enumerated here.

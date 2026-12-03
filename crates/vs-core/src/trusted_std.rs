@@ -6,14 +6,18 @@
 //! No other Layer 0–3 module may use those directives (enforced by the
 //! `verus_syn` AST audit in `scripts/verify`).
 use alloc::boxed::Box;
-use alloc::collections::TryReserveError;
+use alloc::collections::{BTreeMap, TryReserveError};
 use alloc::vec::Vec;
+#[cfg(verus_only)]
+use core::cmp::Ordering;
 use core::marker::PhantomData;
 use core::net::{IpAddr, SocketAddr};
 #[cfg(verus_only)]
 use core::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 use core::time::Duration;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::std_specs::cmp::OrdSpec;
 
 verus! {
 
@@ -332,17 +336,56 @@ pub(crate) const fn char_from_u32(code: u32) -> (out: Option<char>)
     char::from_u32(code)
 }
 
+/// Remove and return the entry with the smallest key from a `BTreeMap<K, V>`
+/// without requiring `K: Clone` or `V: Clone` (`SPIKE-04`, `ARC-L1-03`).
+///
+/// Pinned `vstd` (`0.0.0-2026-11-01-0251`) omits specifications for
+/// `BTreeMap::into_iter` and `BTreeMap::pop_first`, while its `CursorMut`
+/// specs target unstable `btree_cursors`. This 1-line bridge delegates to
+/// stable `BTreeMap::pop_first` (Rust `1.66.0`) with zero auxiliary allocation
+/// and conditions its postcondition on `vstd::laws_cmp::obeys_cmp::<K>()`
+/// identically to `vstd::std_specs::btree`.
+#[cfg_attr(
+    not(any(test, verus_only)),
+    expect(
+        dead_code,
+        reason = "consumed by Layer 1 BTreeMap rules in L1-03b and SPIKE-04 witnesses"
+    )
+)]
+#[verifier::external_body]
+#[inline]
+pub(crate) fn btree_map_pop_first<K: Ord, V>(map: &mut BTreeMap<K, V>) -> (res: Option<(K, V)>)
+    ensures
+        vstd::laws_cmp::obeys_cmp::<K>() ==> match res {
+            None => {
+                &&& old(map)@ == Map::<K, V>::empty()
+                &&& final(map)@ == Map::<K, V>::empty()
+            },
+            Some((k, v)) => {
+                &&& old(map)@.contains_key(k)
+                &&& old(map)@[k] == v
+                &&& final(map)@ == old(map)@.remove(k)
+                &&& forall|other: K| #[trigger]
+                    final(map)@.contains_key(other) ==> k.cmp_spec(&other) == Ordering::Less
+            },
+        },
+{
+    map.pop_first()
+}
+
 } // verus!
 #[cfg(test)]
 mod tests {
+    use alloc::collections::BTreeMap;
     use alloc::vec::Vec;
     use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
     use core::time::Duration;
 
     use super::{
-        AlwaysValidGate, IpOctets, RuleMarker, char_from_u32, duration_as_secs, duration_new,
-        duration_subsec_nanos, f64_from_bits_exec, f64_to_bits_exec, force_gate, ip_to_octets,
-        socket_addr_ip, socket_addr_port, vec_push_within_capacity, vec_try_reserve,
+        AlwaysValidGate, IpOctets, RuleMarker, btree_map_pop_first, char_from_u32,
+        duration_as_secs, duration_new, duration_subsec_nanos, f64_from_bits_exec,
+        f64_to_bits_exec, force_gate, ip_to_octets, socket_addr_ip, socket_addr_port,
+        vec_push_within_capacity, vec_try_reserve,
     };
 
     #[test]
@@ -422,5 +465,20 @@ mod tests {
         assert_eq!(char_from_u32(0xE000), Some('\u{E000}'));
         assert_eq!(char_from_u32(0x10_FFFF), Some('\u{10FFFF}'));
         assert_eq!(char_from_u32(0x11_0000), None);
+    }
+
+    #[test]
+    fn btree_map_pop_first_pops_smallest_entry_in_order_until_empty() {
+        let mut map = BTreeMap::new();
+        assert_eq!(btree_map_pop_first(&mut map), None);
+
+        assert!(map.insert(30_i32, "c").is_none());
+        assert!(map.insert(10_i32, "a").is_none());
+        assert!(map.insert(20_i32, "b").is_none());
+
+        assert_eq!(btree_map_pop_first(&mut map), Some((10, "a")));
+        assert_eq!(btree_map_pop_first(&mut map), Some((20, "b")));
+        assert_eq!(btree_map_pop_first(&mut map), Some((30, "c")));
+        assert_eq!(btree_map_pop_first(&mut map), None);
     }
 }

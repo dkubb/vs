@@ -22,6 +22,8 @@ pub mod primitive;
 mod spike02_witnesses;
 #[cfg(any(test, verus_only))]
 mod spike03_witnesses;
+#[cfg(any(test, verus_only))]
+mod spike04_witnesses;
 pub mod trusted_std;
 
 /// Internal `vstd` re-export used by declarative macros so callers in ordinary

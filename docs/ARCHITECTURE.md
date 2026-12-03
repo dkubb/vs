@@ -410,8 +410,13 @@ pub(crate) const fn force_gate<G: Gate>()
 - Minimal representation bridges for `core::time::Duration` (`as_secs`,
   `subsec_nanos`, `new`), `core::net::{IpAddr, SocketAddr}` (octet/port
   projections plus `external_type_specification` where `vstd` omits them),
-  and `f64::to_bits` / `from_bits`. All range/predicate logic above those
-  projections is verified in Layer 1.
+  `f64::to_bits` / `from_bits`, `box_str_clone` (`Box<str>` clone preserving
+  `out@ == value@`), and `btree_map_pop_first<K: Ord, V>` (1-line
+  `#[verifier::external_body]` wrapping stable `BTreeMap::pop_first`, guarded
+  by `vstd::laws_cmp::obeys_cmp::<K>()`, because pinned `vstd` omits
+  `BTreeMap::into_iter`/`pop_first` specs and its `CursorMut` specs require
+  unstable `btree_cursors`). All range, predicate, and traversal proofs above
+  those bridges are verified in Layer 1.
 
 Local projection, persistence, and foreign-type wrapper (`Model`,
 `StableModel`, `Opaque<T>`):
@@ -936,9 +941,14 @@ Satisfies: `VS-PRIM-04`, `VS-CORE-04`, `VS-VERUS-02`, `VS-VERUS-04`.
   `AllKeys<R>` requiring `R: PureFilter<K>`, `AllValues<R>`).
   - `MapError<EK = Infallible, EV = Infallible>` carries `LenOutOfRange`,
     `BadKey { index, source: EK }`, `BadValue { index, source: EV }`.
-  - `BTreeMap` verification requires `K: VerifiedOrd` (total order laws matching
-    `vstd::std_specs::btree`) for verified map proofs; documented in
-    `docs/verification.md`.
+  - Owned `AllValues<R>` traversal consumes entries in ascending key order via
+    the audited 1-line `trusted_std::btree_map_pop_first` bridge without adding
+    `Clone` bounds on `K` or `V` (proved in `SPIKE-04`).
+  - `BTreeMap` verification requires `K: Ord + VerifiedOrd` paired with the
+    pure-Verus `OrdSpec` agreement proof (`obeys_cmp::<K>()`,
+    `obeys_concrete_eq::<K>()`, and `cmp_spec` matching `VerifiedOrd::spec_lt`,
+    which derives `K::model()` injectivity and exact sorted-order error
+    indices); audited and documented in `docs/verification.md`.
 
 ### ARC-L1-04: Duration, Net, RelativePath, and Core `ClosedSet`
 
