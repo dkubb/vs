@@ -121,9 +121,12 @@ tasks:
     IDs: VS-PRIM-05, VS-VERUS-02, VS-VERUS-04 | ARC-L1-04, ARC-MIG-01.
     Implement primitive/duration.rs (Duration VerifiedEq/VerifiedOrd laws + DurationAtLeast/AtMost/InRange delegating cleanly with L1-00 And, verified lossless u128->(u64,u32)), primitive/net.rs (IpAddr/SocketAddr VerifiedEq/VerifiedOrd laws + NonLoopback/NonUnspecified/NonMulticast/HostPort over trusted_std octet/port views, auditing any comparison bridge in docs/verification.md), and primitive/path.rs (RelativePath preserving exact check order: empty -> char scan backslash/control/NUL byte offsets -> root checks -> left-to-right / segments accepting '.', verified with mixed fixture '/a\\b' -> Backslash{offset:2}). Port tests/relative_path.rs.
     Acceptance: all three modules verify with 0 errors, mixed-failure and boundary tests pass, and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - L1-00
+  assignee: antigravity://worker/L1-04b
+  git_branch: dkubb/add/l1-04b-duration-net-relative-path
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-04b
 - id: L1-06a
   title: Implement Layer 1 macros_core (core record! targeting Layer 0 only)
   description: |-
@@ -265,12 +268,13 @@ tasks:
     Prototype (throwaway spike proving Layer 2 architecture): verify char_succ (U+D7FF/U+E000 merge + U+10FFFF overlap rejection), CharSet exactness/confluence, opaque recursive BranchList (len>=2, sorted, flat by BranchKind), and one concrete SchemaRule::lemma_schema_exact proof over SchemaValue with named overlap, disjoint, and Schema::Empty witnesses.
     Failure exit: if recursive BranchList or exactness proof hits a Verus restriction, revise docs/ARCHITECTURE.md before L2-01b/L2-02a start.
     Acceptance: all named witnesses verify with 0 errors under scripts/verify.
-  status: active
+  status: completed
   depends_on:
   - L0-04
   assignee: antigravity://worker/SPIKE-03
   git_branch: dkubb/add/spike-03-charset-branchlist-schema
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-03
+  evidence: commit 1842cc434239297657e6af10ea604fef6a7d0ce9; just ci green (vs-core 756 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 72/72 unit tests; minimal audited trusted_std::char_from_u32 documented in docs/verification.md); just coverage 100% 4-axis (5577/5577 regions, 435/435 functions, 4182/4182 lines, 288/288 branches).
 - id: L2-01b
   title: Implement Layer 2 self-hosted surrogate-aware CharSet
   description: |-
