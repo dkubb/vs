@@ -17,6 +17,7 @@
 //!   avoiding overlapping blanket `From` conflicts when error type parameters
 //!   instantiate to `Infallible`.
 
+use crate::kernel::carrier::Refined;
 use crate::kernel::laws::{PureFilter, Rejected, VerifiedErrorMapper};
 use crate::kernel::sealed::PureSealed;
 use crate::kernel::traits::{Model, Rule, SpecRule, StableModel, VerifiedClone};
@@ -311,11 +312,10 @@ pub struct And<A, B>(RuleMarker<(A, B)>);
 
 impl<
     T: StableModel,
-    E: Model,
-    A: SpecRule<T, Error = E> + PipelineCompatible<T, B>,
-    B: SpecRule<T, Error = E>,
+    A: SpecRule<T> + PipelineCompatible<T, B>,
+    B: SpecRule<T, Error = <A as SpecRule<T>>::Error>,
 > SpecRule<T> for And<A, B> {
-    type Error = E;
+    type Error = <A as SpecRule<T>>::Error;
 
     open spec fn rule_wf() -> bool {
         A::rule_wf() && B::rule_wf()
@@ -337,7 +337,7 @@ impl<
         A::spec_carried(val) && B::spec_carried(val)
     }
 
-    open spec fn spec_error(raw: T::M) -> E::M {
+    open spec fn spec_error(raw: T::M) -> <<A as SpecRule<T>>::Error as Model>::M {
         if !A::spec_admits(raw) {
             A::spec_error(raw)
         } else {
@@ -365,12 +365,11 @@ impl<
 
 impl<
     T: StableModel,
-    E: Model,
-    A: Rule<T, Error = E> + PipelineCompatible<T, B>,
-    B: Rule<T, Error = E>,
+    A: Rule<T> + PipelineCompatible<T, B>,
+    B: Rule<T, Error = <A as SpecRule<T>>::Error>,
 > Rule<T> for And<A, B> {
     #[inline]
-    fn refine(raw: T) -> (res: Result<T, E>) {
+    fn refine(raw: T) -> (res: Result<T, <A as SpecRule<T>>::Error>) {
         match A::refine(raw) {
             Ok(mid) => match B::refine(mid) {
                 Ok(out) => {
@@ -386,15 +385,19 @@ impl<
     }
 }
 
-impl<T: StableModel, E: Model, A: PureFilter<T, Error = E>, B: PureFilter<T, Error = E>> PureSealed<
-    T,
-> for And<A, B> {
+impl<
+    T: StableModel,
+    A: PureFilter<T>,
+    B: PureFilter<T, Error = <A as SpecRule<T>>::Error>,
+> PureSealed<T> for And<A, B> {
 
 }
 
-impl<T: StableModel, E: Model, A: PureFilter<T, Error = E>, B: PureFilter<T, Error = E>> PureFilter<
-    T,
-> for And<A, B> {
+impl<
+    T: StableModel,
+    A: PureFilter<T>,
+    B: PureFilter<T, Error = <A as SpecRule<T>>::Error>,
+> PureFilter<T> for And<A, B> {
     proof fn lemma_pure_filter(x: T::M) {
         A::lemma_pure_filter(x);
         B::lemma_pure_filter(x);
@@ -513,11 +516,10 @@ pub struct Or<A, B>(RuleMarker<(A, B)>);
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    A: OrCompatible<T, B, Error = E>,
-    B: SpecRule<T, Error = E>,
+    A: OrCompatible<T, B>,
+    B: SpecRule<T, Error = <A as SpecRule<T>>::Error>,
 > SpecRule<T> for Or<A, B> {
-    type Error = [E; 2];
+    type Error = [<A as SpecRule<T>>::Error; 2];
 
     open spec fn rule_wf() -> bool {
         A::rule_wf() && B::rule_wf()
@@ -543,7 +545,7 @@ impl<
         A::spec_carried(val) || B::spec_carried(val)
     }
 
-    open spec fn spec_error(raw: T::M) -> Seq<E::M> {
+    open spec fn spec_error(raw: T::M) -> Seq<<<A as SpecRule<T>>::Error as Model>::M> {
         seq![A::spec_error(raw), B::spec_error(raw)]
     }
 
@@ -577,12 +579,11 @@ impl<
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    A: OrCompatible<T, B, Error = E>,
-    B: Rule<T, Error = E>,
+    A: OrCompatible<T, B>,
+    B: Rule<T, Error = <A as SpecRule<T>>::Error>,
 > Rule<T> for Or<A, B> {
     #[inline]
-    fn refine(raw: T) -> (res: Result<T, [E; 2]>) {
+    fn refine(raw: T) -> (res: Result<T, [<A as SpecRule<T>>::Error; 2]>) {
         let ghost raw_m = raw.model();
         match <A as OrCompatible<T, B>>::try_left(raw) {
             Ok(out) => Ok(out),
@@ -602,18 +603,16 @@ impl<
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    A: PureFilter<T, Error = E>,
-    B: PureFilter<T, Error = E>,
+    A: PureFilter<T>,
+    B: PureFilter<T, Error = <A as SpecRule<T>>::Error>,
 > PureSealed<T> for Or<A, B> {
 
 }
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    A: PureFilter<T, Error = E>,
-    B: PureFilter<T, Error = E>,
+    A: PureFilter<T>,
+    B: PureFilter<T, Error = <A as SpecRule<T>>::Error>,
 > PureFilter<T> for Or<A, B> {
     proof fn lemma_pure_filter(x: T::M) {
         A::lemma_pure_filter(x);
@@ -722,6 +721,51 @@ impl<T: StableModel, R: PureFilter<T>, M: VerifiedErrorMapper<T, R>> PureFilter<
 > {
     proof fn lemma_pure_filter(x: T::M) {
         R::lemma_pure_filter(x);
+    }
+}
+
+impl<R, M> MapErr<R, M> {
+    /// Narrow `raw` through `R` into `Refined<T, R>`, mapping any rejection
+    /// through `M` via a proof-carrying [`Rejected`] witness (`VS-VERUS-05`,
+    /// `ARC-L3-01`).
+    ///
+    /// Returns the unwrapped `Refined<T, R>` directly on success (preserving
+    /// rule-specific methods and sealed `Implies` weakening) while proving
+    /// that every error originates from a genuine `R::Error` value matching
+    /// `R::spec_error(raw.model())`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `M::Error` produced by `M::map_error` when `R` rejects `raw`.
+    #[cfg_attr(
+        not(verus_only),
+        expect(
+            clippy::unreachable,
+            reason = "Verus Ghost(...) constructor erases via unreachable!() in ordinary cargo"
+        )
+    )]
+    #[inline]
+    pub fn try_new_refined<T: StableModel>(raw: T) -> (res: Result<Refined<T, R>, M::Error>) where
+        R: Rule<T>,
+        M: VerifiedErrorMapper<T, R>,
+
+        requires
+            R::rule_wf(),
+        ensures
+            res.is_ok() <==> R::spec_admits(raw.model()),
+            match res {
+                Ok(v) => v.model() == R::spec_canon(raw.model()) && R::spec_carried(v.model()),
+                Err(e) => e.model() == M::spec_map_error(R::spec_error(raw.model())) && exists|
+                    src_err: R::Error,
+                |
+                    src_err.model() == R::spec_error(raw.model()),
+            },
+    {
+        let ghost raw_m = raw.model();
+        match R::refine(raw) {
+            Ok(inner) => Ok(Refined::from_proven(inner)),
+            Err(src_err) => Err(M::map_error(Rejected::new(src_err, Ghost(raw_m)))),
+        }
     }
 }
 
@@ -1007,11 +1051,10 @@ pub struct AllLift<PAIRS, E>(RuleMarker<(PAIRS, E)>);
 // ─── Base arity 2 for `All`, `Any`, and `AllLift` ───────────────────────────
 impl<
     T: StableModel,
-    E: Model,
-    R1: SpecRule<T, Error = E> + PipelineCompatible<T, R2>,
-    R2: SpecRule<T, Error = E>,
+    R1: SpecRule<T> + PipelineCompatible<T, R2>,
+    R2: SpecRule<T, Error = <R1 as SpecRule<T>>::Error>,
 > SpecRule<T> for All<(R1, R2)> {
-    type Error = E;
+    type Error = <R1 as SpecRule<T>>::Error;
 
     open spec fn rule_wf() -> bool {
         R1::rule_wf() && R2::rule_wf()
@@ -1033,7 +1076,7 @@ impl<
         R1::spec_carried(val) && R2::spec_carried(val)
     }
 
-    open spec fn spec_error(raw: T::M) -> E::M {
+    open spec fn spec_error(raw: T::M) -> <<R1 as SpecRule<T>>::Error as Model>::M {
         if !R1::spec_admits(raw) {
             R1::spec_error(raw)
         } else {
@@ -1061,12 +1104,11 @@ impl<
 
 impl<
     T: StableModel,
-    E: Model,
-    R1: Rule<T, Error = E> + PipelineCompatible<T, R2>,
-    R2: Rule<T, Error = E>,
+    R1: Rule<T> + PipelineCompatible<T, R2>,
+    R2: Rule<T, Error = <R1 as SpecRule<T>>::Error>,
 > Rule<T> for All<(R1, R2)> {
     #[inline]
-    fn refine(raw: T) -> (res: Result<T, E>) {
+    fn refine(raw: T) -> (res: Result<T, <R1 as SpecRule<T>>::Error>) {
         match R1::refine(raw) {
             Ok(mid) => match R2::refine(mid) {
                 Ok(out) => {
@@ -1084,18 +1126,16 @@ impl<
 
 impl<
     T: StableModel,
-    E: Model,
-    R1: PureFilter<T, Error = E>,
-    R2: PureFilter<T, Error = E>,
+    R1: PureFilter<T>,
+    R2: PureFilter<T, Error = <R1 as SpecRule<T>>::Error>,
 > PureSealed<T> for All<(R1, R2)> {
 
 }
 
 impl<
     T: StableModel,
-    E: Model,
-    R1: PureFilter<T, Error = E>,
-    R2: PureFilter<T, Error = E>,
+    R1: PureFilter<T>,
+    R2: PureFilter<T, Error = <R1 as SpecRule<T>>::Error>,
 > PureFilter<T> for All<(R1, R2)> {
     proof fn lemma_pure_filter(x: T::M) {
         R1::lemma_pure_filter(x);
@@ -1105,11 +1145,10 @@ impl<
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    R1: OrCompatible<T, R2, Error = E>,
-    R2: SpecRule<T, Error = E>,
+    R1: OrCompatible<T, R2>,
+    R2: SpecRule<T, Error = <R1 as SpecRule<T>>::Error>,
 > SpecRule<T> for Any<(R1, R2)> {
-    type Error = [E; 2];
+    type Error = [<R1 as SpecRule<T>>::Error; 2];
 
     open spec fn rule_wf() -> bool {
         R1::rule_wf() && R2::rule_wf()
@@ -1135,7 +1174,7 @@ impl<
         R1::spec_carried(val) || R2::spec_carried(val)
     }
 
-    open spec fn spec_error(raw: T::M) -> Seq<E::M> {
+    open spec fn spec_error(raw: T::M) -> Seq<<<R1 as SpecRule<T>>::Error as Model>::M> {
         seq![R1::spec_error(raw), R2::spec_error(raw)]
     }
 
@@ -1169,12 +1208,11 @@ impl<
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    R1: OrCompatible<T, R2, Error = E>,
-    R2: Rule<T, Error = E>,
+    R1: OrCompatible<T, R2>,
+    R2: Rule<T, Error = <R1 as SpecRule<T>>::Error>,
 > Rule<T> for Any<(R1, R2)> {
     #[inline]
-    fn refine(raw: T) -> (res: Result<T, [E; 2]>) {
+    fn refine(raw: T) -> (res: Result<T, [<R1 as SpecRule<T>>::Error; 2]>) {
         let ghost raw_m = raw.model();
         match <R1 as OrCompatible<T, R2>>::try_left(raw) {
             Ok(out) => Ok(out),
@@ -1194,18 +1232,16 @@ impl<
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    R1: PureFilter<T, Error = E>,
-    R2: PureFilter<T, Error = E>,
+    R1: PureFilter<T>,
+    R2: PureFilter<T, Error = <R1 as SpecRule<T>>::Error>,
 > PureSealed<T> for Any<(R1, R2)> {
 
 }
 
 impl<
     T: StableModel + VerifiedClone,
-    E: Model,
-    R1: PureFilter<T, Error = E>,
-    R2: PureFilter<T, Error = E>,
+    R1: PureFilter<T>,
+    R2: PureFilter<T, Error = <R1 as SpecRule<T>>::Error>,
 > PureFilter<T> for Any<(R1, R2)> {
     proof fn lemma_pure_filter(x: T::M) {
         R1::lemma_pure_filter(x);
@@ -1324,77 +1360,92 @@ impl<
 // ─── Inductive n-ary impls (arities 3..=8) ──────────────────────────────────
 macro_rules! impl_all_step {
     (
-        prev: ($($P:ident),+);
+        prev: ($First:ident $(, $P:ident)*);
         last: $Last:ident;
+        base: ($B1:ident, $B2:ident);
         compat: [$(($CL:ty, $CR:ident)),+ $(,)?];
     ) => {
         verus! {
-        impl<T: StableModel, E: Model, $($P: SpecRule<T, Error = E>,)+ $Last: SpecRule<T, Error = E>>
-            SpecRule<T> for All<($($P,)+ $Last)>
+        impl<
+            T: StableModel,
+            $First: SpecRule<T>,
+            $($P: SpecRule<T>,)*
+            $Last: SpecRule<T>,
+        > SpecRule<T> for All<($First, $($P,)* $Last)>
         where
-            $($CL: PipelineCompatible<T, $CR, Error = E>,)+
+            $($P: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,
+            $B1: PipelineCompatible<T, $B2>,
+            $($CL: PipelineCompatible<T, $CR, Error = <$First as SpecRule<T>>::Error>,)+
         {
-            type Error = E;
+            type Error = <$First as SpecRule<T>>::Error;
 
             open spec fn rule_wf() -> bool {
-                All::<($($P,)+)>::rule_wf() && $Last::rule_wf()
+                All::<($First, $($P,)*)>::rule_wf() && $Last::rule_wf()
             }
 
             open spec fn is_pure_filter() -> bool {
-                All::<($($P,)+)>::is_pure_filter() && $Last::is_pure_filter()
+                All::<($First, $($P,)*)>::is_pure_filter() && $Last::is_pure_filter()
             }
 
             open spec fn spec_admits(raw: T::M) -> bool {
-                All::<($($P,)+)>::spec_admits(raw)
-                    && $Last::spec_admits(All::<($($P,)+)>::spec_canon(raw))
+                All::<($First, $($P,)*)>::spec_admits(raw)
+                    && $Last::spec_admits(All::<($First, $($P,)*)>::spec_canon(raw))
             }
 
             open spec fn spec_canon(raw: T::M) -> T::M {
-                $Last::spec_canon(All::<($($P,)+)>::spec_canon(raw))
+                $Last::spec_canon(All::<($First, $($P,)*)>::spec_canon(raw))
             }
 
             open spec fn spec_carried(val: T::M) -> bool {
-                All::<($($P,)+)>::spec_carried(val) && $Last::spec_carried(val)
+                All::<($First, $($P,)*)>::spec_carried(val) && $Last::spec_carried(val)
             }
 
-            open spec fn spec_error(raw: T::M) -> E::M {
-                if !All::<($($P,)+)>::spec_admits(raw) {
-                    All::<($($P,)+)>::spec_error(raw)
+            open spec fn spec_error(raw: T::M) -> <<$First as SpecRule<T>>::Error as Model>::M {
+                if !All::<($First, $($P,)*)>::spec_admits(raw) {
+                    All::<($First, $($P,)*)>::spec_error(raw)
                 } else {
-                    $Last::spec_error(All::<($($P,)+)>::spec_canon(raw))
+                    $Last::spec_error(All::<($First, $($P,)*)>::spec_canon(raw))
                 }
             }
 
             proof fn lemma_canon_carried(raw: T::M) {
-                let mid = All::<($($P,)+)>::spec_canon(raw);
-                All::<($($P,)+)>::lemma_canon_carried(raw);
-                <All<($($P,)+)> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(mid);
+                let mid = All::<($First, $($P,)*)>::spec_canon(raw);
+                All::<($First, $($P,)*)>::lemma_canon_carried(raw);
+                <All<($First, $($P,)*)> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(mid);
             }
 
             proof fn lemma_carried_admits(val: T::M) {
-                All::<($($P,)+)>::lemma_carried_admits(val);
-                All::<($($P,)+)>::lemma_carried_idempotent(val);
+                All::<($First, $($P,)*)>::lemma_carried_admits(val);
+                All::<($First, $($P,)*)>::lemma_carried_idempotent(val);
                 $Last::lemma_carried_admits(val);
             }
 
             proof fn lemma_carried_idempotent(val: T::M) {
-                All::<($($P,)+)>::lemma_carried_idempotent(val);
+                All::<($First, $($P,)*)>::lemma_carried_idempotent(val);
                 $Last::lemma_carried_idempotent(val);
             }
         }
 
-        impl<T: StableModel, E: Model, $($P: Rule<T, Error = E>,)+ $Last: Rule<T, Error = E>>
-            Rule<T> for All<($($P,)+ $Last)>
+        impl<
+            T: StableModel,
+            $First: Rule<T>,
+            $($P: Rule<T>,)*
+            $Last: Rule<T>,
+        > Rule<T> for All<($First, $($P,)* $Last)>
         where
-            $($CL: PipelineCompatible<T, $CR, Error = E>,)+
+            $($P: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,
+            $B1: PipelineCompatible<T, $B2>,
+            $($CL: PipelineCompatible<T, $CR, Error = <$First as SpecRule<T>>::Error>,)+
         {
             #[inline]
-            fn refine(raw: T) -> (res: Result<T, E>) {
-                match <All<($($P,)+)> as Rule<T>>::refine(raw) {
+            fn refine(raw: T) -> (res: Result<T, <$First as SpecRule<T>>::Error>) {
+                match <All<($First, $($P,)*)> as Rule<T>>::refine(raw) {
                     Ok(mid) => match $Last::refine(mid) {
                         Ok(out) => {
                             proof {
-                                <All<($($P,)+)> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
+                                <All<($First, $($P,)*)> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
                                     mid.model(),
                                 );
                             }
@@ -1407,14 +1458,29 @@ macro_rules! impl_all_step {
             }
         }
 
-        impl<T: StableModel, E: Model, $($P: PureFilter<T, Error = E>,)+ $Last: PureFilter<T, Error = E>>
-            PureSealed<T> for All<($($P,)+ $Last)> {}
+        impl<
+            T: StableModel,
+            $First: PureFilter<T>,
+            $($P: PureFilter<T>,)*
+            $Last: PureFilter<T>,
+        > PureSealed<T> for All<($First, $($P,)* $Last)>
+        where
+            $($P: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,
+        {}
 
-        impl<T: StableModel, E: Model, $($P: PureFilter<T, Error = E>,)+ $Last: PureFilter<T, Error = E>>
-            PureFilter<T> for All<($($P,)+ $Last)>
+        impl<
+            T: StableModel,
+            $First: PureFilter<T>,
+            $($P: PureFilter<T>,)*
+            $Last: PureFilter<T>,
+        > PureFilter<T> for All<($First, $($P,)* $Last)>
+        where
+            $($P: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$First as SpecRule<T>>::Error>,
         {
             proof fn lemma_pure_filter(x: T::M) {
-                All::<($($P,)+)>::lemma_pure_filter(x);
+                All::<($First, $($P,)*)>::lemma_pure_filter(x);
                 $Last::lemma_pure_filter(x);
             }
         }
@@ -1425,18 +1491,20 @@ macro_rules! impl_all_step {
 impl_all_step!(
     prev: (R1, R2);
     last: R3;
-    compat: [(R1, R2), (All<(R1, R2)>, R3)];
+    base: (R1, R2);
+    compat: [(All<(R1, R2)>, R3)];
 );
 impl_all_step!(
     prev: (R1, R2, R3);
     last: R4;
-    compat: [(R1, R2), (All<(R1, R2)>, R3), (All<(R1, R2, R3)>, R4)];
+    base: (R1, R2);
+    compat: [(All<(R1, R2)>, R3), (All<(R1, R2, R3)>, R4)];
 );
 impl_all_step!(
     prev: (R1, R2, R3, R4);
     last: R5;
+    base: (R1, R2);
     compat: [
-        (R1, R2),
         (All<(R1, R2)>, R3),
         (All<(R1, R2, R3)>, R4),
         (All<(R1, R2, R3, R4)>, R5),
@@ -1445,8 +1513,8 @@ impl_all_step!(
 impl_all_step!(
     prev: (R1, R2, R3, R4, R5);
     last: R6;
+    base: (R1, R2);
     compat: [
-        (R1, R2),
         (All<(R1, R2)>, R3),
         (All<(R1, R2, R3)>, R4),
         (All<(R1, R2, R3, R4)>, R5),
@@ -1456,8 +1524,8 @@ impl_all_step!(
 impl_all_step!(
     prev: (R1, R2, R3, R4, R5, R6);
     last: R7;
+    base: (R1, R2);
     compat: [
-        (R1, R2),
         (All<(R1, R2)>, R3),
         (All<(R1, R2, R3)>, R4),
         (All<(R1, R2, R3, R4)>, R5),
@@ -1468,8 +1536,8 @@ impl_all_step!(
 impl_all_step!(
     prev: (R1, R2, R3, R4, R5, R6, R7);
     last: R8;
+    base: (R1, R2);
     compat: [
-        (R1, R2),
         (All<(R1, R2)>, R3),
         (All<(R1, R2, R3)>, R4),
         (All<(R1, R2, R3, R4)>, R5),
@@ -1484,17 +1552,21 @@ macro_rules! impl_any_step {
         n: $N:literal;
         head: $Head:ident => $ehead:ident;
         tail: ($($Tail:ident),+);
-        prefixes: [$(($Pre:ident => $epre:ident, $RestTy:ty)),+ $(,)?];
+        prefixes: [($HeadPre:ident => $eheadpre:ident, $HeadRest:ty) $(, ($Pre:ident => $epre:ident, $RestTy:ty))* $(,)?];
         last: $Last:ident => $elast:ident;
     ) => {
         verus! {
         impl<
             T: StableModel + VerifiedClone,
-            E: Model,
-            $($Pre: OrCompatible<T, $RestTy, Error = E>,)+
-            $Last: SpecRule<T, Error = E>,
-        > SpecRule<T> for Any<($Head, $($Tail,)+)> {
-            type Error = [E; $N];
+            $HeadPre: OrCompatible<T, $HeadRest>,
+            $($Pre: OrCompatible<T, $RestTy>,)*
+            $Last: SpecRule<T>,
+        > SpecRule<T> for Any<($Head, $($Tail,)+)>
+        where
+            $($Pre: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,
+        {
+            type Error = [<$HeadPre as SpecRule<T>>::Error; $N];
 
             open spec fn rule_wf() -> bool {
                 $Head::rule_wf() && Any::<($($Tail,)+)>::rule_wf()
@@ -1520,8 +1592,8 @@ macro_rules! impl_any_step {
                 $Head::spec_carried(val) || Any::<($($Tail,)+)>::spec_carried(val)
             }
 
-            open spec fn spec_error(raw: T::M) -> Seq<E::M> {
-                seq![$($Pre::spec_error(raw),)+ $Last::spec_error(raw)]
+            open spec fn spec_error(raw: T::M) -> Seq<<<$HeadPre as SpecRule<T>>::Error as Model>::M> {
+                seq![$HeadPre::spec_error(raw), $($Pre::spec_error(raw),)* $Last::spec_error(raw)]
             }
 
             proof fn lemma_canon_carried(raw: T::M) {
@@ -1554,25 +1626,33 @@ macro_rules! impl_any_step {
 
         impl<
             T: StableModel + VerifiedClone,
-            E: Model,
-            $($Pre: OrCompatible<T, $RestTy, Error = E>,)+
-            $Last: Rule<T, Error = E>,
-        > Rule<T> for Any<($Head, $($Tail,)+)> {
+            $HeadPre: OrCompatible<T, $HeadRest>,
+            $($Pre: OrCompatible<T, $RestTy>,)*
+            $Last: Rule<T>,
+        > Rule<T> for Any<($Head, $($Tail,)+)>
+        where
+            $($Pre: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,
+        {
             #[inline]
-            fn refine(raw: T) -> (res: Result<T, [E; $N]>) {
+            fn refine(raw: T) -> (res: Result<T, [<$HeadPre as SpecRule<T>>::Error; $N]>) {
                 let ghost raw_m = raw.model();
+                let ($eheadpre, raw) = match <$HeadPre as OrCompatible<T, $HeadRest>>::try_left(raw) {
+                    Ok(out) => return Ok(out),
+                    Err(pair) => pair,
+                };
                 $(
                     let ($epre, raw) = match <$Pre as OrCompatible<T, $RestTy>>::try_left(raw) {
                         Ok(out) => return Ok(out),
                         Err(pair) => pair,
                     };
-                )+
+                )*
                 match $Last::refine(raw) {
                     Ok(out) => Ok(out),
                     Err($elast) => {
-                        let errs = [$($epre,)+ $elast];
+                        let errs = [$eheadpre, $($epre,)* $elast];
                         proof {
-                            assert(errs.model() =~= seq![$($Pre::spec_error(raw_m),)+ $Last::spec_error(raw_m)]);
+                            assert(errs.model() =~= seq![$HeadPre::spec_error(raw_m), $($Pre::spec_error(raw_m),)* $Last::spec_error(raw_m)]);
                         }
                         Err(errs)
                     },
@@ -1582,17 +1662,25 @@ macro_rules! impl_any_step {
 
         impl<
             T: StableModel + VerifiedClone,
-            E: Model,
-            $($Pre: PureFilter<T, Error = E>,)+
-            $Last: PureFilter<T, Error = E>,
-        > PureSealed<T> for Any<($Head, $($Tail,)+)> {}
+            $HeadPre: PureFilter<T>,
+            $($Pre: PureFilter<T>,)*
+            $Last: PureFilter<T>,
+        > PureSealed<T> for Any<($Head, $($Tail,)+)>
+        where
+            $($Pre: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,
+        {}
 
         impl<
             T: StableModel + VerifiedClone,
-            E: Model,
-            $($Pre: PureFilter<T, Error = E>,)+
-            $Last: PureFilter<T, Error = E>,
-        > PureFilter<T> for Any<($Head, $($Tail,)+)> {
+            $HeadPre: PureFilter<T>,
+            $($Pre: PureFilter<T>,)*
+            $Last: PureFilter<T>,
+        > PureFilter<T> for Any<($Head, $($Tail,)+)>
+        where
+            $($Pre: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,)*
+            $Last: SpecRule<T, Error = <$HeadPre as SpecRule<T>>::Error>,
+        {
             proof fn lemma_pure_filter(x: T::M) {
                 $Head::lemma_pure_filter(x);
                 Any::<($($Tail,)+)>::lemma_pure_filter(x);

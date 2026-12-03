@@ -244,6 +244,59 @@ superseded `spike02_witnesses.rs` prototype):
   and `Model`/`StableModel`/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd`
   (lexicographical total order in declaration order).
 
+### Layer 3 Dual-Target `refinement!` Macro (`L3-01`)
+
+Implemented in `crates/vs-core/src/macros/refinement.rs` (with proof and runtime
+witnesses in `crates/vs-core/src/macros/refinement_witnesses.rs`, integration
+tests in `tests/{smart_constructor_newtype,flat_domain_error,transformer_newtype,adoption_ergonomics}.rs`,
+and downstream Verus witnesses in `tests/verus_downstream/src/lib.rs` and
+`tests/verify_gate.rs`):
+
+- **Two-tier Verus specs (`ARC-L3-01`, `VS-VERUS-03`):** Tier 1 promotes the
+  5-phase CPS TT-matcher (`@split_rule` handling nested `>>` / `>>>` closes
+  including inside tuple groups, `@parse_rule` AST builder, `@emit_canon` /
+  `@emit_admits` / `@emit_carried` flat generators, and `@is_ascii_rule` static
+  analysis) across all Layer 1 primitives, combinators, and transformers,
+  emitting flat `spec_admits`, `spec_canon`, `spec_carried`, proved equivalence
+  lemmas (`lemma_flat_spec_equiv`), and pure spec-level
+  `broadcast proof fn lemma_carried_derived` for all-ASCII rules. Tier 2 falls
+  back cleanly to trait-projected `SpecRule<Inner>` specs and
+  `lemma_reveal_spec` for opaque type aliases (`Positive`, etc.) and custom
+  rules (`Filter<Check>`, hand-written `Rule`).
+- **Biconditional `try_new` and Z3-proved dead error arms (`VS-CORE-05`,
+  `VS-VERUS-05`):** simple and error-block forms wrap `Refined<Inner, Rule>`
+  uniformly with `from_refined`, `as_refined`, `into_refined`, `as_inner`,
+  `into_inner`, `AsRef<Inner>`, concrete `TryFrom<Inner>`, opt-in `Display`,
+  `TryFrom<&str>`, `AsRef<str>`, `verified(Clone, Eq, Ord)`, and optional
+  `const try_new` (auto-resolved for `Within` / `IndexBelow` or explicit
+  `const try_new = path;`). Error blocks route construction through
+  `MapErr::try_new_refined` (pure Verus in `crates/vs-core/src/composition.rs`)
+  and `VerifiedErrorMapper`, forbid `_` wildcards across all `|`-separated
+  `unreachable` arms, and route partial error mappings through Layer 0's audited
+  `unwrap_proved_some` (zero `unreachable!()` and zero new `coverage(off)`).
+  `crates/vs-core/src/implies.rs` adds the sealed `MapErr<R, M>: Implies<T, R>`
+  edge (`EdgeGate = AlwaysValidGate`), and `kernel/carrier.rs` adds pure ghost
+  `Refined::lemma_carried` so downstream `refinement!` expansions discharge
+  their carrier postconditions cleanly without exposing `Refined::wf`.
+- **Cross-module weakening & hygienic imports (`VS-API-02`, `VS-VERUS-04`):**
+  `weaken [name] => Target;` delegates to `Target::from_refined(self.0.weaken())`
+  and `try_weaken [name] => Target;` delegates to `Target::try_new(self.into_inner())`
+  without naming or accessing `Target`'s rule or private field. All Verus
+  imports route hygienically through `$crate::__vstd`, and feature dispatch
+  hooks invoke `$crate::__vs_emit_serde!` and `$crate::__vs_emit_proptest!`
+  (no-ops until `L4-01`/`L4-02`).
+- **Downstream verification & negative control (`VS-VERUS-04`, `VS-VERUS-05`):**
+  `tests/verus_downstream` verifies production `vs::refinement!` and
+  `vs_core::refinement!` (nested `>>>` flat specs, ASCII broadcast, partial
+  error blocks, cross-module `weaken`, Tier-2 alias) under both `default` and
+  `--all-features` via `scripts/verify`. `tests/verify_gate.rs` includes a
+  two-stage dead-arm negative proof control
+  (`downstream_rejects_unsound_unreachable_arm_in_verus_after_cargo_check`)
+  confirming ordinary `cargo check` succeeds while Verus rejects putting a
+  reachable error variant into `unreachable`.
+- **TCB & coverage discipline:** zero new TCB bridges in `trusted_std.rs` and
+  zero new `coverage(off)` annotations.
+
 ## 3. Trusted Computing Base (TCB) Inventory
 
 The following components are outside direct Z3 discharge:

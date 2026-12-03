@@ -174,34 +174,43 @@ fn verify() -> Result<(), ScriptError> {
     //    `IndexBelow` (`ARC-L1-01`) and `ClosedSet` (`ARC-L1-04`) active as of `L1-01`).
     verify_architecture_blocks(&root, &verus, &target_dir)?;
 
-    // 6. Verify separate downstream consumer fixture crate when present.
+    // 6. Verify separate downstream consumer fixture crate when present
+    //    (both `default` and `all-features` profiles, `ARC-L3-01`).
     let downstream_dir = root.join("tests/verus_downstream");
     let downstream_manifest = downstream_dir.join("Cargo.toml");
     if downstream_manifest.is_file() {
         check_crate_verus_opt_in(&downstream_manifest, "verus_downstream")?;
         let ds_target = target_dir.join("downstream");
-        run(Command::new("cargo")
-            .current_dir(&downstream_dir)
-            .env("CARGO_TARGET_DIR", &ds_target)
-            .args(["clean", "--package", "verus_downstream"]))?;
-        let output = Command::new("cargo")
-            .current_dir(&downstream_dir)
-            .env("PATH", &path)
-            .env("CARGO_TARGET_DIR", &ds_target)
-            .args(["verus", "verify", "--locked", "--offline", "--lib"])
-            .output()?;
-        io::stdout().write_all(&output.stdout)?;
-        io::stderr().write_all(&output.stderr)?;
-        if !output.status.success() {
-            return Err(
-                io::Error::other("Verus verification failed for tests/verus_downstream").into(),
-            );
-        }
-        if !has_verified_project_body(&output.stdout) {
-            return Err(io::Error::other(
-                "Verus reported no verified project library bodies for tests/verus_downstream",
-            )
-            .into());
+        for &(label, flags) in &[
+            ("default", &["--no-default-features"][..]),
+            ("all-features", &["--all-features"][..]),
+        ] {
+            run(Command::new("cargo")
+                .current_dir(&downstream_dir)
+                .env("CARGO_TARGET_DIR", &ds_target)
+                .args(["clean", "--package", "verus_downstream"]))?;
+            let output = Command::new("cargo")
+                .current_dir(&downstream_dir)
+                .env("PATH", &path)
+                .env("CARGO_TARGET_DIR", &ds_target)
+                .args(["verus", "verify", "--locked", "--offline"])
+                .args(flags)
+                .arg("--lib")
+                .output()?;
+            io::stdout().write_all(&output.stdout)?;
+            io::stderr().write_all(&output.stderr)?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!(
+                    "Verus verification failed for tests/verus_downstream profile `{label}`"
+                ))
+                .into());
+            }
+            if !has_verified_project_body(&output.stdout) {
+                return Err(io::Error::other(format!(
+                    "Verus reported no verified project library bodies for tests/verus_downstream profile `{label}`"
+                ))
+                .into());
+            }
         }
     }
 

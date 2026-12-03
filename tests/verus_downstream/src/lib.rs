@@ -1314,15 +1314,188 @@ pub fn lower_word_byte_len(word: &LowerWord) -> (len: usize)
 
 } // verus!
 
+// ─── Production Layer 3 `vs::refinement!` Downstream Witnesses (`L3-01`) ────
+
+/// Production `vs::refinement!` / `vs_core::refinement!` downstream verification
+/// witnesses covering nested `>>>` flat specs, derived ASCII broadcast lemmas,
+/// Z3-proved dead `unreachable` error arms, Tier-2 opaque aliases, and
+/// cross-module `weaken`.
+pub mod l3_production {
+    use alloc::string::String;
+    use vs::And;
+    #[cfg(verus_only)]
+    use vs::Model;
+    use vs::primitive::{
+        AsciiAlphanumeric, AsciiDigit, AsciiLowercase, CharEither, EachChar, LenChars, NonEmpty,
+        Positive, StringError,
+    };
+    use vs::transform::Trim;
+    use vstd::prelude::*;
+
+    vs::refinement! {
+        /// Production trimmed lowercase alphanumeric slug (`>>>` close) with
+        /// flat Verus specs, ASCII broadcast lemma, and Z3-proved dead arms.
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub ProdSlug: String, And<Trim<NonEmpty>, EachChar<CharEither<AsciiLowercase, AsciiDigit>>>;
+        impl Display;
+        impl TryFrom<&str>;
+        impl AsRef<str>;
+        verified(Clone, Eq, Ord);
+
+        /// Flat domain error for [`ProdSlug`].
+        #[derive(Clone, Copy)]
+        error StringError => pub ProdSlugError {
+            /// Input was empty after trimming Unicode whitespace.
+            StringError::Empty => Empty: "slug must not be empty",
+            /// Character at UTF-8 byte `offset` was neither lowercase ASCII nor digit.
+            StringError::BadChar { offset } => BadChar {
+                /// UTF-8 byte offset of offending character.
+                offset: usize,
+            }: "invalid slug character at byte offset {offset}",
+            unreachable StringError::CharCountOutOfRange { .. }
+                | StringError::ByteLenOutOfRange { .. }
+                | StringError::BadFirstChar
+                | StringError::BadHexLength { .. },
+        }
+    }
+
+    vs::refinement! {
+        /// Production IATA-style flight code (`3..=8` ASCII alphanumerics) with
+        /// Z3-proved dead `unreachable` arms.
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub ProdFlightCode: String, And<LenChars<3, 8>, EachChar<AsciiAlphanumeric>>;
+        impl Display;
+        impl TryFrom<&str>;
+        impl AsRef<str>;
+
+        /// Flat domain error for [`ProdFlightCode`].
+        #[derive(Clone, Copy)]
+        error StringError => pub ProdFlightCodeError {
+            /// Character count outside `3..=8`.
+            StringError::CharCountOutOfRange { actual } => Length {
+                /// Observed character count.
+                actual: usize,
+            }: "flight code length {actual} not in 3..=8",
+            /// Character is not ASCII alphanumeric.
+            StringError::BadChar { offset } => BadChar {
+                /// UTF-8 byte offset of offending character.
+                offset: usize,
+            }: "flight code character at byte offset {offset} is not ASCII alphanumeric",
+            unreachable StringError::ByteLenOutOfRange { .. }
+                | StringError::Empty
+                | StringError::BadFirstChar
+                | StringError::BadHexLength { .. },
+        }
+    }
+
+    vs_core::refinement! {
+        /// Tier-2 opaque alias (`Positive`) verified in a downstream crate.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub ProdPositive: i32, Positive;
+    }
+
+    /// Producer module defining a wide port type.
+    pub mod wide_ports {
+        use vs_core::primitive::Within;
+
+        vs_core::refinement! {
+            /// Any port number in `0..=60000`.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub WidePort: u16, Within<0, 60_000>;
+            const try_new;
+            verified(Clone, Eq, Ord);
+        }
+    }
+
+    /// Separate module weakening `ActivePort` into `wide_ports::WidePort`
+    /// across module boundaries without accessing `WidePort`'s private field or
+    /// naming its rule.
+    pub mod active_ports {
+        use vs_core::primitive::Within;
+
+        vs_core::refinement! {
+            /// Non-zero port (`1..=60000`) weakening across modules to `WidePort`.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+            pub ActivePort: u16, Within<1, 60_000>;
+            const try_new;
+            weaken => super::wide_ports::WidePort;
+            weaken into_wide_port => super::wide_ports::WidePort;
+        }
+    }
+
+    verus! {
+
+/// Proves `ProdSlug::lemma_carried_derived` fires via `broadcast use` in a
+/// downstream crate.
+pub proof fn witness_prod_slug_ascii_broadcast(s: Seq<char>)
+    requires
+        ProdSlug::spec_carried(s),
+    ensures
+        vstd::utf8::is_ascii_chars(s),
+        vstd::utf8::encode_utf8(s).len() == s.len(),
+{
+    broadcast use ProdSlug::lemma_carried_derived;
+
+}
+
+/// Proves `ProdSlug::try_new` rejects whitespace-only strings with exact
+/// `ProdSlugError::Empty` in a downstream crate.
+pub fn witness_prod_slug_rejects_blank(raw: String) -> (err: ProdSlugError)
+    requires
+        vs::transform::spec_trim(raw@).len() == 0,
+    ensures
+        err == ProdSlugError::Empty,
+{
+    match ProdSlug::try_new(raw) {
+        Ok(_) => {
+            proof {
+                assert(!ProdSlug::spec_admits(raw@));
+                assert(false);
+            }
+            ProdSlugError::Empty
+        },
+        Err(e) => {
+            proof {
+                let src = StringError::Empty;
+                assert(src.model() == vs_core::primitive::SpecStringError::Empty);
+                assert(ProdSlugError::spec_try_map_source(src) == Some(ProdSlugError::Empty));
+            }
+            e
+        },
+    }
+}
+
+/// Proves cross-module `weaken` preserves the model value and target
+/// carried invariant without naming `WidePort`'s rule.
+pub fn witness_cross_module_port_weaken(port: active_ports::ActivePort) -> (wide:
+    wide_ports::WidePort)
+    ensures
+        wide.model() == port.model(),
+        1 <= wide.model() && wide.model() <= 60_000,
+{
+    port.into_wide_port()
+}
+
+/// Proves Tier-2 opaque alias `ProdPositive` exposes its carried invariant.
+pub fn witness_prod_positive(p: ProdPositive) -> (v: i32)
+    ensures
+        v > 0,
+{
+    p.into_inner()
+}
+
+} // verus!
+}
+
 #[cfg(test)]
 mod tests {
-    use alloc::string::String;
+    use alloc::string::{String, ToString};
     use alloc::vec;
     use vs_core::{Opaque, VerifiedClone};
 
     use super::{
         CopyThirdParty, DomainType, LowerWord, RecordError, StubError, TrimmedText,
-        clone_verified_external_id, downstream_round_trip, lower_word_byte_len,
+        clone_verified_external_id, downstream_round_trip, l3_production, lower_word_byte_len,
     };
 
     #[test]
@@ -1384,5 +1557,34 @@ mod tests {
             downstream_round_trip(primary, vec![tag], Opaque(CopyThirdParty { hi: 0, lo: 0 })),
             Err(RecordError::NilExternalId)
         );
+    }
+
+    #[test]
+    fn l3_production_refinement_macro_works_downstream() {
+        let slug = l3_production::ProdSlug::try_from("  abc123 \t").expect("valid slug");
+        assert_eq!(slug.as_inner(), "abc123");
+        assert_eq!(slug.to_string(), "abc123");
+        assert_eq!(
+            l3_production::witness_prod_slug_rejects_blank(String::from("  \t ")),
+            l3_production::ProdSlugError::Empty
+        );
+        assert_eq!(
+            l3_production::ProdSlug::try_from("ab-1"),
+            Err(l3_production::ProdSlugError::BadChar { offset: 2 })
+        );
+
+        let code = l3_production::ProdFlightCode::try_from("BA2490").expect("valid flight code");
+        assert_eq!(code.as_inner(), "BA2490");
+        assert_eq!(
+            l3_production::ProdFlightCode::try_from("AB"),
+            Err(l3_production::ProdFlightCodeError::Length { actual: 2 })
+        );
+
+        let active = l3_production::active_ports::ActivePort::try_new(443).expect("valid port");
+        let wide = l3_production::witness_cross_module_port_weaken(active);
+        assert_eq!(*wide.as_inner(), 443);
+
+        let pos = l3_production::ProdPositive::try_new(7).expect("positive");
+        assert_eq!(l3_production::witness_prod_positive(pos), 7);
     }
 }

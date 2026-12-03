@@ -18,6 +18,7 @@
 #[macro_export]
 macro_rules! __vs_emit_serde {
     (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {};
+    (refinement $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {};
     (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {};
     (closed_set $ty:ty $(,)?) => {};
 }
@@ -28,6 +29,7 @@ macro_rules! __vs_emit_serde {
 #[macro_export]
 macro_rules! __vs_emit_serde {
     (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {};
+    (refinement $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {};
     (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {};
     (closed_set $ty:ty $(,)?) => {};
 }
@@ -58,9 +60,11 @@ mod tests {
     struct DummyDomain;
     struct DummyRaw;
     struct DummyRule;
+    struct DummyError;
     struct DummySet;
 
     crate::__vs_emit_serde!(refinement DummyDomain, u32, DummyRule);
+    crate::__vs_emit_serde!(refinement DummyDomain, u32, DummyRule, DummyError);
     crate::__vs_emit_serde!(record DummyDomain, DummyRaw, DummyRule);
     crate::__vs_emit_serde!(closed_set DummySet);
 
@@ -73,6 +77,7 @@ mod tests {
         assert_ne!(core::any::type_name::<DummyDomain>(), "");
         assert_ne!(core::any::type_name::<DummyRaw>(), "");
         assert_ne!(core::any::type_name::<DummyRule>(), "");
+        assert_ne!(core::any::type_name::<DummyError>(), "");
         assert_ne!(core::any::type_name::<DummySet>(), "");
     }
 }

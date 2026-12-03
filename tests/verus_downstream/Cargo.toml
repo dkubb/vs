@@ -12,8 +12,21 @@ description  = "Standalone downstream consumer verification fixture for vs-core.
 verify = true
 
 [dependencies]
+vs      = { path = "../..", default-features = false }
 vs-core = { path = "../../crates/vs-core", default-features = false }
 vstd    = { version = "=0.0.0-2026-11-01-0251", default-features = false, features = ["alloc"] }
+
+[features]
+default  = []
+chrono   = ["vs/chrono", "vs-core/chrono"]
+decimal  = ["vs/decimal", "vs-core/decimal"]
+hex      = ["vs/hex", "vs-core/hex"]
+literals = ["vs/literals", "vs-core/literals"]
+proptest = ["vs/proptest", "vs-core/proptest"]
+regex    = ["vs/regex", "vs-core/regex"]
+serde    = ["vs/serde", "vs-core/serde"]
+unicode  = ["vs/unicode", "vs-core/unicode"]
+url      = ["vs/url", "vs-core/url"]
 
 [lints.rust]
 unsafe_code     = "forbid"

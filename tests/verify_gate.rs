@@ -336,6 +336,14 @@ impl DownstreamFixture {
     }
 
     fn verus_verify(&self) -> CommandResult {
+        self.verus_verify_with_args(&[])
+    }
+
+    fn verus_verify_all_features(&self) -> CommandResult {
+        self.verus_verify_with_args(&["--all-features"])
+    }
+
+    fn verus_verify_with_args(&self, extra_args: &[&str]) -> CommandResult {
         let mut paths = vec![self.verus_bin.clone()];
         if let Some(existing) = env::var_os("PATH") {
             paths.extend(env::split_paths(&existing));
@@ -343,7 +351,9 @@ impl DownstreamFixture {
         let path = env::join_paths(paths).expect("join PATH with pinned Verus directory");
         CommandResult::run(
             Command::new("cargo")
-                .args(["verus", "verify", "--locked", "--offline", "--lib"])
+                .args(["verus", "verify", "--locked", "--offline"])
+                .args(extra_args)
+                .arg("--lib")
                 .current_dir(&self.downstream)
                 .env("PATH", path)
                 .env("CARGO_TARGET_DIR", &self.verus_target),
@@ -456,6 +466,9 @@ fn downstream_baseline_builds_and_verifies() {
     let verify = fixture.verus_verify();
     verify.assert_success("downstream baseline cargo verus verify");
     verify.assert_stdout_contains("verified, 0 errors");
+    let verify_all = fixture.verus_verify_all_features();
+    verify_all.assert_success("downstream baseline cargo verus verify --all-features");
+    verify_all.assert_stdout_contains("verified, 0 errors");
 }
 
 #[test]
@@ -671,6 +684,52 @@ pub fn unproved_wf_construction(raw: String) -> Result<Refined<String, IllFormed
     check.assert_success("downstream unproved rule_wf cargo check");
     let verify = fixture.verus_verify();
     verify.assert_failure("downstream unproved rule_wf cargo verus verify");
+    verify.assert_stderr_contains("precondition not satisfied");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn downstream_rejects_unsound_unreachable_arm_in_verus_after_cargo_check() {
+    let fixture = DownstreamFixture::new();
+    fixture.append_lib(
+        "
+/// Two-stage dead-arm negative proof control (`VS-VERUS-05`, `ARC-L3-01`):
+/// places the reachable `StringError::BadChar` variant for
+/// `And<LenChars<3, 8>, EachChar<AsciiAlphanumeric>>` inside `unreachable`.
+/// Ordinary `cargo check` accepts the code; Verus MUST reject it because Z3
+/// cannot discharge `unwrap_proved_some`'s `opt.is_some()` precondition.
+pub mod unsound_dead_arm_control {
+    use alloc::string::String;
+    use vs::primitive::{AsciiAlphanumeric, EachChar, LenChars, StringError};
+    use vs::And;
+
+    vs::refinement! {
+        /// Unsound error-mapping control.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub UnsoundFlightCode: String, And<LenChars<3, 8>, EachChar<AsciiAlphanumeric>>;
+
+        /// Unsound error enum omitting reachable `BadChar`.
+        #[derive(Clone, Copy)]
+        error StringError => pub UnsoundFlightCodeError {
+            /// Character count outside `3..=8`.
+            StringError::CharCountOutOfRange { actual } => Length {
+                /// Observed character count.
+                actual: usize,
+            }: \"length {actual} not in 3..=8\",
+            unreachable StringError::BadChar { .. }
+                | StringError::ByteLenOutOfRange { .. }
+                | StringError::Empty
+                | StringError::BadFirstChar
+                | StringError::BadHexLength { .. },
+        }
+    }
+}
+",
+    );
+    let check = fixture.cargo_check();
+    check.assert_success("downstream unsound dead-arm control cargo check");
+    let verify = fixture.verus_verify();
+    verify.assert_failure("downstream unsound dead-arm control cargo verus verify");
     verify.assert_stderr_contains("precondition not satisfied");
 }
 

@@ -153,3 +153,7 @@ workspace = true
 [[test]]
 name              = "hex_and_normalization"
 required-features = ["hex"]
+
+[[test]]
+name              = "transformer_newtype"
+required-features = ["hex"]

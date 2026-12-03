@@ -311,9 +311,9 @@
 //! let _bad: Refined<String, And<Trim<NonEmpty>, LenChars<3, 8>>> = r.weaken_right();
 //! ```
 
-use crate::composition::{And, AndLift, ErrorLift, PipelineCompatible};
+use crate::composition::{And, AndLift, ErrorLift, MapErr, PipelineCompatible};
 use crate::kernel::carrier::Refined;
-use crate::kernel::laws::{Implies, PureFilter};
+use crate::kernel::laws::{Implies, PureFilter, VerifiedErrorMapper};
 use crate::kernel::sealed::EdgeSealed;
 use crate::kernel::traits::{Model, SpecRule, StableModel};
 use crate::primitive::collection::{AllItems, LenItems};
@@ -333,7 +333,7 @@ use crate::transform::{
 use crate::transform::{
     lemma_ascii_lowercase_idempotent, lemma_ascii_uppercase_idempotent, lemma_trimmed_idempotent,
 };
-use crate::trusted_std::{Gate, RuleMarker, force_gate, sealed::GateSealed};
+use crate::trusted_std::{AlwaysValidGate, Gate, RuleMarker, force_gate, sealed::GateSealed};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -2493,3 +2493,36 @@ impl_case_implies_for_carrier! {
     lemma_idem: lemma_ascii_uppercase_idempotent;
     carrier: ['src,] Cow<'src, str>;
 }
+
+verus! {
+
+// ─── MapErr<R, M> -> R (error-mapping erasure) ──────────────────────────────
+impl<T: StableModel, R: SpecRule<T>, M: VerifiedErrorMapper<T, R>> EdgeSealed<T, R> for MapErr<
+    R,
+    M,
+> {
+
+}
+
+impl<T: StableModel, R: SpecRule<T>, M: VerifiedErrorMapper<T, R>> Implies<T, R> for MapErr<R, M> {
+    type EdgeGate = AlwaysValidGate;
+
+    open spec fn edge_valid() -> bool {
+        true
+    }
+
+    proof fn lemma_gate_implies_edge() {
+    }
+
+    proof fn lemma_implies_wf() {
+    }
+
+    proof fn lemma_implies_admits(_x: T::M) {
+    }
+
+    proof fn lemma_implies_carried(x: T::M) {
+        R::lemma_carried_idempotent(x);
+    }
+}
+
+} // verus!

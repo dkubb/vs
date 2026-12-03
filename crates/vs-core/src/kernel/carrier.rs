@@ -120,6 +120,16 @@ impl<T: StableModel, R: SpecRule<T>> Refined<T, R> {
         R::rule_wf() && R::spec_carried(self.inner.model())
     }
 
+    /// Surface `R::rule_wf()` and `R::spec_carried(self.model())` in proof mode
+    /// from `Refined`'s sealed type invariant.
+    pub proof fn lemma_carried(tracked &self)
+        ensures
+            R::rule_wf(),
+            R::spec_carried(self.model()),
+    {
+        use_type_invariant(self);
+    }
+
     /// Single crate-internal proof-carrying constructor (`ARC-L0-01`).
     #[inline]
     pub(crate) const fn from_proven(inner: T) -> (out: Self)
