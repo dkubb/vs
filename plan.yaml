@@ -155,9 +155,12 @@ tasks:
     IDs: VS-SELF-01, VS-SELF-03, VS-SELF-04, VS-VERUS-04 | ARC-L2-01, ARC-L2-03, ARC-MIG-01.
     Implement algebra/len_bound.rs and algebra/char_range.rs via Layer 1 macros_core record! (lo<=hi, panic-free Option intersection), and algebra/size_profile.rs wrapping LenBound so inverted sizing bands are unrepresentable.
     Acceptance: verifies with 0 errors and passes Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L1-06a
+  assignee: antigravity://worker/L2-01a
+  git_branch: dkubb/add/l2-01a-len-bound-char-range-size-profile
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-01a
 - id: L3-00
   title: 'Define #[doc(hidden)] no-op __vs_emit_serde! and __vs_emit_proptest! macro helpers in BOTH feature states'
   description: |-
@@ -210,12 +213,13 @@ tasks:
     Prototype (using local stub AllItems; proof witness is RETAINED and re-run against production Trim in L1-02 and combined Trim+AllItems in L1-05): verify a pure Verus byte/char loop Trim<String> and nested Vec<String> AllItems<Trim<NonEmpty>> proving out.model() == spec_canon(raw.model()) and carried fixed-point idempotence over deep Seq<Seq<char>> without assume_specification.
     Failure exit: if deep-model canonicalisation fails to verify, revise docs/ARCHITECTURE.md before L1-02/L1-03a start.
     Acceptance: named witness lemmas verify with 0 errors under scripts/verify.
-  status: active
+  status: completed
   depends_on:
   - L0-04
   assignee: antigravity://worker/SPIKE-02
   git_branch: dkubb/add/spike-02-trim-allitems-deep-model
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-02
+  evidence: commit ceefc9a412fa863e90119bf83048b1b0a323c87a; just ci green (vs-core 479 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 48/48 unit tests; zero assume_specification/external_body); just coverage 100% 4-axis (2618/2618 regions, 243/243 functions, 1878/1878 lines, 78/78 branches).
 - id: L1-02
   title: Implement Layer 1 string grammar, verified transformers, string ordering laws, and Preserves*/StableUnder*
   description: |-
