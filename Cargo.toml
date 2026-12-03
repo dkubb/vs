@@ -149,3 +149,7 @@ url      = ["vs-core/url"]
 
 [lints]
 workspace = true
+
+[[test]]
+name              = "hex_and_normalization"
+required-features = ["hex"]

@@ -84,6 +84,9 @@ pub mod primitive;
 mod spike02_witnesses;
 #[cfg(any(test, verus_only))]
 mod spike03_witnesses;
+#[cfg(any(test, verus_only))]
+mod string_witnesses;
+pub mod transform;
 pub mod trusted_std;
 
 /// Internal `vstd` re-export used by declarative macros so callers in ordinary
@@ -110,6 +113,10 @@ pub use primitive::{
     NonMulticast, NonUnspecified, NonZero, NoneOf, NotEqualTo, Numeric, NumericError, PathError,
     PathErrorModel, Positive, PushError, RelativePath, Sorted, StableUnderElementMap, UniqueByKey,
     VerifiedBTreeKey, Within, checked_duration_from_nanos, nanos_to_secs_subsec, verify_table,
+};
+pub use transform::{
+    PreservesAsciiLowercase, PreservesAsciiUppercase, PreservesTrimmed, StableUnderAsciiLowercase,
+    StableUnderAsciiUppercase, StableUnderTrim, Trim,
 };
 pub use trusted_std::Gate;
 

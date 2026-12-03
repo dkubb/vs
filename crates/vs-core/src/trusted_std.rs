@@ -321,6 +321,40 @@ pub(crate) fn box_str_clone(value: &Box<str>) -> (out: Box<str>)
     value.clone()
 }
 
+/// Borrow a `Box<str>` as `&str` while preserving its character sequence view
+/// (`L1-02`).
+///
+/// `vstd` does not provide a `Deref<Target = str>` specification for
+/// `Box<str>`, so borrowing `&Box<str>` as `&str` uses this minimal audited
+/// bridge.
+#[expect(
+    clippy::borrowed_box,
+    reason = "Verus preserves Box<str>@ directly without needing Deref<Target = str>"
+)]
+#[verifier::external_body]
+#[inline]
+pub(crate) fn box_str_as_str(value: &Box<str>) -> (out: &str)
+    ensures
+        out@ == value@,
+{
+    value.as_ref()
+}
+
+/// Convert an owned `String` into `Box<str>` while preserving its character
+/// sequence view (`L1-02`).
+///
+/// `vstd` does not provide a specification for `String::into_boxed_str`, so
+/// constructing canonicalised `Box<str>` values uses this minimal audited
+/// bridge.
+#[verifier::external_body]
+#[inline]
+pub(crate) fn string_into_boxed_str(value: alloc::string::String) -> (out: Box<str>)
+    ensures
+        out@ == value@,
+{
+    value.into_boxed_str()
+}
+
 /// Convert a `u32` code point into a Unicode scalar `char` (`ARC-L0-01`, `ARC-L2-01`).
 ///
 /// `vstd = 0.0.0-2026-11-01-0251` provides no `assume_specification` for
@@ -434,10 +468,10 @@ mod tests {
     use core::time::Duration;
 
     use super::{
-        AlwaysValidGate, IpOctets, RuleMarker, btree_map_pop_first, char_from_u32,
+        AlwaysValidGate, IpOctets, RuleMarker, box_str_as_str, btree_map_pop_first, char_from_u32,
         duration_as_secs, duration_new, duration_subsec_nanos, f64_from_bits_exec,
         f64_to_bits_exec, force_gate, ip_to_octets, socket_addr_ip, socket_addr_port,
-        vec_push_within_capacity, vec_try_reserve,
+        string_into_boxed_str, vec_push_within_capacity, vec_try_reserve,
     };
 
     #[test]
@@ -533,5 +567,11 @@ mod tests {
         assert_eq!(btree_map_pop_first(&mut map), Some((20, "b")));
         assert_eq!(btree_map_pop_first(&mut map), Some((30, "c")));
         assert_eq!(btree_map_pop_first(&mut map), None);
+    }
+
+    #[test]
+    fn box_str_bridges_preserve_contents() {
+        let boxed = string_into_boxed_str(alloc::string::String::from("vs-box"));
+        assert_eq!(box_str_as_str(&boxed), "vs-box");
     }
 }

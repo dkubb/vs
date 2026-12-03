@@ -21,6 +21,7 @@ pub mod numeric;
 mod numeric_witnesses;
 pub mod path;
 pub mod pure_engines;
+pub mod string;
 
 pub use closed_set_core::{ClosedSet, ClosedSetTableError, verify_table};
 pub use collection::{
@@ -44,3 +45,21 @@ pub use numeric::{
     NumericError, Positive, Within, Xor,
 };
 pub use path::{PathError, PathErrorModel, RelativePath};
+pub use string::{
+    Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic, AsciiLowercase,
+    AsciiUppercase, BoundedLine, BoundedText, CharEither, CharExcept, CharLiteral, CharPredicate,
+    CharStableUnderAsciiLowercase, CharStableUnderAsciiUppercase, EachChar, FirstChar, IdentChar,
+    IdentDashChar, IdentStart, LenBytes, LenChars, LenGate, NonControl, NonEmpty, OwnedStrCarrier,
+    PrintableLine, PrintableMultiline, RejectsTrimWhitespace, SpecStringError, StrCarrier,
+    StringError, str_cmp,
+};
+#[cfg(feature = "hex")]
+pub use string::{
+    EvenHexLenGate, HexChar, HexFixedAny, HexFixedLower, HexFixedNormalized, HexLowerChar,
+};
+#[cfg(verus_only)]
+pub use string::{
+    lemma_ascii_bytes_eq_chars, lemma_ascii_encode_utf8_len, lemma_char_len_le_utf8_len,
+    lemma_str_lt_irreflexive, lemma_str_lt_total, lemma_str_lt_transitive, spec_first_bad_char,
+    spec_is_control, spec_str_lt,
+};

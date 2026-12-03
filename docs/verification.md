@@ -59,6 +59,28 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   while Verus-verified bodies rely on Z3 contract discharge plus 100% 4-axis
   branch coverage (`just coverage`).
 
+### Layer 1 String Grammar and Canonicalising Transformers (`L1-02`)
+
+- `crates/vs-core/src/primitive/string.rs`: sealed `StrCarrier` and
+  `OwnedStrCarrier` (no `'static`), pure-Verus lexicographic `VerifiedEq` /
+  `VerifiedOrd` across `String`, `&str`, `Box<str>`, and `Cow<'_, str>`,
+  `StringError` / `SpecStringError`, `LenGate` / `EvenHexLenGate`,
+  `CharPredicate`, `RejectsTrimWhitespace`, `CharStableUnderAsciiLowercase`,
+  `CharStableUnderAsciiUppercase`, all verified scalar-range ASCII/ident/
+  control/combinator predicates, unconditional dep-free `PrintableLine` /
+  `PrintableMultiline`, `LenChars`, `LenBytes`, `NonEmpty`, `EachChar`,
+  `FirstChar`, `BoundedLine`, `BoundedText`, `#[cfg(feature = "hex")]`
+  `HexChar` / `HexFixedLower` / `HexFixedAny` / `HexFixedNormalized`, and
+  broadcast `lemma_ascii_bytes_eq_chars`.
+- `crates/vs-core/src/transform.rs`: pure-Verus `Trim<R>`, owned/CoW
+  `AsciiLowercase<R>` and `AsciiUppercase<R>` (excluding `&str`),
+  concrete-carrier `PreservesTrimmed` / `PreservesAsciiLowercase` /
+  `PreservesAsciiUppercase` covering library pure rules, `Filter<P>`,
+  combinators (`And`, `Or`, `All`, `Any`, `MapErr`, `LiftErr`, `AndLift`,
+  `AllLift`), and stacked transformers with inner-rule propagation, plus
+  proved `StableUnderTrim` / `StableUnderAsciiLowercase` /
+  `StableUnderAsciiUppercase`.
+
 ### Layer 1 Collections (`L1-03a`)
 
 - `crates/vs-core/src/primitive/collection.rs`: `VerifiedEq` and `VerifiedOrd`
@@ -180,8 +202,14 @@ The following components are outside direct Z3 discharge:
      accessors `ip_to_octets`, `socket_addr_ip`, `socket_addr_port`.
    - Bit-level `f64` bridges: `f64_to_bits_exec` and `f64_from_bits_exec`
      linked directly to `vstd::float::f64_to_bits`.
-   - `Box<str>` clone bridge (`L0-04`): `box_str_clone` (`ensures out@ == value@`)
-     because `vstd`'s `Box<T>::clone` spec requires `T: Sized`.
+   - `Box<str>` bridges (`L0-04`, `L1-02`): `box_str_clone`, `box_str_as_str`,
+     and `string_into_boxed_str` (each `ensures out@ == value@`) because
+     `vstd`'s `Box<T>` specs require `T: Sized` and omit
+     `String::into_boxed_str`. String equality and lexicographic ordering
+     (`VerifiedEq`, `VerifiedOrd`) over `String`, `&str`, `Box<str>`, and
+     `Cow<'_, str>`, as well as `Trim`, `AsciiLowercase`, `AsciiUppercase`, and
+     all string validation rules, verify completely in pure Verus with zero
+     additional TCB bridges.
    - Unicode scalar conversion bridge (`SPIKE-03` / `L2-01a` / `ARC-L2-01`):
      `char_from_u32` (total `Option<char>` linked to `vstd::utf8::is_scalar`)
      because `vstd = 0.0.0-2026-11-01-0251` omits `char::from_u32`,
