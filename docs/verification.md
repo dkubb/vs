@@ -85,6 +85,11 @@ The following components are outside direct Z3 discharge:
      linked directly to `vstd::float::f64_to_bits`.
    - `Box<str>` clone bridge (`L0-04`): `box_str_clone` (`ensures out@ == value@`)
      because `vstd`'s `Box<T>::clone` spec requires `T: Sized`.
+   - Unicode scalar conversion bridge (`SPIKE-03` / `ARC-L2-01`):
+     `char_from_u32` (total `Option<char>` linked to `vstd::utf8::is_scalar`)
+     because `vstd = 0.0.0-2026-11-01-0251` omits `char::from_u32`,
+     `char::try_from`, and safe `core::str::from_utf8` while `vs-core` forbids
+     `unsafe`.
 3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
    populated (lands in `L4-01`..`L4-09`). Every external adapter will be
    enumerated here.

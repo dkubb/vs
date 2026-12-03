@@ -309,6 +309,29 @@ pub(crate) fn box_str_clone(value: &Box<str>) -> (out: Box<str>)
     value.clone()
 }
 
+/// Convert a `u32` code point into a Unicode scalar `char` (`ARC-L0-01`, `ARC-L2-01`).
+///
+/// `vstd = 0.0.0-2026-11-01-0251` provides no `assume_specification` for
+/// `char::from_u32` (nor `char::try_from` or safe `core::str::from_utf8`), and
+/// `vs-core` forbids `unsafe` (`str::from_utf8_unchecked`). Keeping this bridge
+/// total (`Option<char>`) forces every caller to discharge
+/// `vstd::utf8::is_scalar(code)` outside the TCB.
+#[cfg_attr(
+    not(any(test, verus_only)),
+    expect(dead_code, reason = "consumed by Layer 2 CharSet in L2-01b")
+)]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn char_from_u32(code: u32) -> (out: Option<char>)
+    ensures
+        match out {
+            Some(c) => vstd::utf8::is_scalar(code) && (c as u32) == code,
+            None => !vstd::utf8::is_scalar(code),
+        },
+{
+    char::from_u32(code)
+}
+
 } // verus!
 #[cfg(test)]
 mod tests {
@@ -317,7 +340,7 @@ mod tests {
     use core::time::Duration;
 
     use super::{
-        AlwaysValidGate, IpOctets, RuleMarker, duration_as_secs, duration_new,
+        AlwaysValidGate, IpOctets, RuleMarker, char_from_u32, duration_as_secs, duration_new,
         duration_subsec_nanos, f64_from_bits_exec, f64_to_bits_exec, force_gate, ip_to_octets,
         socket_addr_ip, socket_addr_port, vec_push_within_capacity, vec_try_reserve,
     };
@@ -388,5 +411,16 @@ mod tests {
         assert_eq!(bits, 0x8000_0000_0000_0000);
         let restored = f64_from_bits_exec(bits);
         assert_eq!(restored.to_bits(), bits);
+    }
+
+    #[test]
+    fn char_from_u32_bridge_handles_scalars_surrogates_and_overflow() {
+        assert_eq!(char_from_u32(0x0041), Some('A'));
+        assert_eq!(char_from_u32(0xD7FF), Some('\u{D7FF}'));
+        assert_eq!(char_from_u32(0xD800), None);
+        assert_eq!(char_from_u32(0xDFFF), None);
+        assert_eq!(char_from_u32(0xE000), Some('\u{E000}'));
+        assert_eq!(char_from_u32(0x10_FFFF), Some('\u{10FFFF}'));
+        assert_eq!(char_from_u32(0x11_0000), None);
     }
 }
