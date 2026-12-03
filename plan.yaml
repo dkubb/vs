@@ -315,12 +315,13 @@ tasks:
     Prototype (spike resolving Verus's unsupported BTreeMap::into_iter()): prove an owned-map traversal witness for AllValues that preserves the key set, canonicalises values, and returns the exact first failing sorted-order index without adding a Clone bound on K or V (either via a verified traversal or an explicitly audited minimal trusted_std bridge added to docs/verification.md).
     Failure exit: if an additional trusted_std bridge is required, document and audit it in docs/ARCHITECTURE.md and docs/verification.md before L1-03b starts.
     Acceptance: named owned-map canonicalisation and first-failing-index witnesses verify with 0 errors under scripts/verify.
-  status: active
+  status: completed
   depends_on:
   - L0-04
   assignee: antigravity://worker/SPIKE-04
   git_branch: dkubb/add/spike-04-btreemap-owned-traversal
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-04
+  evidence: commit 694ae280a6772ca29ef204d6bb59657047c5cffd; just ci green (vs-core 793 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; minimal 1-line audited trusted_std::btree_map_pop_first documented in docs/ARCHITECTURE.md and docs/verification.md; zero Clone bounds on K/V); just coverage 100% 4-axis (5921/5921 regions, 452/452 functions, 4404/4404 lines, 298/298 branches).
 - id: L1-03b
   title: Implement Layer 1 BTreeMap rules, map VerifiedOrd laws, and Map*Lift heterogeneous composition aliases
   description: |-
