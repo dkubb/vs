@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod algebra;
 pub mod composition;
 #[cfg(any(test, verus_only))]
 mod composition_witnesses;
@@ -31,6 +32,7 @@ pub mod trusted_std;
 #[doc(hidden)]
 pub use vstd as __vstd;
 
+pub use algebra::{CharRange, CharRangeError, LenBound, LenBoundError, SizeProfile, char_succ};
 pub use composition::{
     All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Or, OrCompatible,
     PipelineCompatible,

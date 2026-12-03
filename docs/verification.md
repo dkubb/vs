@@ -79,6 +79,23 @@ Implemented in `crates/vs-core/src/spike04_witnesses.rs`
   and local structs can implement `OrdSpecImpl` in pure Verus, whereas
   `String`, `&str`, `char`, and `bool` currently lack `OrdSpecImpl` in `vstd`.
 
+### Layer 2 Self-Hosted Algebra (`L2-01a`)
+
+- `crates/vs-core/src/algebra/len_bound.rs`: `LenBound` and `LenBoundError`
+  built via Layer 1 `record_core!` (`lo <= hi`, `VerifiedClone`, `VerifiedEq`,
+  `VerifiedOrd`), plus verified `exact`, `up_to`, `unbounded`, `contains`,
+  `is_subset_of`, exact panic-free `intersect`, and lattice-join `hull`.
+- `crates/vs-core/src/algebra/char_range.rs`: `CharRange` and `CharRangeError`
+  built via Layer 1 `record_core!` (`lo <= hi`, `VerifiedClone`, `VerifiedEq`,
+  `VerifiedOrd`), verified surrogate-gap-aware `char_succ`
+  (`U+D7FF -> Some(U+E000)`, `U+10FFFF -> None`), `single`, `contains`,
+  exact `intersect`, `is_adjacent_or_overlapping`, and exact `merge_if_touching`.
+- `crates/vs-core/src/algebra/size_profile.rs`: `SizeProfile` wrapping
+  `LenBound` (`#[repr(transparent)]`) so inverted sizing bands are statically
+  unrepresentable, with `FULL_BOUNDARY`, `small_valid`, `from_bound`,
+  `try_bounded`, `band`/`min_len`/`max_len`, verified subset-preserving
+  `clamp_bound`, and `Model`/`StableModel`/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd`.
+
 ## 3. Trusted Computing Base (TCB) Inventory
 
 The following components are outside direct Z3 discharge:
@@ -106,7 +123,7 @@ The following components are outside direct Z3 discharge:
      linked directly to `vstd::float::f64_to_bits`.
    - `Box<str>` clone bridge (`L0-04`): `box_str_clone` (`ensures out@ == value@`)
      because `vstd`'s `Box<T>::clone` spec requires `T: Sized`.
-   - Unicode scalar conversion bridge (`SPIKE-03` / `ARC-L2-01`):
+   - Unicode scalar conversion bridge (`SPIKE-03` / `L2-01a` / `ARC-L2-01`):
      `char_from_u32` (total `Option<char>` linked to `vstd::utf8::is_scalar`)
      because `vstd = 0.0.0-2026-11-01-0251` omits `char::from_u32`,
      `char::try_from`, and safe `core::str::from_utf8` while `vs-core` forbids

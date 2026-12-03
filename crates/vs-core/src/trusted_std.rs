@@ -320,10 +320,6 @@ pub(crate) fn box_str_clone(value: &Box<str>) -> (out: Box<str>)
 /// `vs-core` forbids `unsafe` (`str::from_utf8_unchecked`). Keeping this bridge
 /// total (`Option<char>`) forces every caller to discharge
 /// `vstd::utf8::is_scalar(code)` outside the TCB.
-#[cfg_attr(
-    not(any(test, verus_only)),
-    expect(dead_code, reason = "consumed by Layer 2 CharSet in L2-01b")
-)]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn char_from_u32(code: u32) -> (out: Option<char>)
@@ -458,6 +454,7 @@ mod tests {
 
     #[test]
     fn char_from_u32_bridge_handles_scalars_surrogates_and_overflow() {
+        assert_eq!(char_from_u32(0), Some('\0'));
         assert_eq!(char_from_u32(0x0041), Some('A'));
         assert_eq!(char_from_u32(0xD7FF), Some('\u{D7FF}'));
         assert_eq!(char_from_u32(0xD800), None);
