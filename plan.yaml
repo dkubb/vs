@@ -219,6 +219,16 @@ tasks:
   git_branch: dkubb/add/boot-03-rust-nextest-verify-gate
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/BOOT-03
   evidence: commit 2b1b55946af8c236345f83c376be8ad8ae64987d; tests/test_verify_gate.py deleted and ported to pure Rust tests/verify_gate.rs (0 new deps, strict clippy clean); just verify-gate 16/16 passed via cargo nextest in parallel; just ci green (479 verified/0 errors across 9 profiles + 8 arch blocks + 85 downstream); just coverage 100% 4-axis (2618/2618 regions, 243/243 functions, 1878/1878 lines, 78/78 branches).
+- id: BOOT-04
+  title: Parallelize scripts/verify profiles, add proptest profile, and isolate just mutants target dirs
+  description: |-
+    IDs: VS-VERUS-01, VS-TEST-01, VS-GATE-01 | ARC-TC-01, ARC-TEST-01.
+    Give each VERIFY_PROFILES entry in scripts/verify its own target/verus/<profile> directory and run Verus profiles concurrently (3-4 workers) to eliminate sequential cargo-clean thrash; add explicit "proptest" profile (--no-default-features --features proptest) to VERIFY_PROFILES; update just mutants in justfile to isolate target dirs (e.g. env -u CARGO_TARGET_DIR with per-worker TMPDIR) so parallel cargo-mutants never hits Cargo 1s mtime freshness races inside worktrees.
+    Acceptance: just ci, just verify-gate, and cargo mutants --list pass 100% offline with measurably faster scripts/verify wall-clock time.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-03
 - id: SPIKE-02
   title: 'Spike: End-to-end Trim<String> and AllItems<Trim<_>> deep-model verification'
   description: |-
@@ -430,8 +440,8 @@ tasks:
   title: Implement Layer 4 proptest integration, ArbitraryCheck, testing oracles, and enabled __vs_emit_proptest!
   description: |-
     IDs: VS-SCH-02, VS-TCB-01, VS-TEST-01 | ARC-L4-01, ARC-TEST-01, ARC-MIG-01.
-    Implement boundary/proptest.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): ArbitraryRule for inhabited primitives, edge-biased numeric/index, profiled_refined/SizeProfile, opt-in ArbitraryCheck<T> forwarding to Filter<P>, PureFilter-gated cross-filtered conjunctions failing loudly on empty intersections, ClosedSet admissible/reject generators, TotalMap generators, enabled __vs_emit_proptest! helpers replacing L3-00 no-op, and testing.rs (prop_total, prop_image_refines, boundary matrices, schema cross-check oracles). Port macro-free proptest fixtures (tests/property_harness.rs, serde-free IndexBelow proptest fixture, TotalMap/ClosedSet proptest via handwritten ClosedSet; serde-using tests/index_below_proptest.rs ports in L4-03). Because L4-02 is downstream of L1-01, L1-04a, and L2-02a, assert ALL 7 verbatim ARCHITECTURE.md blocks verify together here.
-    Acceptance: verifies --features proptest, all 7 ARCHITECTURE.md blocks verify together with 0 errors, exercises inadmissible-generator panic, uninhabited-primitive failure, and opaque custom rule with manual strategy, and passes Common DoD.
+    Implement boundary/proptest.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): ArbitraryRule for inhabited primitives, edge-biased numeric/index, profiled_refined/SizeProfile, opt-in ArbitraryCheck<T> forwarding to Filter<P>, PureFilter-gated cross-filtered conjunctions failing loudly on empty intersections, ClosedSet admissible/reject generators, TotalMap generators, enabled __vs_emit_proptest! helpers replacing L3-00 no-op, and testing.rs (prop_total, prop_image_refines, boundary matrices, schema cross-check oracles). Port macro-free proptest fixtures (tests/property_harness.rs, serde-free IndexBelow proptest fixture, TotalMap/ClosedSet proptest via handwritten ClosedSet; serde-using tests/index_below_proptest.rs ports in L4-03a). Confirm all 7 verbatim ARCHITECTURE.md blocks (already active since L2-02a) remain verified.
+    Acceptance: verifies --features proptest, all 7 ARCHITECTURE.md blocks verify with 0 errors, exercises inadmissible-generator panic, uninhabited-primitive failure, and opaque custom rule with manual strategy, and passes Common DoD.
   status: active
   depends_on:
   - L1-04b
@@ -442,14 +452,30 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L4-02
   git_base_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
   git_head_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
-- id: L4-03
-  title: Verify Layer 3 macro + Layer 4 serde/proptest end-to-end integration in consumer crates
+- id: L4-03a
+  title: Port workspace Layer 3 macro + Layer 4 serde/proptest integration tests
   description: |-
     IDs: VS-ID-03, VS-CORE-06, VS-API-03, VS-SCH-02 | ARC-L3-01, ARC-L3-02, ARC-L4-01, ARC-TEST-01.
-    Verify combined end-to-end macro expansions with serde and proptest enabled: refinement! DomainType embedded inside record!, external named domain type constructed/borrowed/formatted/deserialized without naming its rule, flat record serde rejecting unknown/duplicate/missing fields, record! filtered Arbitrary, closed_set! serde/proptest (porting tests/serde_roundtrip.rs, tests/index_below_proptest.rs, tests/closed_set_serde.rs, tests/total_map_serde.rs, tests/total_map_proptest.rs, tests/serialize_flat.rs; all-family tests/proptest_arbitrary.rs ports in GATE-01), and tests/verus_downstream exercising vs/serde and vs/proptest with ZERO mirrored Cargo features in the consumer crate.
-    Acceptance: tests/verus_downstream passes cargo test and cargo verus verify with serde+proptest enabled and no mirrored consumer features, and Common DoD passes.
+    Verify combined end-to-end macro expansions with serde and proptest enabled in workspace integration suites: refinement! DomainType embedded inside record!, external named domain type constructed/borrowed/formatted/deserialized without naming its rule, flat record serde rejecting unknown/duplicate/missing fields, record! filtered Arbitrary, and closed_set! serde/proptest (porting tests/serde_roundtrip.rs, tests/index_below_proptest.rs, tests/closed_set_serde.rs, tests/total_map_serde.rs, tests/total_map_proptest.rs, tests/serialize_flat.rs; all-family tests/proptest_arbitrary.rs ports in GATE-01a).
+    Acceptance: all ported macro+serde/proptest integration suites pass cargo test --workspace --all-features and Common DoD passes.
   status: pending
+  assignee: https://github.com/dkubb
   depends_on:
+  - BOOT-04
+  - L3-01
+  - L3-02
+  - L4-01
+  - L4-02
+- id: L4-03b
+  title: Verify tests/verus_downstream with vs/serde and vs/proptest and zero mirrored features
+  description: |-
+    IDs: VS-ID-03, VS-CORE-06, VS-API-03, VS-SCH-02 | ARC-L3-01, ARC-L3-02, ARC-L4-01, ARC-STRAT-01.
+    Exercise refinement!, record!, and closed_set! inside tests/verus_downstream with vs/serde and vs/proptest enabled and ZERO mirrored Cargo features in the consumer crate, proving feature-selected __vs_emit_serde! and __vs_emit_proptest! dispatch cleanly across crate boundaries.
+    Acceptance: tests/verus_downstream passes cargo test, cargo verus verify (default and all-features), just verify-gate, and Common DoD.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-04
   - L3-01
   - L3-02
   - L4-01
@@ -465,6 +491,7 @@ tasks:
   - L3-03
   - L4-01
   - L4-02
+  - BOOT-04
 - id: L4-05
   title: Implement Layer 4 HttpUrl carrier, request-URL policy, verified caps, codecs, and proptest
   description: |-
@@ -475,6 +502,7 @@ tasks:
   depends_on:
   - L4-01
   - L4-02
+  - BOOT-04
 - id: L4-06
   title: Implement Layer 4 Pattern<P> rule, fallible compilation, TCB schema, and define_pattern! end-to-end
   description: |-
@@ -486,15 +514,30 @@ tasks:
   - L3-03
   - L4-01
   - L4-02
-- id: L4-07
-  title: Implement Layer 4 Date and DateTime rules, sub-second/leap-second schema, and date! end-to-end
+  - BOOT-04
+- id: L4-07a
+  title: Implement Layer 4 Date rules, schema, codecs, proptest, and date! end-to-end
   description: |-
     IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
-    Implement boundary/{date,datetime}.rs (feature chrono): Model/StableModel for NaiveDate and DateTime<Utc>, DateAtLeast/AtMost/InRange delegating to Layer 1 DateDaysBound, DateTimeAtLeast/AtMost/InRange delegating to Layer 1 DateTimeTicksBound (2_000_000_000 ticks/sec preserving sub-second and leap-second ordering against whole-second bounds), SchemaRule + sub-second boundary cross-checks, serde/proptest impls, end-to-end date! tests (closed + open-ended on vs and vs-core paths with positive controls), and dedicated Chrono TCB section in docs/verification.md.
+    Implement boundary/date.rs (feature chrono): Model/StableModel for NaiveDate, DateAtLeast/AtMost/InRange delegating to Layer 1 DateDaysBound, SchemaRule + boundary cross-checks, serde/proptest impls, end-to-end date! tests (closed + open-ended on vs and vs-core paths with positive controls), and Date TCB section in docs/verification.md.
     Acceptance: passes scripts/verify --features chrono,serde,proptest,literals and Common DoD.
   status: pending
+  assignee: https://github.com/dkubb
   depends_on:
+  - BOOT-04
   - L3-03
+  - L4-01
+  - L4-02
+- id: L4-07b
+  title: Implement Layer 4 DateTime<Utc> rules, sub-second/leap-second tick schema, codecs, and proptest
+  description: |-
+    IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
+    Implement boundary/datetime.rs (feature chrono): Model/StableModel for DateTime<Utc>, DateTimeAtLeast/AtMost/InRange delegating to Layer 1 DateTimeTicksBound (2_000_000_000 ticks/sec preserving sub-second and leap-second ordering against whole-second bounds), SchemaRule + sub-second/leap-second boundary cross-checks, serde/proptest impls, and DateTime TCB section in docs/verification.md.
+    Acceptance: passes scripts/verify --features chrono,serde,proptest and Common DoD.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-04
   - L4-01
   - L4-02
 - id: L4-08
@@ -508,6 +551,7 @@ tasks:
   - L3-03
   - L4-01
   - L4-02
+  - BOOT-04
 - id: L4-09
   title: Implement Layer 4 Unicode PrintableChar rule and Layer 1 PrintableLine/Multiline re-exports
   description: |-
@@ -518,19 +562,41 @@ tasks:
   depends_on:
   - L4-01
   - L4-02
-- id: GATE-01
-  title: Complete cross-module integration corpus, legacy ARC-MIG-01 API audit, and full verus_downstream suite
+  - BOOT-04
+- id: GATE-01a
+  title: Complete all-family integration test corpus and foreign carrier fixtures
   description: |-
-    IDs: VS-TEST-01, VS-GATE-01, VS-VERUS-04, VS-VERUS-05, VS-PRIM-04, VS-PRIM-06 | ARC-TEST-01, ARC-TC-01, ARC-MIG-01.
-    Add remaining cross-module and all-family integration tests (tests/proptest_arbitrary.rs, tests/airline_domain.rs, tests/cargo_package_name.rs, tests/domain_or.rs, tests/hello_refinement.rs, tests/parse_from_string.rs), complete legacy public-API audit verifying every ARC-MIG-01 disposition, per-rule admit/reject corpus and zero-production-test-switches audit, non-Copy foreign newtype Distinct/Sorted fixture alongside Opaque<CopyThirdParty>, consumer proof-bypass negative test, and full cargo verus verify --all-features across all Layer 4 families.
-    Acceptance: cargo test --workspace --all-features, tests/test_verify_gate.py, and scripts/verify --all-features pass 100% offline.
+    IDs: VS-TEST-01, VS-PRIM-04, VS-PRIM-06 | ARC-TEST-01, ARC-MIG-01.
+    Add remaining cross-module and all-family integration suites (tests/proptest_arbitrary.rs, tests/airline_domain.rs, tests/cargo_package_name.rs, tests/domain_or.rs, tests/hello_refinement.rs, tests/parse_from_string.rs) plus non-Copy foreign newtype Distinct/Sorted fixture alongside Opaque<CopyThirdParty>.
+    Acceptance: cargo test --workspace --all-features and Common DoD pass 100% offline.
   status: pending
+  assignee: https://github.com/dkubb
   depends_on:
-  - L4-03
+  - L4-03a
+  - L4-03b
   - L4-04
   - L4-05
   - L4-06
-  - L4-07
+  - L4-07a
+  - L4-07b
+  - L4-08
+  - L4-09
+- id: GATE-01b
+  title: Complete ARC-MIG-01 public-API parity audit, admit/reject corpus, and consumer proof-bypass negative test
+  description: |-
+    IDs: VS-TEST-01, VS-GATE-01, VS-VERUS-04, VS-VERUS-05 | ARC-TEST-01, ARC-TC-01, ARC-MIG-01.
+    Complete legacy public-API audit verifying every ARC-MIG-01 disposition, per-rule admit/reject corpus and zero-production-test-switches audit, consumer proof-bypass negative test in tests/verify_gate.rs, and full scripts/verify across all Layer 4 families.
+    Acceptance: cargo test --workspace --all-features, just verify-gate, and scripts/verify pass 100% offline.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - L4-03a
+  - L4-03b
+  - L4-04
+  - L4-05
+  - L4-06
+  - L4-07a
+  - L4-07b
   - L4-08
   - L4-09
 - id: GATE-02
@@ -541,7 +607,8 @@ tasks:
     Acceptance: mado check $(git ls-files '*.md') </dev/null and cargo doc --workspace --all-features --no-deps pass with zero warnings, and parity checklist confirms 0 drift.
   status: pending
   depends_on:
-  - GATE-01
+  - GATE-01a
+  - GATE-01b
 - id: GATE-03
   title: Final confirmation run of complete local and CI gate matrix (offline, 100% branch coverage, mutants)
   description: |-
