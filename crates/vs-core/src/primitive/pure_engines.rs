@@ -209,7 +209,7 @@ enum SeqPhase {
     reason = "Verus proves x < usize::MAX in the increment branch"
 )]
 #[inline]
-const fn saturating_inc_usize(x: usize) -> (out: usize)
+pub(crate) const fn saturating_inc_usize(x: usize) -> (out: usize)
     ensures
         out == if x < usize::MAX {
             (x + 1) as usize

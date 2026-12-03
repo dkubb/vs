@@ -477,6 +477,25 @@ pub fn parse_closed_set<E: ClosedSet>(raw: &str) -> (res: Result<E, ClosedSetErr
 }
 
 } // verus!
+/// Non-generic renderer for a bounded quoted list of expected [`ClosedSet`]
+/// wire strings (`<= MAX_RENDERED_MEMBERS`, plus an overflow summary).
+pub(crate) fn fmt_expected_members(
+    f: &mut Formatter<'_>,
+    total: usize,
+    names: &mut dyn Iterator<Item = &'static str>,
+) -> fmt::Result {
+    for (i, name) in names.take(MAX_RENDERED_MEMBERS).enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        write!(f, "\"{name}\"")?;
+    }
+    if total > MAX_RENDERED_MEMBERS {
+        write!(f, ", … ({total} total)")?;
+    }
+    Ok(())
+}
+
 /// Non-generic renderer for [`ClosedSetError`]'s [`Display`] output so the
 /// cap condition (`total > MAX_RENDERED_MEMBERS`) and every formatter error
 /// branch live in one monomorphic function (`ARC-MIG-01`).
@@ -491,16 +510,7 @@ fn fmt_closed_set_error(
         "invalid value \"{}\": expected one of ",
         value.escape_debug(),
     )?;
-    for (i, name) in names.take(MAX_RENDERED_MEMBERS).enumerate() {
-        if i > 0 {
-            f.write_str(", ")?;
-        }
-        write!(f, "\"{name}\"")?;
-    }
-    if total > MAX_RENDERED_MEMBERS {
-        write!(f, ", … ({total} total)")?;
-    }
-    Ok(())
+    fmt_expected_members(f, total, names)
 }
 
 impl<E: ClosedSet + Debug> Debug for ClosedSetError<E> {

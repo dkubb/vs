@@ -691,14 +691,14 @@ mod tests {
 
         let zero_only = Refined::<Vec<i32>, LenItems<0, 0>>::try_new(vec![])
             .expect("empty admitted for LenItems<0, 0>");
-        assert_eq!(zero_only.as_inner().as_slice(), []);
+        assert_eq!(zero_only.as_inner().as_slice(), &[0_i32; 0]);
     }
 
     #[test]
     fn all_items_pure_and_canonicalising_and_first_bad_index() {
         let empty = Refined::<Vec<i32>, AllItems<Filter<PosI32Check>>>::try_new(vec![])
             .expect("empty admitted by AllItems");
-        assert_eq!(empty.as_inner().as_slice(), []);
+        assert_eq!(empty.as_inner().as_slice(), &[0_i32; 0]);
 
         let pure_ok = Refined::<Vec<i32>, AllItems<Filter<PosI32Check>>>::try_new(vec![1, 2, 3])
             .expect("all positive admitted");
@@ -781,7 +781,7 @@ mod tests {
                 .expect("empty distinct")
                 .as_inner()
                 .as_slice(),
-            []
+            &[0_i32; 0]
         );
         assert_eq!(
             Refined::<Vec<i32>, Distinct>::try_new(vec![1])
@@ -826,7 +826,7 @@ mod tests {
                 .expect("empty sorted")
                 .as_inner()
                 .as_slice(),
-            []
+            &[0_i32; 0]
         );
         assert_eq!(
             Refined::<Vec<i32>, Sorted>::try_new(vec![5])
@@ -899,7 +899,7 @@ mod tests {
                 .expect("empty NoneOf")
                 .as_inner()
                 .as_slice(),
-            []
+            &[0_i32; 0]
         );
         assert_eq!(
             Refined::<Vec<i32>, NoneOf<EvenI32Pred>>::try_new(vec![1, 3, 5])
@@ -1002,7 +1002,7 @@ mod tests {
     fn map_items_preserves_len_items() {
         let empty = Refined::<Vec<i32>, LenItems<0, 2>>::try_new(vec![]).expect("empty valid");
         let mapped_empty = empty.map_items(i32::is_positive);
-        assert_eq!(mapped_empty.as_inner().as_slice(), []);
+        assert_eq!(mapped_empty.as_inner().as_slice(), &[false; 0]);
 
         let non_empty =
             Refined::<Vec<i32>, LenItems<0, 2>>::try_new(vec![1, -2]).expect("two items valid");

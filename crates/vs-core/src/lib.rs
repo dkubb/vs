@@ -73,6 +73,7 @@ let _ = Refined::<Duration, HalfOpen>::try_new(Duration::from_secs(5));
 extern crate alloc;
 
 pub mod algebra;
+pub mod boundary;
 pub mod composition;
 #[cfg(any(test, verus_only))]
 mod composition_witnesses;
@@ -94,6 +95,17 @@ pub mod trusted_std;
 /// Rust crates do not need a direct `vstd` dependency (`ARC-L1-06`, `ARC-L3-01`).
 #[doc(hidden)]
 pub use vstd as __vstd;
+
+/// Internal `serde` re-export used by `__vs_emit_serde!` so consumer crates
+/// enabling `vs/serde` do not need a direct `serde` dependency (`ARC-STRAT-01`).
+#[cfg(feature = "serde")]
+#[doc(hidden)]
+pub use serde as __serde;
+
+#[cfg(feature = "serde")]
+pub use boundary::serde::{
+    DeserializeRule, deserialize_closed_set, parse_then_refine, serialize_closed_set,
+};
 
 pub use algebra::{
     CLOSED_SET_ERROR_MAX_CHARS, CharRange, CharRangeError, CharSet, CharSetError, ClosedSetError,

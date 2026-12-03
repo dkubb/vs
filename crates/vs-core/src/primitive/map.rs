@@ -2837,6 +2837,53 @@ impl<
     }
 }
 
+impl<const MIN: usize, const MAX: usize, KR, VR> AllMap<
+    (LenEntries<MIN, MAX>, AllKeys<KR>, AllValues<VR>),
+> {
+    /// Continue a verified 3-stage [`AllMap`] pipeline from an already refined
+    /// [`LenEntries`] carrier without re-checking cardinality (`ARC-L1-05`,
+    /// `ARC-L4-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MapError::BadKey`] if any key fails `KR`, or
+    /// [`MapError::BadValue`] if any value fails `VR`.
+    #[expect(
+        clippy::type_complexity,
+        reason = "Refined<BTreeMap<K, V>, Self> paired with MapError<KR::Error, VR::Error> is the canonical rule result type"
+    )]
+    #[inline]
+    pub fn refine_after_len<K: VerifiedBTreeKey, V: StableModel>(
+        left: Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>,
+    ) -> (res: Result<Refined<BTreeMap<K, V>, Self>, MapError<KR::Error, VR::Error>>) where
+        KR: PureFilter<K>,
+        VR: Rule<V>,
+
+        requires
+            <Self as SpecRule<BTreeMap<K, V>>>::rule_wf(),
+        ensures
+            match res {
+                Ok(v) => <Self as SpecRule<BTreeMap<K, V>>>::spec_carried(v.model()),
+                Err(_) => true,
+            },
+    {
+        let raw = left.into_inner();
+        let mid = match <AllKeys<KR> as Rule<BTreeMap<K, V>>>::refine(raw) {
+            Ok(ok) => ok,
+            Err(err) => return Err(MapKeyLift::lift(err)),
+        };
+        match <AllValues<VR> as Rule<BTreeMap<K, V>>>::refine(mid) {
+            Ok(out) => {
+                proof {
+                    assert(out.model().dom() =~= mid.model().dom());
+                }
+                Ok(Refined::<BTreeMap<K, V>, Self>::from_proven(out))
+            },
+            Err(err) => Err(MapValLift::lift(err)),
+        }
+    }
+}
+
 impl<
     const MIN: usize,
     const MAX: usize,
@@ -2938,6 +2985,39 @@ impl<
         };
         match <AllKeys<KR> as Rule<BTreeMap<K, V>>>::refine(mid) {
             Ok(out) => Ok(out),
+            Err(err) => Err(MapKeyLift::lift(err)),
+        }
+    }
+}
+
+impl<const MIN: usize, const MAX: usize, KR> AllMap<(LenEntries<MIN, MAX>, AllKeys<KR>)> {
+    /// Continue a verified 2-stage [`AllMap`] `(LenEntries, AllKeys)` pipeline
+    /// from an already refined [`LenEntries`] carrier (`ARC-L1-05`, `ARC-L4-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MapError::BadKey`] if any key fails `KR`.
+    #[expect(
+        clippy::type_complexity,
+        reason = "Refined<BTreeMap<K, V>, Self> paired with MapError<KR::Error, Infallible> is the canonical rule result type"
+    )]
+    #[inline]
+    pub fn refine_after_len<K: VerifiedBTreeKey, V: StableModel>(
+        left: Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>,
+    ) -> (res: Result<Refined<BTreeMap<K, V>, Self>, MapError<KR::Error, Infallible>>) where
+        KR: PureFilter<K>,
+
+        requires
+            <Self as SpecRule<BTreeMap<K, V>>>::rule_wf(),
+        ensures
+            match res {
+                Ok(v) => <Self as SpecRule<BTreeMap<K, V>>>::spec_carried(v.model()),
+                Err(_) => true,
+            },
+    {
+        let raw = left.into_inner();
+        match <AllKeys<KR> as Rule<BTreeMap<K, V>>>::refine(raw) {
+            Ok(out) => Ok(Refined::<BTreeMap<K, V>, Self>::from_proven(out)),
             Err(err) => Err(MapKeyLift::lift(err)),
         }
     }
@@ -3046,6 +3126,45 @@ impl<const MIN: usize, const MAX: usize, K: VerifiedBTreeKey, V: StableModel, VR
                     assert(out.model().dom() =~= mid.model().dom());
                 }
                 Ok(out)
+            },
+            Err(err) => Err(MapValLift::lift(err)),
+        }
+    }
+}
+
+impl<const MIN: usize, const MAX: usize, VR> AllMap<(LenEntries<MIN, MAX>, AllValues<VR>)> {
+    /// Continue a verified 2-stage [`AllMap`] `(LenEntries, AllValues)`
+    /// pipeline from an already refined [`LenEntries`] carrier (`ARC-L1-05`,
+    /// `ARC-L4-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MapError::BadValue`] if any value fails `VR`.
+    #[expect(
+        clippy::type_complexity,
+        reason = "Refined<BTreeMap<K, V>, Self> paired with MapError<Infallible, VR::Error> is the canonical rule result type"
+    )]
+    #[inline]
+    pub fn refine_after_len<K: VerifiedBTreeKey, V: StableModel>(
+        left: Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>,
+    ) -> (res: Result<Refined<BTreeMap<K, V>, Self>, MapError<Infallible, VR::Error>>) where
+        VR: Rule<V>,
+
+        requires
+            <Self as SpecRule<BTreeMap<K, V>>>::rule_wf(),
+        ensures
+            match res {
+                Ok(v) => <Self as SpecRule<BTreeMap<K, V>>>::spec_carried(v.model()),
+                Err(_) => true,
+            },
+    {
+        let raw = left.into_inner();
+        match <AllValues<VR> as Rule<BTreeMap<K, V>>>::refine(raw) {
+            Ok(out) => {
+                proof {
+                    assert(out.model().dom() =~= raw.model().dom());
+                }
+                Ok(Refined::<BTreeMap<K, V>, Self>::from_proven(out))
             },
             Err(err) => Err(MapValLift::lift(err)),
         }

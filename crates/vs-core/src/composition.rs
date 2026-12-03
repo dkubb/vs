@@ -385,6 +385,40 @@ impl<
     }
 }
 
+impl<A, B> And<A, B> {
+    /// Continue a verified [`And<A, B>`] pipeline from an already refined `A`
+    /// carrier without re-running `A::refine` (`ARC-L1-05`, `ARC-L4-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `B`'s error when `left` is rejected by `B::refine`.
+    #[inline]
+    pub fn refine_after_first<T: StableModel, E: Model>(left: Refined<T, A>) -> (res: Result<
+        Refined<T, Self>,
+        E,
+    >) where A: SpecRule<T, Error = E> + PipelineCompatible<T, B>, B: Rule<T, Error = E>
+        requires
+            B::rule_wf(),
+        ensures
+            res.is_ok() <==> B::spec_admits(left.model()),
+            match res {
+                Ok(v) => v.model() == B::spec_canon(left.model()) && Self::spec_carried(v.model()),
+                Err(e) => e.model() == B::spec_error(left.model()),
+            },
+    {
+        let mid = left.into_inner();
+        match B::refine(mid) {
+            Ok(out) => {
+                proof {
+                    <A as PipelineCompatible<T, B>>::lemma_pipeline_compatible(mid.model());
+                }
+                Ok(Refined::<T, Self>::from_proven(out))
+            },
+            Err(err) => Err(err),
+        }
+    }
+}
+
 impl<
     T: StableModel,
     A: PureFilter<T>,
@@ -867,6 +901,23 @@ impl<T: StableModel, E: Model, R: Rule<T>, L: ErrorLift<R::Error, E>> Rule<T> fo
     }
 }
 
+impl<R, L, E: Model> LiftErr<R, L, E> {
+    /// Re-tag an already refined `R` carrier under `LiftErr<R, L, E>` without
+    /// re-running `R::refine` (`ARC-L1-05`, `ARC-L4-01`).
+    #[inline]
+    #[must_use]
+    pub fn from_inner_refined<T: StableModel>(inner: Refined<T, R>) -> (out: Refined<
+        T,
+        Self,
+    >) where R: SpecRule<T>, L: ErrorLift<R::Error, E>
+        ensures
+            out.model() == inner.model(),
+    {
+        let raw = inner.into_inner();
+        Refined::<T, Self>::from_proven(raw)
+    }
+}
+
 impl<T: StableModel, E: Model, R: PureFilter<T>, L: ErrorLift<R::Error, E>> PureSealed<
     T,
 > for LiftErr<R, L, E> {
@@ -1014,6 +1065,46 @@ impl<
     }
 }
 
+impl<A, LA, B, LB, E: Model> AndLift<A, LA, B, LB, E> {
+    /// Continue a verified [`AndLift`] pipeline from an already refined `A`
+    /// carrier without re-running `A::refine`, lifting any `B` rejection via
+    /// `LB` (`ARC-L1-05`, `ARC-L4-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `LB::lift(err)` when `left` is rejected by `B::refine`.
+    #[inline]
+    pub fn refine_after_first<T: StableModel>(left: Refined<T, A>) -> (res: Result<
+        Refined<T, Self>,
+        E,
+    >) where
+        A: SpecRule<T> + PipelineCompatible<T, B>,
+        LA: ErrorLift<A::Error, E>,
+        B: Rule<T>,
+        LB: ErrorLift<B::Error, E>,
+
+        requires
+            B::rule_wf(),
+        ensures
+            res.is_ok() <==> B::spec_admits(left.model()),
+            match res {
+                Ok(v) => v.model() == B::spec_canon(left.model()) && Self::spec_carried(v.model()),
+                Err(e) => e.model() == LB::spec_lift(B::spec_error(left.model())),
+            },
+    {
+        let mid = left.into_inner();
+        match B::refine(mid) {
+            Ok(out) => {
+                proof {
+                    <A as PipelineCompatible<T, B>>::lemma_pipeline_compatible(mid.model());
+                }
+                Ok(Refined::<T, Self>::from_proven(out))
+            },
+            Err(err) => Err(LB::lift(err)),
+        }
+    }
+}
+
 impl<
     T: StableModel,
     E: Model,
@@ -1118,6 +1209,42 @@ impl<
                     Ok(out)
                 },
                 Err(err) => Err(err),
+            },
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl<R1, R2> All<(R1, R2)> {
+    /// Continue a verified 2-ary [`All`] pipeline from an already refined `R1`
+    /// carrier without re-running `R1::refine` (`ARC-L1-05`, `ARC-L4-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `R2`'s error when `first` is rejected by `R2::refine`.
+    #[inline]
+    pub fn refine_after_first<T: StableModel, E: Model>(first: Refined<T, R1>) -> (res: Result<
+        Refined<T, Self>,
+        E,
+    >) where R1: SpecRule<T, Error = E> + PipelineCompatible<T, R2>, R2: Rule<T, Error = E>
+        requires
+            Self::rule_wf(),
+        ensures
+            res.is_ok() <==> R2::spec_admits(first.model()),
+            match res {
+                Ok(v) => v.model() == R2::spec_canon(first.model()) && Self::spec_carried(
+                    v.model(),
+                ),
+                Err(e) => e.model() == R2::spec_error(first.model()),
+            },
+    {
+        let mid = first.into_inner();
+        match R2::refine(mid) {
+            Ok(out) => {
+                proof {
+                    <R1 as PipelineCompatible<T, R2>>::lemma_pipeline_compatible(mid.model());
+                }
+                Ok(Refined::<T, Self>::from_proven(out))
             },
             Err(err) => Err(err),
         }
@@ -1330,6 +1457,47 @@ impl<
     }
 }
 
+impl<R1, L1, R2, L2, E: Model> AllLift<((R1, L1), (R2, L2)), E> {
+    /// Continue a verified 2-ary [`AllLift`] pipeline from an already refined
+    /// `R1` carrier without re-running `R1::refine` (`ARC-L1-05`, `ARC-L4-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `L2::lift(err)` when `first` is rejected by `R2::refine`.
+    #[inline]
+    pub fn refine_after_first<T: StableModel>(first: Refined<T, R1>) -> (res: Result<
+        Refined<T, Self>,
+        E,
+    >) where
+        R1: SpecRule<T> + PipelineCompatible<T, R2>,
+        L1: ErrorLift<R1::Error, E>,
+        R2: Rule<T>,
+        L2: ErrorLift<R2::Error, E>,
+
+        requires
+            Self::rule_wf(),
+        ensures
+            res.is_ok() <==> R2::spec_admits(first.model()),
+            match res {
+                Ok(v) => v.model() == R2::spec_canon(first.model()) && Self::spec_carried(
+                    v.model(),
+                ),
+                Err(e) => e.model() == L2::spec_lift(R2::spec_error(first.model())),
+            },
+    {
+        let mid = first.into_inner();
+        match R2::refine(mid) {
+            Ok(out) => {
+                proof {
+                    <R1 as PipelineCompatible<T, R2>>::lemma_pipeline_compatible(mid.model());
+                }
+                Ok(Refined::<T, Self>::from_proven(out))
+            },
+            Err(err) => Err(L2::lift(err)),
+        }
+    }
+}
+
 impl<
     T: StableModel,
     E: Model,
@@ -1452,6 +1620,51 @@ macro_rules! impl_all_step {
                             Ok(out)
                         },
                         Err(err) => Err(err),
+                    },
+                    Err(err) => Err(err),
+                }
+            }
+        }
+
+        impl<$First, $($P,)* $Last> All<($First, $($P,)* $Last)> {
+            /// Continue a verified n-ary [`All`] pipeline from an already refined
+            /// leading operand without re-running it (`ARC-L1-05`, `ARC-L4-01`).
+            ///
+            /// # Errors
+            ///
+            /// Returns the first failing subsequent operand's error.
+            #[inline]
+            pub fn refine_after_first<T: StableModel, E: Model>(
+                first: Refined<T, $First>,
+            ) -> (res: Result<Refined<T, Self>, E>)
+            where
+                $First: SpecRule<T, Error = E>,
+                $($P: Rule<T, Error = E>,)*
+                $Last: Rule<T, Error = E>,
+                $B1: PipelineCompatible<T, $B2, Error = E>,
+                $($CL: PipelineCompatible<T, $CR, Error = E>,)+
+                requires
+                    Self::rule_wf(),
+                ensures
+                    match res {
+                        Ok(v) => Self::spec_carried(v.model()),
+                        Err(_) => true,
+                    },
+            {
+                match All::<($First, $($P,)*)>::refine_after_first(first) {
+                    Ok(prev) => {
+                        let mid = prev.into_inner();
+                        match $Last::refine(mid) {
+                            Ok(out) => {
+                                proof {
+                                    <All<($First, $($P,)*)> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
+                                        mid.model(),
+                                    );
+                                }
+                                Ok(Refined::<T, Self>::from_proven(out))
+                            },
+                            Err(err) => Err(err),
+                        }
                     },
                     Err(err) => Err(err),
                 }
@@ -1765,7 +1978,7 @@ impl_any_step!(
 
 macro_rules! impl_all_lift_step {
     (
-        prev: ($(($P:ident, $PL:ident)),+);
+        prev: (($First:ident, $FirstLift:ident) $(, ($P:ident, $PL:ident))*);
         last: ($Last:ident, $LastLift:ident);
         base: ($B1:ident, $B2:ident);
         steps: [$(($CL:ty, $CR:ident)),+ $(,)?];
@@ -1774,10 +1987,12 @@ macro_rules! impl_all_lift_step {
         impl<
             T: StableModel,
             E: Model,
-            $($P: SpecRule<T>, $PL: ErrorLift<$P::Error, E>,)+
+            $First: SpecRule<T>,
+            $FirstLift: ErrorLift<$First::Error, E>,
+            $($P: SpecRule<T>, $PL: ErrorLift<$P::Error, E>,)*
             $Last: SpecRule<T>,
             $LastLift: ErrorLift<$Last::Error, E>,
-        > SpecRule<T> for AllLift<($(($P, $PL),)+ ($Last, $LastLift)), E>
+        > SpecRule<T> for AllLift<(($First, $FirstLift), $(($P, $PL),)* ($Last, $LastLift)), E>
         where
             $B1: PipelineCompatible<T, $B2>,
             $($CL: PipelineCompatible<T, $CR, Error = E>,)+
@@ -1785,52 +2000,60 @@ macro_rules! impl_all_lift_step {
             type Error = E;
 
             open spec fn rule_wf() -> bool {
-                AllLift::<($(($P, $PL),)+), E>::rule_wf() && $Last::rule_wf()
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::rule_wf() && $Last::rule_wf()
             }
 
             open spec fn is_pure_filter() -> bool {
-                AllLift::<($(($P, $PL),)+), E>::is_pure_filter() && $Last::is_pure_filter()
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::is_pure_filter()
+                    && $Last::is_pure_filter()
             }
 
             open spec fn spec_admits(raw: T::M) -> bool {
-                AllLift::<($(($P, $PL),)+), E>::spec_admits(raw)
-                    && $Last::spec_admits(AllLift::<($(($P, $PL),)+), E>::spec_canon(raw))
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_admits(raw)
+                    && $Last::spec_admits(
+                        AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_canon(raw),
+                    )
             }
 
             open spec fn spec_canon(raw: T::M) -> T::M {
-                $Last::spec_canon(AllLift::<($(($P, $PL),)+), E>::spec_canon(raw))
+                $Last::spec_canon(
+                    AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_canon(raw),
+                )
             }
 
             open spec fn spec_carried(val: T::M) -> bool {
-                AllLift::<($(($P, $PL),)+), E>::spec_carried(val) && $Last::spec_carried(val)
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_carried(val)
+                    && $Last::spec_carried(val)
             }
 
             open spec fn spec_error(raw: T::M) -> E::M {
-                if !AllLift::<($(($P, $PL),)+), E>::spec_admits(raw) {
-                    AllLift::<($(($P, $PL),)+), E>::spec_error(raw)
+                if !AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_admits(raw) {
+                    AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_error(raw)
                 } else {
                     $LastLift::spec_lift(
-                        $Last::spec_error(AllLift::<($(($P, $PL),)+), E>::spec_canon(raw)),
+                        $Last::spec_error(
+                            AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_canon(raw),
+                        ),
                     )
                 }
             }
 
             proof fn lemma_canon_carried(raw: T::M) {
-                let mid = AllLift::<($(($P, $PL),)+), E>::spec_canon(raw);
-                AllLift::<($(($P, $PL),)+), E>::lemma_canon_carried(raw);
-                <AllLift<($(($P, $PL),)+), E> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
+                let mid = AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::spec_canon(raw);
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::lemma_canon_carried(raw);
+                <AllLift<(($First, $FirstLift), $(($P, $PL),)*), E> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
                     mid,
                 );
             }
 
             proof fn lemma_carried_admits(val: T::M) {
-                AllLift::<($(($P, $PL),)+), E>::lemma_carried_admits(val);
-                AllLift::<($(($P, $PL),)+), E>::lemma_carried_idempotent(val);
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::lemma_carried_admits(val);
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::lemma_carried_idempotent(val);
                 $Last::lemma_carried_admits(val);
             }
 
             proof fn lemma_carried_idempotent(val: T::M) {
-                AllLift::<($(($P, $PL),)+), E>::lemma_carried_idempotent(val);
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::lemma_carried_idempotent(val);
                 $Last::lemma_carried_idempotent(val);
             }
         }
@@ -1838,21 +2061,23 @@ macro_rules! impl_all_lift_step {
         impl<
             T: StableModel,
             E: Model,
-            $($P: Rule<T>, $PL: ErrorLift<$P::Error, E>,)+
+            $First: Rule<T>,
+            $FirstLift: ErrorLift<$First::Error, E>,
+            $($P: Rule<T>, $PL: ErrorLift<$P::Error, E>,)*
             $Last: Rule<T>,
             $LastLift: ErrorLift<$Last::Error, E>,
-        > Rule<T> for AllLift<($(($P, $PL),)+ ($Last, $LastLift)), E>
+        > Rule<T> for AllLift<(($First, $FirstLift), $(($P, $PL),)* ($Last, $LastLift)), E>
         where
             $B1: PipelineCompatible<T, $B2>,
             $($CL: PipelineCompatible<T, $CR, Error = E>,)+
         {
             #[inline]
             fn refine(raw: T) -> (res: Result<T, E>) {
-                match <AllLift<($(($P, $PL),)+), E> as Rule<T>>::refine(raw) {
+                match <AllLift<(($First, $FirstLift), $(($P, $PL),)*), E> as Rule<T>>::refine(raw) {
                     Ok(mid) => match $Last::refine(mid) {
                         Ok(out) => {
                             proof {
-                                <AllLift<($(($P, $PL),)+), E> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
+                                <AllLift<(($First, $FirstLift), $(($P, $PL),)*), E> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
                                     mid.model(),
                                 );
                             }
@@ -1866,22 +2091,81 @@ macro_rules! impl_all_lift_step {
         }
 
         impl<
-            T: StableModel,
+            $First,
+            $FirstLift,
+            $($P, $PL,)*
+            $Last,
+            $LastLift,
             E: Model,
-            $($P: PureFilter<T>, $PL: ErrorLift<$P::Error, E>,)+
-            $Last: PureFilter<T>,
-            $LastLift: ErrorLift<$Last::Error, E>,
-        > PureSealed<T> for AllLift<($(($P, $PL),)+ ($Last, $LastLift)), E> {}
+        > AllLift<(($First, $FirstLift), $(($P, $PL),)* ($Last, $LastLift)), E> {
+            /// Continue a verified n-ary [`AllLift`] pipeline from an already
+            /// refined leading operand without re-running it (`ARC-L1-05`,
+            /// `ARC-L4-01`).
+            ///
+            /// # Errors
+            ///
+            /// Returns the first failing subsequent operand's lifted error.
+            #[inline]
+            pub fn refine_after_first<T: StableModel>(
+                first: Refined<T, $First>,
+            ) -> (res: Result<Refined<T, Self>, E>)
+            where
+                $First: SpecRule<T>,
+                $FirstLift: ErrorLift<$First::Error, E>,
+                $($P: Rule<T>, $PL: ErrorLift<$P::Error, E>,)*
+                $Last: Rule<T>,
+                $LastLift: ErrorLift<$Last::Error, E>,
+                $B1: PipelineCompatible<T, $B2>,
+                $($CL: PipelineCompatible<T, $CR, Error = E>,)+
+                requires
+                    Self::rule_wf(),
+                ensures
+                    match res {
+                        Ok(v) => Self::spec_carried(v.model()),
+                        Err(_) => true,
+                    },
+            {
+                match AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::refine_after_first(first) {
+                    Ok(prev) => {
+                        let mid = prev.into_inner();
+                        match $Last::refine(mid) {
+                            Ok(out) => {
+                                proof {
+                                    <AllLift<(($First, $FirstLift), $(($P, $PL),)*), E> as PipelineCompatible<T, $Last>>::lemma_pipeline_compatible(
+                                        mid.model(),
+                                    );
+                                }
+                                Ok(Refined::<T, Self>::from_proven(out))
+                            },
+                            Err(err) => Err($LastLift::lift(err)),
+                        }
+                    },
+                    Err(err) => Err(err),
+                }
+            }
+        }
 
         impl<
             T: StableModel,
             E: Model,
-            $($P: PureFilter<T>, $PL: ErrorLift<$P::Error, E>,)+
+            $First: PureFilter<T>,
+            $FirstLift: ErrorLift<$First::Error, E>,
+            $($P: PureFilter<T>, $PL: ErrorLift<$P::Error, E>,)*
             $Last: PureFilter<T>,
             $LastLift: ErrorLift<$Last::Error, E>,
-        > PureFilter<T> for AllLift<($(($P, $PL),)+ ($Last, $LastLift)), E> {
+        > PureSealed<T> for AllLift<(($First, $FirstLift), $(($P, $PL),)* ($Last, $LastLift)), E> {}
+
+        impl<
+            T: StableModel,
+            E: Model,
+            $First: PureFilter<T>,
+            $FirstLift: ErrorLift<$First::Error, E>,
+            $($P: PureFilter<T>, $PL: ErrorLift<$P::Error, E>,)*
+            $Last: PureFilter<T>,
+            $LastLift: ErrorLift<$Last::Error, E>,
+        > PureFilter<T> for AllLift<(($First, $FirstLift), $(($P, $PL),)* ($Last, $LastLift)), E> {
             proof fn lemma_pure_filter(x: T::M) {
-                AllLift::<($(($P, $PL),)+), E>::lemma_pure_filter(x);
+                AllLift::<(($First, $FirstLift), $(($P, $PL),)*), E>::lemma_pure_filter(x);
                 $Last::lemma_pure_filter(x);
             }
         }

@@ -11,6 +11,7 @@ examine_globs = [
   "crates/vs-core/src/kernel/*.rs",
   "crates/vs-core/src/primitive/*.rs",
   "crates/vs-core/src/algebra/*.rs",
+  "crates/vs-core/src/boundary/*.rs",
   "crates/vs-core/src/composition.rs",
   "crates/vs-core/src/implies.rs",
   "crates/vs-core/src/transform.rs",

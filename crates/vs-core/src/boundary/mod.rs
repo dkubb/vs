@@ -1,0 +1,9 @@
+//! Layer 4 quarantined external ecosystem boundary (TCB, `ARC-L4-01`,
+//! `ARC-L4-02`, `ARC-STRAT-01`, `VS-TCB-01`).
+//!
+//! Every external adapter in this module is explicitly quarantined in Layer 4
+//! and enumerated in `docs/verification.md` §3. Lower layers (Layers 0–3) never
+//! import `boundary`.
+
+#[cfg(feature = "serde")]
+pub mod serde;

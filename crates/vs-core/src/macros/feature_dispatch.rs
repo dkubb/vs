@@ -1,26 +1,293 @@
 //! Feature-selected helper macro dispatch for `refinement!`, `record!`, and
-//! `closed_set!` (`ARC-STRAT-01`, `ARC-L3-01`, `ARC-L3-02`, `L3-00`).
+//! `closed_set!` (`ARC-STRAT-01`, `ARC-L3-01`, `ARC-L3-02`, `L3-00`, `L4-01`).
 //!
 //! Consumer-facing macros MUST dispatch optional `serde` and `proptest` impls
 //! through these `#[doc(hidden)]` helpers selected inside `vs-core`, never by
 //! emitting `#[cfg(feature = "...")]` at a downstream call site (which would
 //! inspect the consumer crate's own Cargo features instead of `vs-core`'s).
 //!
-//! Both enabled and disabled feature states currently expand as no-ops with
-//! their final structured call signatures so `L3-01`..`L3-03` pass
-//! `--all-features` Clippy, tests, and 4-axis coverage cleanly before
-//! `L4-01` (`serde`) and `L4-02` (`proptest`) replace the enabled branches.
+//! `__vs_emit_serde!` is active under `#[cfg(feature = "serde")]` (`L4-01`)
+//! and expands to a no-op when `serde` is disabled. `__vs_emit_proptest!`
+//! remains a no-op placeholder until `L4-02`.
 
 /// Internal helper macro emitting `serde` `Serialize`/`Deserialize` forwarding
-/// when `vs-core`'s `serde` feature is enabled (no-op placeholder until `L4-01`).
+/// when `vs-core`'s `serde` feature is enabled (`ARC-STRAT-01`, `ARC-L4-01`).
 #[cfg(feature = "serde")]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __vs_emit_serde {
-    (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {};
-    (refinement $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {};
-    (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {};
-    (closed_set $ty:ty $(,)?) => {};
+    (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {
+        impl $crate::__serde::Serialize for $ty
+        where
+            $inner: $crate::__serde::Serialize,
+        {
+            #[inline]
+            fn serialize<S>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: $crate::__serde::Serializer,
+            {
+                $crate::__serde::Serialize::serialize(self.as_inner(), serializer)
+            }
+        }
+
+        impl<'de> $crate::__serde::Deserialize<'de> for $ty
+        where
+            $rule: $crate::DeserializeRule<'de, $inner>,
+        {
+            #[inline]
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: $crate::__serde::Deserializer<'de>,
+            {
+                let refined =
+                    <$rule as $crate::DeserializeRule<'de, $inner>>::deserialize_refined(
+                        deserializer,
+                    )?;
+                ::core::result::Result::Ok(Self::from_refined(refined))
+            }
+        }
+    };
+    (refinement $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {
+        impl $crate::__serde::Serialize for $ty
+        where
+            $inner: $crate::__serde::Serialize,
+        {
+            #[inline]
+            fn serialize<S>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: $crate::__serde::Serializer,
+            {
+                $crate::__serde::Serialize::serialize(self.as_inner(), serializer)
+            }
+        }
+
+        impl<'de> $crate::__serde::Deserialize<'de> for $ty
+        where
+            $inner: $crate::__serde::Deserialize<'de>,
+            $error: ::core::fmt::Display,
+        {
+            #[inline]
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: $crate::__serde::Deserializer<'de>,
+            {
+                let raw = <$inner as $crate::__serde::Deserialize<'de>>::deserialize(deserializer)?;
+                Self::try_new(raw).map_err($crate::__serde::de::Error::custom)
+            }
+        }
+    };
+    (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {
+        impl $crate::__serde::Serialize for $ty
+        where
+            $raw: $crate::__serde::Serialize,
+        {
+            #[inline]
+            fn serialize<S>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: $crate::__serde::Serializer,
+            {
+                $crate::__serde::Serialize::serialize(self.as_inner(), serializer)
+            }
+        }
+
+        impl<'de> $crate::__serde::Deserialize<'de> for $ty
+        where
+            $rule: $crate::DeserializeRule<'de, $raw>,
+        {
+            #[inline]
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: $crate::__serde::Deserializer<'de>,
+            {
+                let refined =
+                    <$rule as $crate::DeserializeRule<'de, $raw>>::deserialize_refined(
+                        deserializer,
+                    )?;
+                ::core::result::Result::Ok(Self::from_refined(refined))
+            }
+        }
+    };
+    (
+        record_fields
+        $name:ident,
+        [$(($field:ident, $idx:tt)),+ $(,)?],
+        [$($fty:ty),+ $(,)?],
+        [$($field_variant:ident),+ $(,)?] $(,)?
+    ) => {
+        impl $crate::__serde::Serialize for $name {
+            #[inline]
+            fn serialize<S>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: $crate::__serde::Serializer,
+            {
+                const FIELDS: &[&str] = &[$(stringify!($field)),+];
+                let mut state = serializer.serialize_struct(stringify!($name), FIELDS.len())?;
+
+                $(
+                    $crate::__serde::ser::SerializeStruct::serialize_field(
+                        &mut state,
+                        stringify!($field),
+                        self.$field(),
+                    )?;
+                )+
+
+                $crate::__serde::ser::SerializeStruct::end(state)
+            }
+        }
+
+        impl<'de> $crate::__serde::Deserialize<'de> for $name {
+            #[inline]
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: $crate::__serde::Deserializer<'de>,
+            {
+                enum Field {
+                    $($field_variant),+
+                }
+
+                struct FieldVisitor;
+
+                impl<'de> $crate::__serde::de::Visitor<'de> for FieldVisitor {
+                    type Value = Field;
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        formatter.write_str("record field")
+                    }
+
+                    fn visit_str<E>(self, value: &str) -> ::core::result::Result<Self::Value, E>
+                    where
+                        E: $crate::__serde::de::Error,
+                    {
+                        match value {
+                            $(stringify!($field) => ::core::result::Result::Ok(Field::$field_variant),)+
+                            _ => ::core::result::Result::Err(
+                                $crate::__serde::de::Error::unknown_field(value, FIELDS),
+                            ),
+                        }
+                    }
+                }
+
+                impl<'de> $crate::__serde::Deserialize<'de> for Field {
+                    fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+                    where
+                        D: $crate::__serde::Deserializer<'de>,
+                    {
+                        deserializer.deserialize_identifier(FieldVisitor)
+                    }
+                }
+
+                struct RecordVisitor;
+
+                impl<'de> $crate::__serde::de::Visitor<'de> for RecordVisitor {
+                    type Value = $name;
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        formatter.write_str(concat!("struct ", stringify!($name)))
+                    }
+
+                    fn visit_map<M>(
+                        self,
+                        mut map: M,
+                    ) -> ::core::result::Result<Self::Value, M::Error>
+                    where
+                        M: $crate::__serde::de::MapAccess<'de>,
+                    {
+                        $(let mut $field: ::core::option::Option<$fty> = ::core::option::Option::None;)+
+
+                        while let ::core::option::Option::Some(key) = map.next_key::<Field>()? {
+                            match key {
+                                $(
+                                    Field::$field_variant => {
+                                        if $field.is_some() {
+                                            return ::core::result::Result::Err(
+                                                $crate::__serde::de::Error::duplicate_field(
+                                                    stringify!($field),
+                                                ),
+                                            );
+                                        }
+                                        $field = ::core::option::Option::Some(map.next_value()?);
+                                    }
+                                )+
+                            }
+                        }
+
+                        $(
+                            let ::core::option::Option::Some($field) = $field else {
+                                return ::core::result::Result::Err(
+                                    $crate::__serde::de::Error::missing_field(
+                                        stringify!($field),
+                                    ),
+                                );
+                            };
+                        )+
+
+                        $name::try_new($($field),+).map_err($crate::__serde::de::Error::custom)
+                    }
+
+                    fn visit_seq<A>(
+                        self,
+                        mut seq: A,
+                    ) -> ::core::result::Result<Self::Value, A::Error>
+                    where
+                        A: $crate::__serde::de::SeqAccess<'de>,
+                    {
+                        $(
+                            let $field: $fty = seq.next_element()?.ok_or_else(|| {
+                                $crate::__serde::de::Error::invalid_length($idx, &self)
+                            })?;
+                        )+
+
+                        $name::try_new($($field),+).map_err($crate::__serde::de::Error::custom)
+                    }
+                }
+
+                const FIELDS: &[&str] = &[$(stringify!($field)),+];
+                deserializer.deserialize_struct(stringify!($name), FIELDS, RecordVisitor)
+            }
+        }
+    };
+    (closed_set $ty:ty $(,)?) => {
+        impl $crate::__serde::Serialize for $ty {
+            #[inline]
+            fn serialize<S>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: $crate::__serde::Serializer,
+            {
+                $crate::serialize_closed_set(self, serializer)
+            }
+        }
+
+        impl<'de> $crate::__serde::Deserialize<'de> for $ty {
+            #[inline]
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: $crate::__serde::Deserializer<'de>,
+            {
+                $crate::deserialize_closed_set(deserializer)
+            }
+        }
+    };
 }
 
 /// Internal helper macro (no-op when `vs-core`'s `serde` feature is disabled).
@@ -31,6 +298,13 @@ macro_rules! __vs_emit_serde {
     (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {};
     (refinement $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {};
     (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {};
+    (
+        record_fields
+        $name:ident,
+        [$(($field:ident, $idx:tt)),+ $(,)?],
+        [$($fty:ty),+ $(,)?],
+        [$($field_variant:ident),+ $(,)?] $(,)?
+    ) => {};
     (closed_set $ty:ty $(,)?) => {};
 }
 
@@ -57,27 +331,279 @@ macro_rules! __vs_emit_proptest {
 
 #[cfg(test)]
 mod tests {
-    struct DummyDomain;
-    struct DummyRaw;
-    struct DummyRule;
-    struct DummyError;
-    struct DummySet;
+    #[cfg(feature = "serde")]
+    extern crate std;
 
-    crate::__vs_emit_serde!(refinement DummyDomain, u32, DummyRule);
-    crate::__vs_emit_serde!(refinement DummyDomain, u32, DummyRule, DummyError);
-    crate::__vs_emit_serde!(record DummyDomain, DummyRaw, DummyRule);
-    crate::__vs_emit_serde!(closed_set DummySet);
+    use crate::kernel::carrier::Refined;
+    use crate::kernel::traits::{Check, Filter, Model};
+    use crate::primitive::closed_set_witnesses::WitnessStatus;
+    use crate::primitive::numeric::{NumericError, Within};
+    use alloc::string::ToString as _;
+    use core::fmt::{self, Display, Formatter};
 
-    crate::__vs_emit_proptest!(refinement DummyDomain, u32, DummyRule);
-    crate::__vs_emit_proptest!(record DummyDomain, DummyRaw, DummyRule);
-    crate::__vs_emit_proptest!(closed_set DummySet);
+    #[derive(Debug, PartialEq, Eq)]
+    struct SampleDomain(Refined<u32, Within<1, 10>>);
+
+    impl SampleDomain {
+        const fn as_inner(&self) -> &u32 {
+            self.0.as_inner()
+        }
+
+        const fn from_refined(refined: Refined<u32, Within<1, 10>>) -> Self {
+            Self(refined)
+        }
+
+        fn try_new(raw: u32) -> Result<Self, NumericError> {
+            Refined::<u32, Within<1, 10>>::try_new(raw).map(Self::from_refined)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SampleDomainError;
+
+    impl Display for SampleDomainError {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("sample domain out of range")
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct SampleErrorDomain(Refined<u32, Within<1, 10>>);
+
+    impl SampleErrorDomain {
+        const fn as_inner(&self) -> &u32 {
+            self.0.as_inner()
+        }
+
+        fn try_new(raw: u32) -> Result<Self, SampleDomainError> {
+            Refined::<u32, Within<1, 10>>::try_new(raw)
+                .map(Self)
+                .map_err(|_| SampleDomainError)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct PairErr;
+
+    impl Model for PairErr {
+        type M = Self;
+    }
+
+    impl Display for PairErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("lo must be <= hi")
+        }
+    }
+
+    struct OrderedPairCheck;
+
+    impl Check<(u32, u32)> for OrderedPairCheck {
+        type Error = PairErr;
+
+        fn check(v: &(u32, u32)) -> Result<(), PairErr> {
+            if v.0 <= v.1 { Ok(()) } else { Err(PairErr) }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct TupleRecord(Refined<(u32, u32), Filter<OrderedPairCheck>>);
+
+    impl TupleRecord {
+        const fn as_inner(&self) -> &(u32, u32) {
+            self.0.as_inner()
+        }
+
+        const fn from_refined(refined: Refined<(u32, u32), Filter<OrderedPairCheck>>) -> Self {
+            Self(refined)
+        }
+
+        fn try_new(lo: u32, hi: u32) -> Result<Self, PairErr> {
+            Refined::<(u32, u32), Filter<OrderedPairCheck>>::try_new((lo, hi))
+                .map(Self::from_refined)
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct NamedRecord {
+        lo: u32,
+        hi: u32,
+    }
+
+    impl NamedRecord {
+        const fn lo(&self) -> &u32 {
+            &self.lo
+        }
+
+        const fn hi(&self) -> &u32 {
+            &self.hi
+        }
+
+        const fn try_new(lo: u32, hi: u32) -> Result<Self, PairErr> {
+            if lo <= hi {
+                Ok(Self { lo, hi })
+            } else {
+                Err(PairErr)
+            }
+        }
+    }
+
+    crate::__vs_emit_serde!(refinement SampleDomain, u32, Within<1, 10>);
+    crate::__vs_emit_serde!(refinement SampleErrorDomain, u32, Within<1, 10>, SampleDomainError);
+    crate::__vs_emit_serde!(record TupleRecord, (u32, u32), Filter<OrderedPairCheck>);
+    crate::__vs_emit_serde!(record_fields NamedRecord, [(lo, 0), (hi, 1)], [u32, u32], [Lo, Hi]);
+    crate::__vs_emit_serde!(closed_set WitnessStatus);
+
+    crate::__vs_emit_proptest!(refinement SampleDomain, u32, Within<1, 10>);
+    crate::__vs_emit_proptest!(record TupleRecord, (u32, u32), Filter<OrderedPairCheck>);
+    crate::__vs_emit_proptest!(closed_set WitnessStatus);
 
     #[test]
     fn feature_dispatch_macros_expand_cleanly_in_all_forms() {
-        assert_ne!(core::any::type_name::<DummyDomain>(), "");
-        assert_ne!(core::any::type_name::<DummyRaw>(), "");
-        assert_ne!(core::any::type_name::<DummyRule>(), "");
-        assert_ne!(core::any::type_name::<DummyError>(), "");
-        assert_ne!(core::any::type_name::<DummySet>(), "");
+        let domain = SampleDomain::try_new(5).expect("valid domain");
+        assert_eq!(*domain.as_inner(), 5);
+        let err_domain = SampleErrorDomain::try_new(5).expect("valid error domain");
+        assert_eq!(*err_domain.as_inner(), 5);
+        assert_eq!(SampleErrorDomain::try_new(0), Err(SampleDomainError));
+        assert_eq!(SampleDomainError.to_string(), "sample domain out of range");
+        let pair = TupleRecord::try_new(1, 3).expect("valid tuple record");
+        assert_eq!(*pair.as_inner(), (1, 3));
+        assert_eq!(TupleRecord::try_new(4, 3), Err(PairErr));
+        let named = NamedRecord::try_new(2, 5).expect("valid named record");
+        assert_eq!((*named.lo(), *named.hi()), (2, 5));
+        assert_eq!(NamedRecord::try_new(5, 2), Err(PairErr));
+        assert_eq!(PairErr.to_string(), "lo must be <= hi");
+        assert_eq!(
+            <WitnessStatus as crate::ClosedSet>::as_str(WitnessStatus::Active),
+            "active"
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn emitted_refinement_and_tuple_record_serde() {
+        let domain = SampleDomain::try_new(7).expect("valid domain");
+        let json = serde_json::to_string(&domain).expect("serialize domain");
+        assert_eq!(json, "7");
+        let round: SampleDomain = serde_json::from_str(&json).expect("deserialize domain");
+        assert_eq!(round, domain);
+        let bad_domain = serde_json::from_str::<SampleDomain>("0").expect_err("reject 0");
+        assert!(bad_domain.to_string().contains("not in admissible range"));
+
+        let err_domain = SampleErrorDomain::try_new(7).expect("valid error domain");
+        let json = serde_json::to_string(&err_domain).expect("serialize error domain");
+        assert_eq!(json, "7");
+        let round: SampleErrorDomain =
+            serde_json::from_str(&json).expect("deserialize error domain");
+        assert_eq!(round, err_domain);
+        let bad_type =
+            serde_json::from_str::<SampleErrorDomain>(r#""nope""#).expect_err("reject string");
+        assert!(bad_type.to_string().contains("invalid type: string"));
+        let bad_range =
+            serde_json::from_str::<SampleErrorDomain>("0").expect_err("reject out-of-range");
+        assert!(bad_range.to_string().contains("sample domain out of range"));
+
+        let tuple = TupleRecord::try_new(2, 9).expect("valid tuple");
+        let json = serde_json::to_string(&tuple).expect("serialize tuple");
+        assert_eq!(json, "[2,9]");
+        let round: TupleRecord = serde_json::from_str(&json).expect("deserialize tuple");
+        assert_eq!(round, tuple);
+        let bad_tuple = serde_json::from_str::<TupleRecord>("[9,2]").expect_err("reject inverted");
+        assert!(bad_tuple.to_string().contains("lo must be <= hi"));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn emitted_record_fields_serde() {
+        struct FailAfterWrites {
+            remaining_calls: usize,
+        }
+
+        impl std::io::Write for FailAfterWrites {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if let Some(next) = self.remaining_calls.checked_sub(1) {
+                    self.remaining_calls = next;
+                    Ok(buf.len())
+                } else {
+                    Err(std::io::Error::other("io limit"))
+                }
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let named = NamedRecord::try_new(3, 8).expect("valid named");
+        let json = serde_json::to_string(&named).expect("serialize named");
+        assert_eq!(json, r#"{"lo":3,"hi":8}"#);
+        let round: NamedRecord = serde_json::from_str(&json).expect("deserialize named");
+        assert_eq!(round, named);
+        let from_seq: NamedRecord = serde_json::from_str("[3,8]").expect("deserialize seq");
+        assert_eq!(from_seq, named);
+
+        for (input, needle) in [
+            ("[3]", "invalid length 1"),
+            ("[]", "invalid length 0"),
+            (r#"{"lo":3,"hi":8,"extra":1}"#, "unknown field `extra`"),
+            (r#"{"lo":3,"lo":4,"hi":8}"#, "duplicate field `lo`"),
+            (r#"{"lo":3,"hi":8,"hi":9}"#, "duplicate field `hi`"),
+            (r#"{"lo":3}"#, "missing field `hi`"),
+            (r#"{"hi":8}"#, "missing field `lo`"),
+            (r#"{"lo":9,"hi":2}"#, "lo must be <= hi"),
+            ("42", "expected struct NamedRecord"),
+            (r#"{"lo":"x","hi":8}"#, "invalid type: string"),
+            (r#"{"lo":3,"hi":"x"}"#, "invalid type: string"),
+            (r#"["x",8]"#, "invalid type: string"),
+            (r#"[3,"x"]"#, "invalid type: string"),
+            ("[9,2]", "lo must be <= hi"),
+        ] {
+            let err = serde_json::from_str::<NamedRecord>(input)
+                .expect_err("invalid NamedRecord wire input must fail");
+            assert!(
+                err.to_string().contains(needle),
+                "input {input}: expected {needle:?} in {err}",
+            );
+        }
+
+        serde_test::assert_de_tokens_error::<NamedRecord>(
+            &[
+                serde_test::Token::Map { len: Some(1) },
+                serde_test::Token::I32(1),
+            ],
+            "invalid type: integer `1`, expected record field",
+        );
+
+        let mut failures = 0_usize;
+        let mut successes = 0_usize;
+        for calls in 0..20_usize {
+            let mut writer = FailAfterWrites {
+                remaining_calls: calls,
+            };
+            match serde_json::to_writer(&mut writer, &named) {
+                Ok(()) => {
+                    successes = successes.checked_add(1).expect("bounded");
+                    std::io::Write::flush(&mut writer).expect("flush ok");
+                }
+                Err(err) => {
+                    assert!(err.to_string().contains("io limit"));
+                    failures = failures.checked_add(1).expect("bounded");
+                }
+            }
+        }
+        assert!(failures > 0);
+        assert!(successes > 0);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn emitted_closed_set_serde() {
+        let status_json = serde_json::to_string(&WitnessStatus::Active).expect("serialize status");
+        assert_eq!(status_json, r#""active""#);
+        let round: WitnessStatus =
+            serde_json::from_str(r#""pending""#).expect("deserialize status");
+        assert_eq!(round, WitnessStatus::Pending);
+        let bad_status = serde_json::from_str::<WitnessStatus>(r#""unknown""#)
+            .expect_err("reject unknown status");
+        assert!(bad_status.to_string().contains("invalid value \"unknown\""));
     }
 }

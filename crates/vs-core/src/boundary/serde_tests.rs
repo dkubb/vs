@@ -1,0 +1,1512 @@
+use super::{
+    DeserializeRule, DisjunctionErrors, closed_set, deserialize_closed_set,
+    fmt_closed_set_expecting, fmt_disjunction_errors, serialize_closed_set,
+};
+use crate::algebra::total_map::TotalMap;
+use crate::composition::{All, AllLift, And, AndLift, Any, IdLift, LiftErr, MapErr, Or};
+use crate::kernel::carrier::Refined;
+use crate::kernel::laws::{Rejected, VerifiedErrorMapper};
+use crate::kernel::traits::{Check, Filter, Model, Opaque};
+use crate::primitive::closed_set_witnesses::WitnessStatus;
+use crate::primitive::collection::{
+    AllItems, AndCollection, AnyOf, CollectionError, CollectionLenLift, Distinct, IdentityKey,
+    ItemPredicate, LenItems, NonEmptyVec, NoneOf, Sorted, UniqueByKey,
+};
+use crate::primitive::duration::{DurationAtLeast, DurationAtMost, DurationInRange};
+use crate::primitive::index::IndexBelow;
+use crate::primitive::map::{AllKeys, AllMap, AllValues, LenEntries};
+use crate::primitive::net::{HostPort, NonLoopback, NonMulticast, NonUnspecified};
+use crate::primitive::numeric::{
+    AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Negative, NonZero, Not, NotEqualTo,
+    NumericError, Positive, Within, Xor,
+};
+use crate::primitive::path::RelativePath;
+use crate::primitive::string::{
+    AsciiAlphanumeric, BoundedLine, BoundedText, EachChar, FirstChar, IdentStart, LenBytes,
+    LenChars, NonEmpty,
+};
+#[cfg(feature = "hex")]
+use crate::primitive::string::{HexFixedAny, HexFixedLower, HexFixedNormalized};
+use crate::transform::{AsciiLowercase, AsciiUppercase, Trim};
+use alloc::borrow::Cow;
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString as _};
+use alloc::vec::Vec;
+use core::cell::Cell;
+use core::fmt::{self, Debug, Display, Formatter, Write as _};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+use core::time::Duration;
+use serde::Serialize as _;
+use serde::de::{Deserialize as _, DeserializeOwned};
+
+// ─── Test helpers ────────────────────────────────────────────────────────────
+
+fn assert_de_err<T: DeserializeOwned + Debug>(json: &str, needle: &str) {
+    let err = serde_json::from_str::<T>(json).expect_err("expected deserialization failure");
+    assert!(
+        err.to_string().contains(needle),
+        "input {json}: expected {needle:?} in {err}",
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EvenErr;
+
+impl Model for EvenErr {
+    type M = Self;
+}
+
+impl Display for EvenErr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("must be even")
+    }
+}
+
+struct EvenCheck;
+
+impl Check<i32> for EvenCheck {
+    type Error = EvenErr;
+
+    fn check(v: &i32) -> Result<(), EvenErr> {
+        if (*v & 1) == 0 { Ok(()) } else { Err(EvenErr) }
+    }
+}
+
+struct NegPred;
+
+impl ItemPredicate<i32> for NegPred {
+    fn matches(item: &i32) -> bool {
+        *item < 0
+    }
+}
+
+struct EqPred<const TARGET: i32>;
+
+impl<const TARGET: i32> ItemPredicate<i32> for EqPred<TARGET> {
+    fn matches(item: &i32) -> bool {
+        *item == TARGET
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CustomMappedErr;
+
+impl Model for CustomMappedErr {
+    type M = Self;
+}
+
+impl Display for CustomMappedErr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("custom domain range error")
+    }
+}
+
+struct CustomNumericMapper;
+
+impl VerifiedErrorMapper<i32, Within<1, 10>> for CustomNumericMapper {
+    type Error = CustomMappedErr;
+
+    fn map_error(rejected: Rejected<i32, Within<1, 10>>) -> CustomMappedErr {
+        let _err = rejected.into_err();
+        CustomMappedErr
+    }
+}
+
+struct LimitedWriter {
+    remaining: usize,
+}
+
+impl fmt::Write for LimitedWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if s.len() > self.remaining {
+            return Err(fmt::Error);
+        }
+        self.remaining = self.remaining.checked_sub(s.len()).ok_or(fmt::Error)?;
+        Ok(())
+    }
+}
+
+/// Custom `SeqAccess` with a forged `size_hint` and infinite element stream to
+/// verify `LenItemsSeqVisitor` clamps capacity and aborts at `MAX + 1`.
+struct InfiniteSeqDeserializer<'cell> {
+    hint: Option<usize>,
+    pulled: &'cell Cell<usize>,
+}
+
+struct InfiniteSeqAccess<'cell> {
+    hint: Option<usize>,
+    pulled: &'cell Cell<usize>,
+}
+
+impl<'de> serde::de::SeqAccess<'de> for InfiniteSeqAccess<'_> {
+    type Error = serde::de::value::Error;
+
+    fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+    where
+        T: serde::de::DeserializeSeed<'de>,
+    {
+        let next = self.pulled.get().checked_add(1).expect("test pull counter");
+        self.pulled.set(next);
+        seed.deserialize(serde::de::value::I32Deserializer::new(1))
+            .map(Some)
+    }
+
+    fn size_hint(&self) -> Option<usize> {
+        self.hint
+    }
+}
+
+impl<'de> serde::Deserializer<'de> for InfiniteSeqDeserializer<'_> {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        visitor.visit_seq(InfiniteSeqAccess {
+            hint: self.hint,
+            pulled: self.pulled,
+        })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// Custom `MapAccess` yielding ascending distinct `i32` keys forever, tracking
+/// exact key and value pull counts.
+struct InfiniteMapDeserializer<'cell> {
+    keys_pulled: &'cell Cell<usize>,
+    vals_pulled: &'cell Cell<usize>,
+}
+
+struct InfiniteMapAccess<'cell> {
+    keys_pulled: &'cell Cell<usize>,
+    vals_pulled: &'cell Cell<usize>,
+}
+
+impl<'de> serde::de::MapAccess<'de> for InfiniteMapAccess<'_> {
+    type Error = serde::de::value::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: serde::de::DeserializeSeed<'de>,
+    {
+        let count = self
+            .keys_pulled
+            .get()
+            .checked_add(1)
+            .expect("test key counter");
+        self.keys_pulled.set(count);
+        let key = i32::try_from(count).map_err(serde::de::Error::custom)?;
+        seed.deserialize(serde::de::value::I32Deserializer::new(key))
+            .map(Some)
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::DeserializeSeed<'de>,
+    {
+        let count = self
+            .vals_pulled
+            .get()
+            .checked_add(1)
+            .expect("test val counter");
+        self.vals_pulled.set(count);
+        seed.deserialize(serde::de::value::I32Deserializer::new(1))
+    }
+}
+
+impl<'de> serde::Deserializer<'de> for InfiniteMapDeserializer<'_> {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        visitor.visit_map(InfiniteMapAccess {
+            keys_pulled: self.keys_pulled,
+            vals_pulled: self.vals_pulled,
+        })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// Custom `MapAccess` yielding infinite `"active"` duplicate keys for
+/// `TotalMap` hard-duplicate-abort verification.
+struct InfiniteDupClosedSetMap<'cell> {
+    pulled: &'cell Cell<usize>,
+}
+
+impl<'de> serde::de::MapAccess<'de> for InfiniteDupClosedSetMap<'_> {
+    type Error = serde::de::value::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: serde::de::DeserializeSeed<'de>,
+    {
+        let next = self.pulled.get().checked_add(1).expect("dup key counter");
+        self.pulled.set(next);
+        seed.deserialize(serde::de::value::StrDeserializer::new("active"))
+            .map(Some)
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::DeserializeSeed<'de>,
+    {
+        seed.deserialize(serde::de::value::U32Deserializer::new(1))
+    }
+}
+
+impl<'de> serde::Deserializer<'de> for InfiniteDupClosedSetMap<'_> {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        visitor.visit_map(self)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// Minimal failing serializer for testing `TotalMap::serialize`'s `?`
+/// branches (`serialize_map` failure and `serialize_entry` failure).
+#[derive(Debug)]
+struct FailSerErr;
+
+impl Display for FailSerErr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("serializer failed")
+    }
+}
+
+impl core::error::Error for FailSerErr {}
+
+impl serde::ser::Error for FailSerErr {
+    fn custom<T: Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MapSerMode {
+    FailStart,
+    FailEntry,
+    Succeed,
+}
+
+struct FailingMapSerializer {
+    mode: MapSerMode,
+}
+
+struct FailingSerializeMap {
+    fail_entry: bool,
+}
+
+impl serde::ser::SerializeMap for FailingSerializeMap {
+    type Ok = ();
+    type Error = FailSerErr;
+
+    fn serialize_key<T: ?Sized + serde::Serialize>(&mut self, _key: &T) -> Result<(), FailSerErr> {
+        if self.fail_entry {
+            Err(FailSerErr)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn serialize_value<T: ?Sized + serde::Serialize>(
+        &mut self,
+        _val: &T,
+    ) -> Result<(), FailSerErr> {
+        if self.fail_entry {
+            Err(FailSerErr)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn end(self) -> Result<(), FailSerErr> {
+        Ok(())
+    }
+}
+
+impl serde::Serializer for FailingMapSerializer {
+    type Ok = ();
+    type Error = FailSerErr;
+    type SerializeSeq = serde::ser::Impossible<(), FailSerErr>;
+    type SerializeTuple = serde::ser::Impossible<(), FailSerErr>;
+    type SerializeTupleStruct = serde::ser::Impossible<(), FailSerErr>;
+    type SerializeTupleVariant = serde::ser::Impossible<(), FailSerErr>;
+    type SerializeMap = FailingSerializeMap;
+    type SerializeStruct = serde::ser::Impossible<(), FailSerErr>;
+    type SerializeStructVariant = serde::ser::Impossible<(), FailSerErr>;
+
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        match self.mode {
+            MapSerMode::FailStart => Err(FailSerErr),
+            MapSerMode::FailEntry => Ok(FailingSerializeMap { fail_entry: true }),
+            MapSerMode::Succeed => Ok(FailingSerializeMap { fail_entry: false }),
+        }
+    }
+
+    fn serialize_bool(self, _v: bool) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_i8(self, _v: i8) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_i16(self, _v: i16) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_i32(self, _v: i32) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_i64(self, _v: i64) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_u8(self, _v: u8) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_u16(self, _v: u16) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_u32(self, _v: u32) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_u64(self, _v: u64) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_f32(self, _v: f32) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_f64(self, _v: f64) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_char(self, _v: char) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_str(self, _v: &str) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_bytes(self, _v: &[u8]) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_none(self) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_some<T: ?Sized + serde::Serialize>(self, _v: &T) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_unit(self) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+    ) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(
+        self,
+        _name: &'static str,
+        _value: &T,
+    ) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _value: &T,
+    ) -> Result<(), FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleStruct, FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, FailSerErr> {
+        Err(FailSerErr)
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, FailSerErr> {
+        Err(FailSerErr)
+    }
+}
+
+// ─── 1. Numeric & Index ──────────────────────────────────────────────────────
+
+#[test]
+fn numeric_and_index_rules_round_trip_and_reject() {
+    type XorRule = Xor<AtLeast<10>, AtMost<20>>;
+
+    let ok: Refined<i32, Within<0, 100>> = serde_json::from_str("42").expect("within");
+    assert_eq!(serde_json::to_string(&ok).expect("ser"), "42");
+    assert_de_err::<Refined<i32, Within<0, 100>>>("101", "not in admissible range");
+    assert_de_err::<Refined<i32, Within<0, 100>>>(r#""bad""#, "invalid type");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, AtLeast<5>>>("5")
+            .expect("at_least")
+            .as_inner(),
+        5
+    );
+    assert_de_err::<Refined<i32, AtLeast<5>>>("4", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, AtMost<5>>>("5")
+            .expect("at_most")
+            .as_inner(),
+        5
+    );
+    assert_de_err::<Refined<i32, AtMost<5>>>("6", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, GreaterThan<5>>>("6")
+            .expect("gt")
+            .as_inner(),
+        6
+    );
+    assert_de_err::<Refined<i32, GreaterThan<5>>>("5", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, LessThan<5>>>("4")
+            .expect("lt")
+            .as_inner(),
+        4
+    );
+    assert_de_err::<Refined<i32, LessThan<5>>>("5", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, EqualTo<7>>>("7")
+            .expect("eq")
+            .as_inner(),
+        7
+    );
+    assert_de_err::<Refined<i32, EqualTo<7>>>("8", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, Not<EqualTo<7>>>>("8")
+            .expect("not")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, NotEqualTo<7>>>("7", "not in admissible range");
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, NonZero>>("-1")
+            .expect("nonzero")
+            .as_inner(),
+        -1
+    );
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, Positive>>("1")
+            .expect("pos")
+            .as_inner(),
+        1
+    );
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, Negative>>("-1")
+            .expect("neg")
+            .as_inner(),
+        -1
+    );
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, XorRule>>("5")
+            .expect("xor")
+            .as_inner(),
+        5
+    );
+    assert_de_err::<Refined<i32, XorRule>>("15", "not in admissible range");
+
+    let idx: Refined<usize, IndexBelow<4>> = serde_json::from_str("3").expect("idx ok");
+    assert_eq!(serde_json::to_string(&idx).expect("ser idx"), "3");
+    assert_de_err::<Refined<usize, IndexBelow<4>>>("4", "index 4 is not below its upper bound");
+}
+
+// ─── 2. Strings & Transformers ───────────────────────────────────────────────
+
+#[test]
+fn string_and_transformer_rules_round_trip_and_reject() {
+    let lc: Refined<String, LenChars<2, 4>> = serde_json::from_str(r#""ab""#).expect("lc");
+    assert_eq!(serde_json::to_string(&lc).expect("ser"), r#""ab""#);
+    assert_de_err::<Refined<String, LenChars<2, 4>>>(r#""a""#, "character");
+
+    let lb: Refined<String, LenBytes<1, 3>> = serde_json::from_str(r#""hi""#).expect("lb");
+    assert_eq!(lb.as_inner(), "hi");
+    assert_de_err::<Refined<String, LenBytes<1, 3>>>(r#""abcd""#, "byte");
+
+    let ne: Refined<&str, NonEmpty> = serde_json::from_str(r#""ok""#).expect("borrowed ne");
+    assert_eq!(*ne.as_inner(), "ok");
+    assert_de_err::<Refined<String, NonEmpty>>(r#""""#, "empty");
+
+    let ec: Refined<String, EachChar<AsciiAlphanumeric>> =
+        serde_json::from_str(r#""abc123""#).expect("each_char");
+    assert_eq!(ec.as_inner(), "abc123");
+    assert_de_err::<Refined<String, EachChar<AsciiAlphanumeric>>>(r#""a!""#, "character");
+
+    let fc: Refined<String, FirstChar<IdentStart>> =
+        serde_json::from_str(r#""_x""#).expect("first_char");
+    assert_eq!(fc.as_inner(), "_x");
+    assert_de_err::<Refined<String, FirstChar<IdentStart>>>(r#""9x""#, "first");
+
+    let bl: Refined<String, BoundedLine<10>> = serde_json::from_str(r#""hello""#).expect("line");
+    assert_eq!(bl.as_inner(), "hello");
+    let bt: Refined<String, BoundedText<10>> = serde_json::from_str(r#""a\nb""#).expect("text");
+    assert_eq!(bt.as_inner(), "a\nb");
+
+    let trimmed: Refined<String, Trim<NonEmpty>> =
+        serde_json::from_str(r#""  hi  ""#).expect("trim");
+    assert_eq!(trimmed.as_inner(), "hi");
+    let re_encoded = serde_json::to_string(&trimmed).expect("re-encode");
+    let re_decoded: Refined<String, Trim<NonEmpty>> =
+        serde_json::from_str(&re_encoded).expect("re-decode");
+    assert_eq!(re_decoded, trimmed);
+    assert_de_err::<Refined<String, Trim<NonEmpty>>>(r#""   ""#, "empty");
+
+    let trimmed_cow: Refined<Cow<'_, str>, Trim<NonEmpty>> =
+        serde_json::from_str(r#"" ok ""#).expect("trim cow");
+    assert_eq!(trimmed_cow.as_inner(), "ok");
+
+    let lower: Refined<Box<str>, AsciiLowercase<NonEmpty>> =
+        serde_json::from_str(r#""AbC""#).expect("lower");
+    assert_eq!(&**lower.as_inner(), "abc");
+    assert_de_err::<Refined<String, AsciiLowercase<NonEmpty>>>(r#""""#, "empty");
+
+    let upper: Refined<String, AsciiUppercase<NonEmpty>> =
+        serde_json::from_str(r#""aBc""#).expect("upper");
+    assert_eq!(upper.as_inner(), "ABC");
+    assert_de_err::<Refined<String, AsciiUppercase<NonEmpty>>>(r#""""#, "empty");
+
+    #[cfg(feature = "hex")]
+    {
+        let hlow: Refined<String, HexFixedLower<4>> =
+            serde_json::from_str(r#""dead""#).expect("hex lower");
+        assert_eq!(hlow.as_inner(), "dead");
+        assert_de_err::<Refined<String, HexFixedLower<4>>>(r#""DEAD""#, "character");
+
+        let hany: Refined<String, HexFixedAny<4>> =
+            serde_json::from_str(r#""DeAd""#).expect("hex any");
+        assert_eq!(hany.as_inner(), "DeAd");
+        assert_de_err::<Refined<String, HexFixedAny<4>>>(r#""de""#, "hex");
+
+        let hnorm: Refined<String, HexFixedNormalized<4>> =
+            serde_json::from_str(r#""BEEF""#).expect("hex norm");
+        assert_eq!(hnorm.as_inner(), "beef");
+    }
+}
+
+// ─── 3. Collections & Streaming `LenItems` ───────────────────────────────────
+
+#[test]
+fn len_items_streaming_bounds_and_abort_at_max_plus_one() {
+    type Bounded = Refined<Vec<i32>, LenItems<2, 4>>;
+
+    let min_ok: Bounded = serde_json::from_str("[1,2]").expect("min");
+    assert_eq!(serde_json::to_string(&min_ok).expect("ser"), "[1,2]");
+    let max_ok: Bounded = serde_json::from_str("[1,2,3,4]").expect("max");
+    assert_eq!(max_ok.as_inner(), &[1, 2, 3, 4]);
+
+    assert_de_err::<Bounded>("[1]", "collection length 1 is out of allowed range");
+    assert_de_err::<Bounded>(
+        "[1,2,3,4,5,6]",
+        "collection length 5 is out of allowed range",
+    );
+
+    let empty: Refined<Vec<i32>, LenItems<0, 0>> = serde_json::from_str("[]").expect("max 0 empty");
+    assert_eq!(empty.as_inner().len(), 0);
+    assert_de_err::<Refined<Vec<i32>, LenItems<0, 0>>>(
+        "[1]",
+        "collection length 1 is out of allowed range",
+    );
+
+    assert_de_err::<Bounded>("42", "expected a sequence");
+    assert_de_err::<Bounded>(r#"[1,"x"]"#, "invalid type: string");
+    let bad_at_overflow =
+        serde_json::from_str::<Bounded>("[1,2,3,4,").expect_err("malformed at max+1");
+    assert!(bad_at_overflow.is_eof());
+
+    let pulled = Cell::new(0);
+    let de = InfiniteSeqDeserializer {
+        hint: Some(usize::MAX),
+        pulled: &pulled,
+    };
+    let err = Bounded::deserialize(de).expect_err("infinite seq must abort");
+    assert_eq!(
+        err.to_string(),
+        "collection length 5 is out of allowed range"
+    );
+    assert_eq!(pulled.get(), 5);
+
+    serde_test::assert_ser_tokens(
+        &min_ok,
+        &[
+            serde_test::Token::Seq { len: Some(2) },
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(2),
+            serde_test::Token::SeqEnd,
+        ],
+    );
+    serde_test::assert_de_tokens(
+        &min_ok,
+        &[
+            serde_test::Token::Seq { len: Some(2) },
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(2),
+            serde_test::Token::SeqEnd,
+        ],
+    );
+    // Aborts on the `(MAX + 1)`-th element token without consuming `SeqEnd`.
+    serde_test::assert_de_tokens_error::<Refined<Vec<i32>, NonEmptyVec<1>>>(
+        &[
+            serde_test::Token::Seq { len: Some(2) },
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(2),
+        ],
+        "collection length 2 is out of allowed range",
+    );
+}
+
+#[test]
+fn non_streaming_collection_rules_round_trip_and_reject() {
+    let all_ok: Refined<Vec<i32>, AllItems<Within<1, 5>>> =
+        serde_json::from_str("[1,3,5]").expect("all_items");
+    assert_eq!(all_ok.as_inner(), &[1, 3, 5]);
+    assert_de_err::<Refined<Vec<i32>, AllItems<Within<1, 5>>>>("[1,9]", "index 1");
+
+    let uniq: Refined<Vec<i32>, UniqueByKey<IdentityKey>> =
+        serde_json::from_str("[1,2,3]").expect("uniq");
+    assert_eq!(uniq.as_inner(), &[1, 2, 3]);
+    assert_de_err::<Refined<Vec<i32>, UniqueByKey<IdentityKey>>>("[1,1]", "duplicate");
+
+    let dist: Refined<Vec<i32>, Distinct> = serde_json::from_str("[3,1,2]").expect("distinct");
+    assert_eq!(dist.as_inner(), &[3, 1, 2]);
+    assert_de_err::<Refined<Vec<i32>, Distinct>>("[1,2,1]", "duplicate");
+
+    let sorted: Refined<Vec<i32>, Sorted> = serde_json::from_str("[1,2,3]").expect("sorted");
+    assert_eq!(sorted.as_inner(), &[1, 2, 3]);
+    assert_de_err::<Refined<Vec<i32>, Sorted>>("[2,1]", "unsorted");
+
+    let none_of: Refined<Vec<i32>, NoneOf<NegPred>> =
+        serde_json::from_str("[0,1,2]").expect("none_of");
+    assert_eq!(none_of.as_inner(), &[0, 1, 2]);
+    assert_de_err::<Refined<Vec<i32>, NoneOf<NegPred>>>("[0,-1]", "forbidden");
+
+    let any_of: Refined<Vec<i32>, AnyOf<NegPred>> = serde_json::from_str("[0,-1]").expect("any_of");
+    assert_eq!(any_of.as_inner(), &[0, -1]);
+    assert_de_err::<Refined<Vec<i32>, AnyOf<NegPred>>>("[0,1]", "matched");
+}
+
+// ─── 4. Maps & Streaming `LenEntries` (Duplicates / Drain / Precedence) ──────
+
+#[test]
+fn len_entries_streaming_duplicates_precedence_and_abort() {
+    type Bounded = Refined<BTreeMap<i32, i32>, LenEntries<2, 4>>;
+
+    let min_ok: Bounded = serde_json::from_str(r#"{"1":10,"2":20}"#).expect("min");
+    assert_eq!(
+        serde_json::to_string(&min_ok).expect("ser"),
+        r#"{"1":10,"2":20}"#
+    );
+    let max_ok: Bounded = serde_json::from_str(r#"{"1":10,"2":20,"3":30,"4":40}"#).expect("max");
+    assert_eq!(max_ok.as_inner().len(), 4);
+
+    assert_de_err::<Bounded>(r#"{"1":10}"#, "map length 1 out of range");
+    assert_de_err::<Bounded>(
+        r#"{"1":10,"2":20,"3":30,"4":40,"5":50}"#,
+        "map length 5 out of range",
+    );
+
+    // Duplicate keys collapse last-wins AT MAX boundary (5 wire pairs, 4 distinct)
+    let dup_max: Bounded =
+        serde_json::from_str(r#"{"1":10,"2":20,"3":30,"4":40,"1":99}"#).expect("dup at max");
+    assert_eq!(dup_max.as_inner().get(&1), Some(&99));
+    assert_eq!(dup_max.as_inner().len(), 4);
+
+    // Duplicate keys under MIN still reject on distinct count (1 < 2)
+    assert_de_err::<Bounded>(r#"{"1":10,"1":20}"#, "map length 1 out of range");
+
+    // Precedence: bad value inside window surfaces value decode error
+    assert_de_err::<Bounded>(
+        r#"{"1":10,"2":"x","3":30,"4":40,"5":50}"#,
+        "invalid type: string",
+    );
+
+    // Precedence: bad value AT MAX + 1 distinct key is bypassed by Drain
+    assert_de_err::<Bounded>(
+        r#"{"1":10,"2":20,"3":30,"4":40,"5":"x"}"#,
+        "map length 5 out of range",
+    );
+
+    // Precedence: bad key inside window surfaces key decode error
+    assert_de_err::<Bounded>(r#"{"1":10,"bad":20}"#, "expected key to be a number");
+
+    // MIN = MAX = 0
+    let empty: Refined<BTreeMap<i32, i32>, LenEntries<0, 0>> =
+        serde_json::from_str("{}").expect("max 0 empty");
+    assert!(empty.as_inner().is_empty());
+    assert_de_err::<Refined<BTreeMap<i32, i32>, LenEntries<0, 0>>>(
+        r#"{"1":10,"2":20}"#,
+        "map length 1 out of range",
+    );
+
+    assert_de_err::<Bounded>("5", "expected a map");
+
+    // Infinite distinct MapAccess aborts at MAX + 1 = 5 keys, 4 values
+    let keys_pulled = Cell::new(0);
+    let vals_pulled = Cell::new(0);
+    let de = InfiniteMapDeserializer {
+        keys_pulled: &keys_pulled,
+        vals_pulled: &vals_pulled,
+    };
+    let err = Bounded::deserialize(de).expect_err("infinite map must abort");
+    assert_eq!(err.to_string(), "map length 5 out of range");
+    assert_eq!(keys_pulled.get(), 5);
+    assert_eq!(vals_pulled.get(), 4);
+
+    // Token-level serde_test
+    let dup_token_expected: Refined<BTreeMap<i32, i32>, LenEntries<1, 1>> =
+        Refined::try_new(BTreeMap::from([(1, 2)])).expect("valid");
+    serde_test::assert_de_tokens(
+        &dup_token_expected,
+        &[
+            serde_test::Token::Map { len: Some(2) },
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(2),
+            serde_test::Token::MapEnd,
+        ],
+    );
+    // Aborts on the `(MAX + 1)`-th distinct key token without consuming its
+    // value token or `MapEnd`.
+    serde_test::assert_de_tokens_error::<Refined<BTreeMap<i32, i32>, LenEntries<0, 1>>>(
+        &[
+            serde_test::Token::Map { len: Some(2) },
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(1),
+            serde_test::Token::I32(2),
+        ],
+        "map length 2 out of range",
+    );
+}
+
+#[test]
+fn all_keys_all_values_and_all_four_all_map_forms_serde() {
+    type M3 = Refined<
+        BTreeMap<i32, String>,
+        AllMap<(
+            LenEntries<1, 2>,
+            AllKeys<Within<1, 5>>,
+            AllValues<Trim<NonEmpty>>,
+        )>,
+    >;
+    type M2k = Refined<BTreeMap<i32, i32>, AllMap<(LenEntries<1, 2>, AllKeys<Within<1, 5>>)>>;
+    type M2v =
+        Refined<BTreeMap<i32, String>, AllMap<(LenEntries<1, 2>, AllValues<Trim<NonEmpty>>)>>;
+    type Mkv =
+        Refined<BTreeMap<i32, String>, AllMap<(AllKeys<Within<1, 5>>, AllValues<Trim<NonEmpty>>)>>;
+
+    let ak: Refined<BTreeMap<i32, i32>, AllKeys<Within<1, 10>>> =
+        serde_json::from_str(r#"{"1":10,"10":20}"#).expect("all_keys");
+    assert_eq!(ak.as_inner().len(), 2);
+    assert_de_err::<Refined<BTreeMap<i32, i32>, AllKeys<Within<1, 10>>>>(
+        r#"{"0":10}"#,
+        "invalid map key",
+    );
+
+    let av: Refined<BTreeMap<i32, String>, AllValues<Trim<NonEmpty>>> =
+        serde_json::from_str(r#"{"1":" hi "}"#).expect("all_values");
+    assert_eq!(av.as_inner().get(&1).map(String::as_str), Some("hi"));
+    assert_de_err::<Refined<BTreeMap<i32, String>, AllValues<Trim<NonEmpty>>>>(
+        r#"{"1":"  "}"#,
+        "invalid map value",
+    );
+
+    let m3: M3 = serde_json::from_str(r#"{"1":" a "}"#).expect("m3 ok");
+    assert_eq!(m3.as_inner().get(&1).map(String::as_str), Some("a"));
+    assert_de_err::<M3>(r#"{"1":"a","2":"b","3":"c"}"#, "map length 3 out of range");
+    assert_de_err::<M3>(r#"{"9":"a"}"#, "invalid map key at index 0");
+    assert_de_err::<M3>(r#"{"1":"  "}"#, "invalid map value at index 0");
+
+    let m2k: M2k = serde_json::from_str(r#"{"2":10}"#).expect("m2k ok");
+    assert_eq!(m2k.as_inner().get(&2), Some(&10));
+    assert_de_err::<M2k>("{}", "map length 0 out of range");
+    assert_de_err::<M2k>(r#"{"9":10}"#, "invalid map key");
+
+    let m2v: M2v = serde_json::from_str(r#"{"1":" ok "}"#).expect("m2v ok");
+    assert_eq!(m2v.as_inner().get(&1).map(String::as_str), Some("ok"));
+    assert_de_err::<M2v>("{}", "map length 0 out of range");
+    assert_de_err::<M2v>(r#"{"1":"   "}"#, "invalid map value");
+
+    let mkv: Mkv = serde_json::from_str(r#"{"1":" ok "}"#).expect("mkv ok");
+    assert_eq!(mkv.as_inner().get(&1).map(String::as_str), Some("ok"));
+    assert_de_err::<Mkv>(r#"{"9":"ok"}"#, "invalid map key");
+}
+
+// ─── 5. Duration, Net, Path, Filter, Opaque ──────────────────────────────────
+
+#[test]
+fn duration_net_path_filter_and_opaque_serde() {
+    let dur_json = serde_json::to_string(&Duration::from_secs(3)).expect("ser dur");
+    let d_min: Refined<Duration, DurationAtLeast<1_000_000_000>> =
+        serde_json::from_str(&dur_json).expect("dur min");
+    assert_eq!(*d_min.as_inner(), Duration::from_secs(3));
+    let d_max: Refined<Duration, DurationAtMost<5_000_000_000>> =
+        serde_json::from_str(&dur_json).expect("dur max");
+    assert_eq!(*d_max.as_inner(), Duration::from_secs(3));
+    let d_rng: Refined<Duration, DurationInRange<1_000_000_000, 5_000_000_000>> =
+        serde_json::from_str(&dur_json).expect("dur range");
+    assert_eq!(*d_rng.as_inner(), Duration::from_secs(3));
+    let zero_json = serde_json::to_string(&Duration::ZERO).expect("ser zero");
+    assert_de_err::<Refined<Duration, DurationAtLeast<1>>>(&zero_json, "out of admissible range");
+
+    let ip_ok: Refined<IpAddr, NonLoopback> =
+        serde_json::from_str(r#""192.0.2.1""#).expect("non loopback");
+    assert_eq!(*ip_ok.as_inner(), IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
+    assert_de_err::<Refined<IpAddr, NonLoopback>>(r#""127.0.0.1""#, "loopback");
+    assert_eq!(
+        *serde_json::from_str::<Refined<IpAddr, NonUnspecified>>(r#""192.0.2.1""#)
+            .expect("non unspec")
+            .as_inner(),
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
+    );
+    assert_de_err::<Refined<IpAddr, NonUnspecified>>(r#""0.0.0.0""#, "unspecified");
+    assert_eq!(
+        *serde_json::from_str::<Refined<IpAddr, NonMulticast>>(r#""192.0.2.1""#)
+            .expect("non mcast")
+            .as_inner(),
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))
+    );
+    assert_de_err::<Refined<IpAddr, NonMulticast>>(r#""224.0.0.1""#, "multicast");
+    let sock: Refined<SocketAddr, HostPort<NonLoopback>> =
+        serde_json::from_str(r#""192.0.2.1:443""#).expect("hostport");
+    assert_eq!(sock.as_inner().port(), 443);
+    assert_de_err::<Refined<SocketAddr, HostPort<NonLoopback>>>(r#""127.0.0.1:443""#, "loopback");
+
+    let path: Refined<String, RelativePath> =
+        serde_json::from_str(r#""dir/file.txt""#).expect("path");
+    assert_eq!(path.as_inner(), "dir/file.txt");
+    let borrowed_path: Refined<&str, RelativePath> =
+        serde_json::from_str(r#""dir/file.txt""#).expect("borrowed path");
+    assert_eq!(*borrowed_path.as_inner(), "dir/file.txt");
+    assert_de_err::<Refined<String, RelativePath>>(r#""../x""#, "parent");
+
+    let even: Refined<i32, Filter<EvenCheck>> = serde_json::from_str("4").expect("even");
+    assert_eq!(*even.as_inner(), 4);
+    assert_de_err::<Refined<i32, Filter<EvenCheck>>>("3", "must be even");
+
+    let opaque = Opaque(42_u32);
+    let opaque_json = serde_json::to_string(&opaque).expect("ser opaque");
+    assert_eq!(opaque_json, "42");
+    let opaque_round: Opaque<u32> = serde_json::from_str(&opaque_json).expect("de opaque");
+    assert_eq!(opaque_round, opaque);
+}
+
+// ─── 6. Composition (`And`, `All 2..=8`, `LiftErr`, `AndLift`, `AllLift 2..=8`, `Or`, `Any 2..=8`, `MapErr`) ─
+
+#[test]
+fn and_lift_err_and_lift_map_err_serde() {
+    type StreamingAnd = Refined<Vec<i32>, And<LenItems<1, 2>, Distinct>>;
+    type Lifted = Refined<
+        Vec<i32>,
+        LiftErr<LenItems<1, 2>, CollectionLenLift, CollectionError<NumericError>>,
+    >;
+    type Col =
+        Refined<Vec<i32>, AndCollection<LenItems<1, 2>, AllItems<Within<1, 5>>, NumericError>>;
+    type ExplicitAndLift = Refined<
+        Vec<i32>,
+        AndLift<
+            LenItems<1, 2>,
+            CollectionLenLift,
+            AllItems<Within<1, 5>>,
+            IdLift,
+            CollectionError<NumericError>,
+        >,
+    >;
+    type Mapped = Refined<i32, MapErr<Within<1, 10>, CustomNumericMapper>>;
+
+    let ok: StreamingAnd = serde_json::from_str("[1,2]").expect("and ok");
+    assert_eq!(ok.as_inner(), &[1, 2]);
+    assert_de_err::<StreamingAnd>("[1,2,3]", "collection length 3 is out of allowed range");
+    let pulled = Cell::new(0);
+    let de = InfiniteSeqDeserializer {
+        hint: None,
+        pulled: &pulled,
+    };
+    assert_eq!(
+        StreamingAnd::deserialize(de)
+            .expect_err("and overflow")
+            .to_string(),
+        "collection length 3 is out of allowed range"
+    );
+    assert_eq!(pulled.get(), 3);
+    assert_de_err::<StreamingAnd>("[1,1]", "duplicate");
+
+    let lifted: Lifted = serde_json::from_str("[7]").expect("lifted ok");
+    assert_eq!(lifted.as_inner(), &[7]);
+    assert_de_err::<Lifted>("[]", "collection length 0 is out of allowed range");
+
+    let col: Col = serde_json::from_str("[1,5]").expect("and_lift ok");
+    assert_eq!(col.as_inner(), &[1, 5]);
+    assert_de_err::<Col>("[1,2,3]", "collection length 3 is out of allowed range");
+    assert_de_err::<Col>("[1,9]", "index 1");
+
+    let explicit: ExplicitAndLift = serde_json::from_str("[2]").expect("explicit and_lift");
+    assert_eq!(explicit.as_inner(), &[2]);
+
+    let m_ok: Mapped = serde_json::from_str("5").expect("mapped ok");
+    assert_eq!(*m_ok.as_inner(), 5);
+    assert_de_err::<Mapped>("99", "custom domain range error");
+}
+
+#[test]
+fn all_arities_2_through_8_forward_leading_hook() {
+    type R2 = All<(AtLeast<1>, AtMost<10>)>;
+    type R3 = All<(AtLeast<1>, AtMost<10>, NotEqualTo<2>)>;
+    type R4 = All<(AtLeast<1>, AtMost<10>, NotEqualTo<2>, NotEqualTo<3>)>;
+    type R5 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+    )>;
+    type R6 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+        NotEqualTo<5>,
+    )>;
+    type R7 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+        NotEqualTo<5>,
+        NotEqualTo<6>,
+    )>;
+    type R8 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+        NotEqualTo<5>,
+        NotEqualTo<6>,
+        NotEqualTo<7>,
+    )>;
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, R2>>("8")
+            .expect("r2")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, R2>>("0", "not in admissible range");
+    assert_de_err::<Refined<i32, R2>>("11", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, R3>>("8")
+            .expect("r3")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, R3>>("0", "not in admissible range");
+    assert_de_err::<Refined<i32, R3>>("11", "not in admissible range");
+    assert_de_err::<Refined<i32, R3>>("2", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, R4>>("8")
+            .expect("r4")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, R4>>("0", "not in admissible range");
+    assert_de_err::<Refined<i32, R4>>("2", "not in admissible range");
+    assert_de_err::<Refined<i32, R4>>("3", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, R5>>("8")
+            .expect("r5")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, R5>>("0", "not in admissible range");
+    assert_de_err::<Refined<i32, R5>>("3", "not in admissible range");
+    assert_de_err::<Refined<i32, R5>>("4", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, R6>>("8")
+            .expect("r6")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, R6>>("0", "not in admissible range");
+    assert_de_err::<Refined<i32, R6>>("4", "not in admissible range");
+    assert_de_err::<Refined<i32, R6>>("5", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, R7>>("8")
+            .expect("r7")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, R7>>("0", "not in admissible range");
+    assert_de_err::<Refined<i32, R7>>("5", "not in admissible range");
+    assert_de_err::<Refined<i32, R7>>("6", "not in admissible range");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, R8>>("8")
+            .expect("r8")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, R8>>("0", "not in admissible range");
+    assert_de_err::<Refined<i32, R8>>("6", "not in admissible range");
+    assert_de_err::<Refined<i32, R8>>("7", "not in admissible range");
+}
+
+#[test]
+fn all_lift_arities_2_through_5_forward_leading_hook() {
+    type E = CollectionError<NumericError>;
+    type L2 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+        ),
+        E,
+    >;
+    type L3 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L4 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L5 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+        ),
+        E,
+    >;
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, L2>>("[6,7,8]")
+            .expect("l2")
+            .as_inner(),
+        &[6, 7, 8]
+    );
+    assert_de_err::<Refined<Vec<i32>, L2>>("[]", "collection length 0");
+    assert_de_err::<Refined<Vec<i32>, L2>>("[99]", "index 0");
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, L3>>("[6,7,8]")
+            .expect("l3")
+            .as_inner(),
+        &[6, 7, 8]
+    );
+    assert_de_err::<Refined<Vec<i32>, L3>>("[]", "collection length 0");
+    assert_de_err::<Refined<Vec<i32>, L3>>("[99]", "index 0");
+    assert_de_err::<Refined<Vec<i32>, L3>>("[6,6]", "duplicate");
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, L4>>("[6,7,8]")
+            .expect("l4")
+            .as_inner(),
+        &[6, 7, 8]
+    );
+    assert_de_err::<Refined<Vec<i32>, L4>>("[]", "collection length 0");
+    assert_de_err::<Refined<Vec<i32>, L4>>("[6,6]", "duplicate");
+    assert_de_err::<Refined<Vec<i32>, L4>>("[8,7]", "unsorted");
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, L5>>("[6,7,8]")
+            .expect("l5")
+            .as_inner(),
+        &[6, 7, 8]
+    );
+    assert_de_err::<Refined<Vec<i32>, L5>>("[]", "collection length 0");
+    assert_de_err::<Refined<Vec<i32>, L5>>("[8,7]", "unsorted");
+    assert_de_err::<Refined<Vec<i32>, L5>>("[2,7]", "forbidden");
+}
+
+#[test]
+fn all_lift_arities_6_through_8_forward_leading_hook() {
+    type E = CollectionError<NumericError>;
+    type L6 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+            (NoneOf<EqPred<3>>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L7 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+            (NoneOf<EqPred<3>>, CollectionLenLift),
+            (NoneOf<EqPred<4>>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L8 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+            (NoneOf<EqPred<3>>, CollectionLenLift),
+            (NoneOf<EqPred<4>>, CollectionLenLift),
+            (NoneOf<EqPred<5>>, CollectionLenLift),
+        ),
+        E,
+    >;
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, L6>>("[6,7,8]")
+            .expect("l6")
+            .as_inner(),
+        &[6, 7, 8]
+    );
+    assert_de_err::<Refined<Vec<i32>, L6>>("[]", "collection length 0");
+    assert_de_err::<Refined<Vec<i32>, L6>>("[2,7]", "forbidden");
+    assert_de_err::<Refined<Vec<i32>, L6>>("[3,7]", "forbidden");
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, L7>>("[6,7,8]")
+            .expect("l7")
+            .as_inner(),
+        &[6, 7, 8]
+    );
+    assert_de_err::<Refined<Vec<i32>, L7>>("[]", "collection length 0");
+    assert_de_err::<Refined<Vec<i32>, L7>>("[3,7]", "forbidden");
+    assert_de_err::<Refined<Vec<i32>, L7>>("[4,7]", "forbidden");
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, L8>>("[6,7,8]")
+            .expect("l8")
+            .as_inner(),
+        &[6, 7, 8]
+    );
+    assert_de_err::<Refined<Vec<i32>, L8>>("[]", "collection length 0");
+    assert_de_err::<Refined<Vec<i32>, L8>>("[4,7]", "forbidden");
+    assert_de_err::<Refined<Vec<i32>, L8>>("[5,7]", "forbidden");
+}
+
+#[test]
+fn or_and_any_arities_2_through_8_serde() {
+    type A2 = Any<(EqualTo<1>, EqualTo<2>)>;
+    type A3 = Any<(EqualTo<1>, EqualTo<2>, EqualTo<3>)>;
+    type A4 = Any<(EqualTo<1>, EqualTo<2>, EqualTo<3>, EqualTo<4>)>;
+    type A5 = Any<(EqualTo<1>, EqualTo<2>, EqualTo<3>, EqualTo<4>, EqualTo<5>)>;
+    type A6 = Any<(
+        EqualTo<1>,
+        EqualTo<2>,
+        EqualTo<3>,
+        EqualTo<4>,
+        EqualTo<5>,
+        EqualTo<6>,
+    )>;
+    type A7 = Any<(
+        EqualTo<1>,
+        EqualTo<2>,
+        EqualTo<3>,
+        EqualTo<4>,
+        EqualTo<5>,
+        EqualTo<6>,
+        EqualTo<7>,
+    )>;
+    type A8 = Any<(
+        EqualTo<1>,
+        EqualTo<2>,
+        EqualTo<3>,
+        EqualTo<4>,
+        EqualTo<5>,
+        EqualTo<6>,
+        EqualTo<7>,
+        EqualTo<8>,
+    )>;
+
+    let or_ok: Refined<i32, Or<EqualTo<1>, EqualTo<2>>> = serde_json::from_str("2").expect("or ok");
+    assert_eq!(*or_ok.as_inner(), 2);
+    assert_de_err::<Refined<i32, Or<EqualTo<1>, EqualTo<2>>>>(
+        "9",
+        "none of the branches accepted:",
+    );
+    assert_de_err::<Refined<i32, Or<EqualTo<1>, EqualTo<2>>>>(r#""x""#, "invalid type");
+
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, A2>>("2")
+            .expect("a2")
+            .as_inner(),
+        2
+    );
+    assert_de_err::<Refined<i32, A2>>("9", "none of the branches accepted:");
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, A3>>("3")
+            .expect("a3")
+            .as_inner(),
+        3
+    );
+    assert_de_err::<Refined<i32, A3>>("9", "none of the branches accepted:");
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, A4>>("4")
+            .expect("a4")
+            .as_inner(),
+        4
+    );
+    assert_de_err::<Refined<i32, A4>>("9", "none of the branches accepted:");
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, A5>>("5")
+            .expect("a5")
+            .as_inner(),
+        5
+    );
+    assert_de_err::<Refined<i32, A5>>("9", "none of the branches accepted:");
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, A6>>("6")
+            .expect("a6")
+            .as_inner(),
+        6
+    );
+    assert_de_err::<Refined<i32, A6>>("9", "none of the branches accepted:");
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, A7>>("7")
+            .expect("a7")
+            .as_inner(),
+        7
+    );
+    assert_de_err::<Refined<i32, A7>>("9", "none of the branches accepted:");
+    assert_eq!(
+        *serde_json::from_str::<Refined<i32, A8>>("8")
+            .expect("a8")
+            .as_inner(),
+        8
+    );
+    assert_de_err::<Refined<i32, A8>>("9", "none of the branches accepted:");
+}
+
+#[test]
+fn disjunction_display_error_paths() {
+    struct DirectFmt;
+    impl Display for DirectFmt {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            fmt_disjunction_errors(f, &mut core::iter::empty())
+        }
+    }
+
+    let errs = [EvenErr, EvenErr];
+    let rendered = format!("{}", DisjunctionErrors(&errs));
+    assert_eq!(
+        rendered,
+        "none of the branches accepted: must be even; must be even"
+    );
+    for limit in 0..rendered.len() {
+        let mut writer = LimitedWriter { remaining: limit };
+        let fmt_err = write!(writer, "{}", DisjunctionErrors(&errs))
+            .expect_err("truncated DisjunctionErrors write must fail");
+        assert_eq!(fmt_err, fmt::Error);
+    }
+    let mut out = String::new();
+    write!(out, "{DirectFmt}").expect("empty disjunction fmt");
+    assert_eq!(out, "none of the branches accepted: ");
+}
+
+// ─── 7. `ClosedSet` & `TotalMap` ─────────────────────────────────────────────
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct WrappedStatus {
+    #[serde(with = "closed_set")]
+    status: WitnessStatus,
+}
+
+#[test]
+fn closed_set_and_total_map_serde_including_error_paths() {
+    struct ExpectingFmt;
+    impl Display for ExpectingFmt {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            fmt_closed_set_expecting(f, 2, &mut ["a", "b"].into_iter())
+        }
+    }
+
+    let wrapped = WrappedStatus {
+        status: WitnessStatus::Active,
+    };
+    let json = serde_json::to_string(&wrapped).expect("ser wrapped");
+    assert_eq!(json, r#"{"status":"active"}"#);
+    let round: WrappedStatus = serde_json::from_str(&json).expect("de wrapped");
+    assert_eq!(round, wrapped);
+
+    let mut buf = Vec::new();
+    let mut ser = serde_json::Serializer::new(&mut buf);
+    serialize_closed_set(&WitnessStatus::Pending, &mut ser).expect("ser closed");
+    assert_eq!(buf, br#""pending""#);
+    let mut de = serde_json::Deserializer::from_slice(&buf);
+    assert_eq!(
+        deserialize_closed_set::<WitnessStatus, _>(&mut de).expect("de closed"),
+        WitnessStatus::Pending
+    );
+
+    let mut bad_de = serde_json::Deserializer::from_str("42");
+    let non_str =
+        deserialize_closed_set::<WitnessStatus, _>(&mut bad_de).expect_err("non-string closed set");
+    assert!(
+        non_str
+            .to_string()
+            .contains(r#"expected one of "active", "pending", "closed""#)
+    );
+
+    let mut zero_writer = LimitedWriter { remaining: 0 };
+    assert_eq!(
+        write!(zero_writer, "{ExpectingFmt}").expect_err("write_str prefix failure"),
+        fmt::Error
+    );
+
+    let map = TotalMap::try_new([
+        (WitnessStatus::Closed, 30_u32),
+        (WitnessStatus::Active, 10),
+        (WitnessStatus::Pending, 20),
+    ])
+    .expect("valid total map");
+    let map_json = serde_json::to_string(&map).expect("ser total map");
+    assert_eq!(map_json, r#"{"active":10,"pending":20,"closed":30}"#);
+    let map_round: TotalMap<WitnessStatus, u32> =
+        serde_json::from_str(&map_json).expect("de total map");
+    assert_eq!(map_round, map);
+
+    assert_de_err::<TotalMap<WitnessStatus, u32>>(
+        r#"{"active":10,"closed":30}"#,
+        r#"missing value for key "pending""#,
+    );
+    assert_de_err::<TotalMap<WitnessStatus, u32>>(
+        r#"{"active":10,"active":11,"pending":20,"closed":30}"#,
+        r#"duplicate value for key "active""#,
+    );
+    assert_de_err::<TotalMap<WitnessStatus, u32>>(
+        r#"{"active":10,"bogus":1,"pending":20,"closed":30}"#,
+        r#"invalid value "bogus""#,
+    );
+    assert_de_err::<TotalMap<WitnessStatus, u32>>(
+        r#"{"active":"nope","pending":20,"closed":30}"#,
+        "invalid type: string",
+    );
+    assert_de_err::<TotalMap<WitnessStatus, u32>>(
+        "[]",
+        "expected a map with exactly one value for each of 3 declared keys",
+    );
+
+    // Infinite duplicate wire map aborts immediately on the 2nd key!
+    let pulled = Cell::new(0);
+    let inf_dup = InfiniteDupClosedSetMap { pulled: &pulled };
+    let inf_err =
+        TotalMap::<WitnessStatus, u32>::deserialize(inf_dup).expect_err("infinite dup must abort");
+    assert_eq!(inf_err.to_string(), r#"duplicate value for key "active""#);
+    assert_eq!(pulled.get(), 2);
+
+    // Exercise both `?` error branches and `end()` in a single `TotalMap::serialize` monomorphization
+    assert_eq!(
+        map.serialize(FailingMapSerializer {
+            mode: MapSerMode::FailStart,
+        })
+        .expect_err("serialize_map failure")
+        .to_string(),
+        "serializer failed"
+    );
+    assert_eq!(
+        map.serialize(FailingMapSerializer {
+            mode: MapSerMode::FailEntry,
+        })
+        .expect_err("serialize_entry failure")
+        .to_string(),
+        "serializer failed"
+    );
+    map.serialize(FailingMapSerializer {
+        mode: MapSerMode::Succeed,
+    })
+    .expect("serialize_map success");
+}
+
+#[test]
+fn direct_deserialize_rule_trait_entry_point_works() {
+    let mut de = serde_json::Deserializer::from_str("42");
+    let refined = <Within<0, 100> as DeserializeRule<'_, i32>>::deserialize_refined(&mut de)
+        .expect("direct trait call");
+    assert_eq!(*refined.as_inner(), 42);
+}

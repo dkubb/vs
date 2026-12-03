@@ -391,9 +391,46 @@ The following components are outside direct Z3 discharge:
      Verus does not support zero-arm `match` over uninhabited enum payloads;
      inactive in standard Rust builds where the compiler eliminates uninhabited
      variants statically.
-3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
-   populated (lands in `L4-01`..`L4-09`). Every external adapter will be
-   enumerated here.
+3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):**
+   - `crates/vs-core/src/boundary/serde.rs` (`L4-01`, `#[cfg(feature = "serde")]`,
+     `ARC-L4-01`, `VS-CORE-06`, `VS-CORE-07`, `VS-TCB-01`, `VS-TCB-02`):
+     quarantined `serde` adapter providing `DeserializeRule<'de, T>` (without
+     `T: 'static`), `parse_then_refine`, transparent `Serialize`/`Deserialize`
+     on `Refined<T, R>` and `Opaque<T>`, `Filter<P>` deserialization,
+     `DeserializeRule` across all Layer 1–2 rule families and compositions
+     (`And`, `All` `2..=8`, `LiftErr`, `AndLift`, `AllLift` `2..=8`, `Or`,
+     `Any` `2..=8`, `MapErr`, `AllMap`), `ClosedSet` wire helpers
+     (`serialize_closed_set`, `deserialize_closed_set`, `closed_set`), and
+     `TotalMap<K, V>` `Serialize`/`Deserialize`.
+     - **Trusted boundary contract:** `serde` trait plumbing (`Serializer`,
+       `Deserializer`, `Visitor`, `SeqAccess`, `MapAccess`) sits outside Z3.
+       Zero `Refined::from_proven` calls or `Refined` struct literals exist in
+       `boundary/serde.rs`: every constructed value converges on Verus-verified
+       Layer 0–2 entry points (`Refined::try_new`, `And::refine_after_first`,
+       `All::refine_after_first`, `LiftErr::from_inner_refined`,
+       `AndLift::refine_after_first`, `AllLift::refine_after_first`,
+       `AllMap::refine_after_len`, `parse_closed_set`, and `TotalMap::try_new`).
+     - **Streaming & resource-exhaustion posture:** `LenItems` and `LenEntries`
+       visitors drive Layer 1's verified `StreamingSeqBound` and
+       `StreamingMapBound` state machines (clamping `SeqAccess::size_hint` to
+       `MAX`, preserving last-wins distinct-key counting for `LenEntries`, and
+       aborting immediately at `MAX + 1` without buffering tails);
+       `TotalMap::deserialize` streams `MapAccess` directly into
+       `TotalMap::try_new` for hard duplicate rejection in `<= |K| + 1` steps.
+       Leading-operand streaming forwards through `And`, `All`, `LiftErr`,
+       `AndLift`, `AllLift`, and `LenEntries`-leading `AllMap`; `MapErr`, `Or`,
+       and `Any` take `parse_then_refine` (`MapErr` to preserve mapped domain
+       error text; `Or`/`Any` because `Deserializer` cannot be rewound).
+       Transport-level byte caps and nesting depth limits remain the caller's
+       codec responsibility (`VS-TCB-02`).
+     - **Feature-selected macro dispatch:** `crates/vs-core/src/macros/feature_dispatch.rs`
+       activates `__vs_emit_serde!` under `#[cfg(feature = "serde")]` via
+       crate-root re-exports (`__serde`, `DeserializeRule`,
+       `serialize_closed_set`, `deserialize_closed_set`) while preserving
+       strict Layer 3 -> Layer 4 static import acyclicity.
+     - Remaining Layer 4 external domain adapters (`proptest`, `float`, `url`,
+       `pattern`, `date`, `datetime`, `decimal`, `unicode`) land in
+       `L4-02`..`L4-09`.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`

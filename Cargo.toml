@@ -157,3 +157,11 @@ required-features = ["hex"]
 [[test]]
 name              = "transformer_newtype"
 required-features = ["hex"]
+
+[[test]]
+name              = "index_below_serde"
+required-features = ["serde"]
+
+[[test]]
+name              = "serde_boundary"
+required-features = ["serde"]
