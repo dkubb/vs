@@ -5,7 +5,11 @@ use crate::kernel::laws::Implies;
 use crate::kernel::traits::{
     Model, Rule, SpecRule, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd,
 };
-use crate::trusted_std::{RuleMarker, force_gate};
+#[cfg(verus_only)]
+use crate::trusted_std::spec_capacity;
+use crate::trusted_std::{RuleMarker, force_gate, vec_push_within_capacity, vec_try_reserve};
+use alloc::collections::TryReserveError;
+use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt::{self, Debug, Display, Formatter};
 use core::hash::{Hash, Hasher};
@@ -262,6 +266,63 @@ impl<T: StableModel, R: SpecRule<T>> Refined<T, R> {
         let inner = self.into_inner();
         let u = f(inner);
         Refined::<U, S>::try_new(u)
+    }
+}
+
+impl<T: StableModel, R: SpecRule<Vec<T>>> Refined<Vec<T>, R> {
+    /// Crate-internal unwind-safe capacity reservation preserving `self`'s
+    /// logical model and carried invariant on both `Ok` and `Err` (`ARC-L1-03`).
+    #[inline]
+    pub(crate) fn try_reserve_vec(&mut self, additional: usize) -> (res: Result<
+        (),
+        TryReserveError,
+    >)
+        ensures
+            final(self).spec_inner()@ == old(self).spec_inner()@,
+            final(self).model() == old(self).model(),
+            R::rule_wf(),
+            R::spec_carried(final(self).model()),
+            res.is_ok() ==> spec_capacity(&final(self).spec_inner()) >= old(
+                self,
+            ).spec_inner()@.len() + additional,
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let res = vec_try_reserve(&mut self.inner, additional);
+        proof {
+            assert(self.inner.model() =~= old(self).inner.model());
+        }
+        res
+    }
+
+    /// Crate-internal unwind-safe push into pre-reserved spare capacity,
+    /// requiring proof that the extended sequence stays carried under `R`
+    /// (`ARC-L1-03`).
+    #[inline]
+    pub(crate) fn push_vec_within_capacity(&mut self, item: T)
+        requires
+            spec_capacity(&old(self).spec_inner()) >= old(self).spec_inner()@.len() + 1,
+            R::spec_carried(old(self).model().push(item.model())),
+        ensures
+            final(self).spec_inner()@ == old(self).spec_inner()@.push(item),
+            final(self).model() == old(self).model().push(item.model()),
+            spec_capacity(&final(self).spec_inner()) >= spec_capacity(&old(self).spec_inner()),
+            R::rule_wf(),
+            R::spec_carried(final(self).model()),
+    {
+        proof {
+            use_type_invariant(&*self);
+            let pushed = self.inner@.push(item);
+            assert(Seq::new(pushed.len(), |i: int| pushed[i].model()) =~= self.inner.model().push(
+                item.model(),
+            ));
+        }
+        vec_push_within_capacity(&mut self.inner, item);
+        proof {
+            assert(self.inner.model() =~= old(self).inner.model().push(item.model()));
+        }
+        ;
     }
 }
 

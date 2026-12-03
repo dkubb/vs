@@ -47,8 +47,9 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
 - `crates/vs-core/src/kernel/carrier.rs`: `Refined<T, R>` (`wf`,
   `from_proven`, `try_new`, `as_inner`, `into_inner`, `weaken` forcing
   `EdgeGate`, `try_weaken`, `try_map` with explicit `#[trigger]` and no
-  `T: 'static`, `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Clone`, `Copy`,
-  `AsRef<T>`, and manual pass-through formatting/hashing/comparison impls).
+  `T: 'static`, `try_reserve_vec`, `push_vec_within_capacity`,
+  `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Clone`, `Copy`, `AsRef<T>`,
+  and manual pass-through formatting/hashing/comparison impls).
 - **Verbatim `docs/ARCHITECTURE.md` blocks:** `scripts/verify` extracts and
   Verus-verifies the 4 Layer-0 verbatim Rust blocks (`ARC-L0-01`, `ARC-L0-02`)
   on every run. The `BOOT-02` sentinel proof has been retired.
@@ -57,6 +58,21 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   live inside `verus!`. Non-macro modules remain covered by `cargo-mutants`,
   while Verus-verified bodies rely on Z3 contract discharge plus 100% 4-axis
   branch coverage (`just coverage`).
+
+### Layer 1 Collections (`L1-03a`)
+
+- `crates/vs-core/src/primitive/collection.rs`: `VerifiedEq` and `VerifiedOrd`
+  for `Vec<T>` (lexicographical over `Seq<T::M>`, no `T: 'static`),
+  `CollectionError<EI>`, `CollectionLenLift`, `AndCollection<A, B, EI>`,
+  `PushError<P>`, `LenItems<MIN, MAX>` (with sealed `MIN <= MAX` compile-time
+  `LenItemsGate`), `NonEmptyVec<MAX>`, `AllItems<R>` (deep elementwise
+  canonicalisation and first-failing-index error), `KeyFn<T>`, `IdentityKey`,
+  `UniqueByKey<K>`, `Distinct`, `Sorted<K>`, `ItemPredicate<T>`, `NoneOf<P>`,
+  `AnyOf<P>`, sealed `StableUnderElementMap` + `Refined::map_items`, sealed
+  `NonEmptyCollection` + panic-free `first`/`last`/`split_first`, and
+  unwind-safe checked `&mut self` `try_push`/`try_extend` proving
+  `final(self).model() == old(self).model()` on every capacity-overflow and
+  allocator-failure path.
 
 ### Layer 1 Duration, Net, and RelativePath (`L1-04b`)
 
@@ -206,6 +222,12 @@ The following components are outside direct Z3 discharge:
      `BTreeMap` pure-filter traversals (`AllKeys<R>` and `AllValues<Pure>`) to
      discharge `PureFilter`'s `out == raw` contract with zero `Clone` bounds on
      `K` or `V`.
+   - `Infallible` elimination bridge (`L1-03a`, `#[cfg(verus_only)]`):
+     `absurd_infallible<T>(never: Infallible) -> T` (`ensures false`,
+     `no_unwind`) because `vstd` models `core::convert::Infallible` opaquely and
+     Verus does not support zero-arm `match` over uninhabited enum payloads;
+     inactive in standard Rust builds where the compiler eliminates uninhabited
+     variants statically.
 3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
    populated (lands in `L4-01`..`L4-09`). Every external adapter will be
    enumerated here.

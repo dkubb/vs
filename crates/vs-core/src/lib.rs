@@ -101,13 +101,15 @@ pub use kernel::{
     StableModel, VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd, unwrap_proved_some,
 };
 pub use primitive::{
-    AllKeys, AllMap, AllValues, AtLeast, AtMost, ClosedSet, ClosedSetTableError,
-    DURATION_MAX_NANOS, DurationAtLeast, DurationAtMost, DurationError, DurationInRange, EqualTo,
-    GreaterThan, HostPort, IndexBelow, IndexError, LenEntries, LessThan, MapError, MapKeyLift,
-    MapLenLift, MapValLift, NANOS_PER_SEC, Negative, NetError, NetErrorModel, NonLoopback,
-    NonMulticast, NonUnspecified, NonZero, NotEqualTo, Numeric, NumericError, PathError,
-    PathErrorModel, Positive, RelativePath, VerifiedBTreeKey, Within, checked_duration_from_nanos,
-    nanos_to_secs_subsec, verify_table,
+    AllItems, AllKeys, AllMap, AllValues, AndCollection, AnyOf, AtLeast, AtMost, ClosedSet,
+    ClosedSetTableError, CollectionError, CollectionLenLift, DURATION_MAX_NANOS, Distinct,
+    DurationAtLeast, DurationAtMost, DurationError, DurationInRange, EqualTo, GreaterThan,
+    HostPort, IdentityKey, IndexBelow, IndexError, ItemPredicate, KeyFn, LenEntries, LenItems,
+    LenItemsGate, LessThan, MapError, MapKeyLift, MapLenLift, MapValLift, NANOS_PER_SEC, Negative,
+    NetError, NetErrorModel, NonEmptyCollection, NonEmptyMinGate, NonEmptyVec, NonLoopback,
+    NonMulticast, NonUnspecified, NonZero, NoneOf, NotEqualTo, Numeric, NumericError, PathError,
+    PathErrorModel, Positive, PushError, RelativePath, Sorted, StableUnderElementMap, UniqueByKey,
+    VerifiedBTreeKey, Within, checked_duration_from_nanos, nanos_to_secs_subsec, verify_table,
 };
 pub use trusted_std::Gate;
 

@@ -10,6 +10,8 @@ use alloc::collections::{BTreeMap, TryReserveError};
 use alloc::vec::Vec;
 #[cfg(verus_only)]
 use core::cmp::Ordering;
+#[cfg(verus_only)]
+use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::net::{IpAddr, SocketAddr};
 #[cfg(verus_only)]
@@ -120,7 +122,6 @@ pub uninterp spec fn spec_capacity<T>(v: &Vec<T>) -> nat;
 
 /// Fallible, unwind-safe capacity reservation preserving `v@` on both `Ok`
 /// and `Err`, and establishing spare capacity on `Ok`.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 checked collection mutations in L1-03a"))]
 #[verifier::external_body]
 pub(crate) fn vec_try_reserve<T>(v: &mut Vec<T>, additional: usize) -> (res: Result<
     (),
@@ -136,7 +137,6 @@ pub(crate) fn vec_try_reserve<T>(v: &mut Vec<T>, additional: usize) -> (res: Res
 
 /// Unwind-safe push into pre-reserved spare capacity, preserving
 /// `spec_capacity` across loops.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 checked collection mutations in L1-03a"))]
 #[verifier::external_body]
 pub(crate) fn vec_push_within_capacity<T>(v: &mut Vec<T>, item: T)
     requires
@@ -402,7 +402,30 @@ pub(crate) proof fn lemma_btree_map_ext_eq<K: Ord, V>(a: BTreeMap<K, V>, b: BTre
 {
 }
 
+/// Eliminate an uninhabited [`core::convert::Infallible`] value (`ARC-L1-05`).
+///
+/// `vstd` models `Infallible` as an opaque `external_body` type and Verus does
+/// not currently support zero-arm `match` expressions, so error-lift markers
+/// such as `CollectionLenLift` route uninhabited arms through this single
+/// audited bridge under `cfg(verus_only)`.
+#[cfg(verus_only)]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn absurd_infallible<T>(never: Infallible) -> (out: T)
+    ensures
+        false,
+    no_unwind
+{
+    elim_infallible(never)
+}
+
 } // verus!
+
+#[cfg(verus_only)]
+#[inline]
+const fn elim_infallible<T>(never: core::convert::Infallible) -> T {
+    match never {}
+}
 #[cfg(test)]
 mod tests {
     use alloc::collections::BTreeMap;

@@ -4,6 +4,9 @@
 pub mod closed_set_core;
 #[cfg(any(test, verus_only))]
 mod closed_set_witnesses;
+pub mod collection;
+#[cfg(any(test, verus_only))]
+mod collection_witnesses;
 pub mod duration;
 pub mod float_bits;
 pub mod index;
@@ -20,6 +23,12 @@ pub mod path;
 pub mod pure_engines;
 
 pub use closed_set_core::{ClosedSet, ClosedSetTableError, verify_table};
+pub use collection::{
+    AllItems, AndCollection, AnyOf, CollectionError, CollectionLenLift, Distinct, IdentityKey,
+    ItemPredicate, KeyFn, LenItems, LenItemsGate, NonEmptyCollection, NonEmptyMinGate, NonEmptyVec,
+    NoneOf, PushError, Sorted, SpecCollectionError, SpecPushError, StableUnderElementMap,
+    UniqueByKey,
+};
 pub use duration::{
     DURATION_MAX_NANOS, DurationAtLeast, DurationAtMost, DurationError, DurationInRange,
     NANOS_PER_SEC, checked_duration_from_nanos, nanos_to_secs_subsec,
