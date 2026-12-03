@@ -143,12 +143,13 @@ tasks:
     IDs: VS-CORE-07, VS-SELF-04, VS-TCB-01, VS-TCB-02, VS-VERUS-04 | ARC-L1-06, ARC-STRAT-01.
     Implement primitive/float_bits.rs (NonNanCanonicalF64 via u64 IEEE-754 masks, -0.0->+0.0, total VerifiedEq/VerifiedOrd over u64 bits) and primitive/pure_engines.rs (StreamingSeqBound, StreamingMapBound with distinct-key last-wins semantics, HttpUrlLenGuard 1..=2048, DateDaysBound, DateTimeTicksBound at 2_000_000_000 ticks/sec preserving sub-second + leap-second order, DecimalRangeBound).
     Acceptance: verifies unconditionally on default features with 0 errors, passes layer-import audit, and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L0-04
   assignee: antigravity://worker/L1-06b
   git_branch: dkubb/add/l1-06b-float-bits-pure-engines
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-06b
+  evidence: commit 10ce6ef3dff22e73be539cc7f5bedea53dfa387d; just ci green (vs-core 663 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 66/66 unit tests + 16/16 doctests); just coverage 100% 4-axis (4473/4473 regions, 384/384 functions, 3348/3348 lines, 190/190 branches, zero coverage(off)).
 - id: L2-01a
   title: Implement Layer 2 self-hosted LenBound, CharRange, and SizeProfile
   description: |-
@@ -240,10 +241,13 @@ tasks:
     IDs: VS-PRIM-04, VS-CORE-04, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-03, ARC-L1-05, ARC-MIG-01.
     Implement primitive/collection.rs (no T: 'static; VerifiedEq/VerifiedOrd for Vec<T>, LenItems, AllItems, UniqueByKey<K>, Distinct, Sorted<K> dropping T from marker for Vec<&'a T>, NoneOf, AnyOf, map_items with proved StableUnderElementMap, &mut self try_push/try_extend returning PushError<P> [CapacityFull vs AllocFailed] via fallible iterator staging + overflow-safe batch.len() <= MAX - len + vec_try_reserve + vec_push_within_capacity, total first/last/split_first) plus CollectionLenLift and AndCollection alias (including E=Infallible identity case). Cross-family AllItems<Trim<_>> witness and tests/collection_validation.rs (using Numeric/Trim) run in L1-05.
     Acceptance: verifies with 0 errors, borrowed Vec<&'a str> and AndCollection<LenItems, AllItems> compile/verify with local/Collection rules, overflow/allocator-failure receiver preservation tests pass, and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - L1-00
   - SPIKE-02
+  assignee: antigravity://worker/L1-03a
+  git_branch: dkubb/add/l1-03a-vec-collections-push-error
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-03a
 - id: L2-03
   title: Implement Layer 2 self-hosted ClosedSetError and TotalMap
   description: |-
