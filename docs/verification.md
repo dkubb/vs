@@ -51,8 +51,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Clone`, `Copy`, `AsRef<T>`,
   and manual pass-through formatting/hashing/comparison impls).
 - **Verbatim `docs/ARCHITECTURE.md` blocks:** `scripts/verify` extracts and
-  Verus-verifies the 4 Layer-0 verbatim Rust blocks (`ARC-L0-01`, `ARC-L0-02`)
-  on every run. The `BOOT-02` sentinel proof has been retired.
+  Verus-verifies all 7 verbatim Rust blocks across `ARC-L0-01` (3 blocks),
+  `ARC-L0-02` (1 block), `ARC-L1-01` (1 block), `ARC-L1-04` (1 block), and
+  `ARC-L2-02` (1 block) on every run. The `BOOT-02` sentinel proof has been
+  retired.
 - **Mutation-testing note:** `cargo-mutants` skips `syn` macro invocations
   (`verus! { ... }`), reporting `0 mutants` on files whose executable bodies
   live inside `verus!`. Non-macro modules remain covered by `cargo-mutants`,
@@ -183,7 +185,7 @@ superseded `spike02_witnesses.rs` prototype):
   idempotence witnesses now execute against the production `AllItems` and
   `Trim` rules directly.
 
-### Layer 2 Self-Hosted Algebra (`L2-01a`, `L2-01b`, `L2-03`)
+### Layer 2 Self-Hosted Algebra (`L2-01a`, `L2-01b`, `L2-02a`, `L2-03`)
 
 - `crates/vs-core/src/algebra/len_bound.rs`: `LenBound` and `LenBoundError`
   built via Layer 1 `record_core!` (`lo <= hi`, `VerifiedClone`, `VerifiedEq`,
@@ -210,11 +212,30 @@ superseded `spike02_witnesses.rs` prototype):
   `from_range`, `single`, `full`, confluent `from_ranges`, `as_ranges`,
   total `first_range`/`last_range`, `O(log n)` `contains`, exact confluent
   `union`/`intersection`/`difference`/`complement`/`is_subset_of`, exact
-  `O(1)` least-non-member `complement_sample`, and
+  `O(1)` least-non-member `complement_sample`, human-readable `Display`, and
   `Model`/`StableModel`/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd`.
-  `crates/vs-core/src/spike03_witnesses.rs` now retains only the `Schema` /
-  `BranchList` / `SchemaRule` witnesses wired to production `CharSet` until
-  `L2-02a` retires it.
+- `crates/vs-core/src/algebra/schema.rs`: sealed regime-typed canonical schema
+  engine replacing and retiring throwaway
+  `crates/vs-core/src/spike03_witnesses.rs` with zero new TCB bridges and zero
+  new `coverage(off)` annotations: sealed `IntInterval` (`lo <= hi`, canonical
+  minimal decimal scale reduction `spec_reduce_decimal`, overflow-checked
+  cross-scale decimal fusion `spec_fuse_int_intervals`), sealed `FloatInterval`
+  over Layer 1 `NonNanCanonicalF64` (no `NaN`, canonical `-0.0 -> +0.0`,
+  `lo <= hi`), wrapped `ScalarInterval`, opaque `LabelSet` (`len >= 1`,
+  strictly sorted, `O(log n)` `contains`, exact two-pointer `intersect` linked
+  to `spec_labelset_intersect`), opaque recursive `BranchList` (`BranchKind`,
+  `len >= 2`, flat, strictly sorted under concrete non-trait `spec_schema_lt`),
+  sealed `Schema` with explicit `Schema::Empty`, borrowed `SchemaView`,
+  human-readable `Display`, canonical `Eq`/`Ord`/`Hash`/`Clone`, total
+  panic-free `union`/`union_pair`/`intersect`/`intersect_nonempty`/
+  `intersect_many` proved exact against `spec_schema_union` and
+  `spec_schema_intersect*` (with unconditional
+  `lemma_spec_schema_union_denotes`, `lemma_spec_schema_intersect_denotes`, and
+  `lemma_spec_schema_intersect_nonempty_denotes`), `SchemaValue`, verbatim
+  `ARC-L2-02` `SchemaRule`, `SchemaInterval` + `integer_interval_from_bounds`,
+  `SchemaChar`, `#[verifier::opaque]` `spec_regex_denotes` (keeping regex
+  denotation in Layer 4 TCB), and `AdmittedSet` / `DescribeAdmitted` /
+  `DescribeOpaque` / `admitted_set!` autoref residual reporting.
 - `crates/vs-core/src/algebra/size_profile.rs`: `SizeProfile` wrapping
   `LenBound` (`#[repr(transparent)]`) so inverted sizing bands are statically
   unrepresentable, with `FULL_BOUNDARY`, `small_valid`, `from_bound`,

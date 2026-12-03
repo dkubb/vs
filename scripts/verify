@@ -169,9 +169,9 @@ fn verify() -> Result<(), ScriptError> {
         }
     }
 
-    // 5. Verify active verbatim Rust blocks from `docs/ARCHITECTURE.md` (staged
-    //    as layers land: Layer 0 blocks `ARC-L0-01` and `ARC-L0-02` plus Layer 1
-    //    `IndexBelow` (`ARC-L1-01`) and `ClosedSet` (`ARC-L1-04`) active as of `L1-01`).
+    // 5. Verify active verbatim Rust blocks from `docs/ARCHITECTURE.md` (all 7
+    //    blocks active: Layer 0 `ARC-L0-01`/`ARC-L0-02`, Layer 1 `ARC-L1-01`/
+    //    `ARC-L1-04`, and Layer 2 `ARC-L2-02`).
     verify_architecture_blocks(&root, &verus, &target_dir)?;
 
     // 6. Verify separate downstream consumer fixture crate when present
@@ -724,8 +724,14 @@ fn is_refined_type(ty: &verus_syn::Type) -> bool {
 }
 
 /// Active `docs/ARCHITECTURE.md` sections whose verbatim Rust blocks are
-/// verified on every `scripts/verify` run (expanded as later layers land).
-const ACTIVE_ARCH_SECTIONS: &[&str] = &["ARC-L0-01", "ARC-L0-02", "ARC-L1-01", "ARC-L1-04"];
+/// verified on every `scripts/verify` run (all 7 verbatim blocks active).
+const ACTIVE_ARCH_SECTIONS: &[&str] = &[
+    "ARC-L0-01",
+    "ARC-L0-02",
+    "ARC-L1-01",
+    "ARC-L1-04",
+    "ARC-L2-02",
+];
 
 /// Extract and Verus-verify the active verbatim Rust blocks in `docs/ARCHITECTURE.md`.
 fn verify_architecture_blocks(
@@ -738,9 +744,9 @@ fn verify_architecture_blocks(
         .into_iter()
         .filter(|b| ACTIVE_ARCH_SECTIONS.contains(&b.section.as_str()))
         .collect();
-    if active_blocks.len() < 6 {
+    if active_blocks.len() < 7 {
         return Err(io::Error::other(format!(
-            "expected at least 6 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-01, ARC-L1-04) in docs/ARCHITECTURE.md, found {}",
+            "expected at least 7 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-01, ARC-L1-04, ARC-L2-02) in docs/ARCHITECTURE.md, found {}",
             active_blocks.len()
         ))
         .into());
@@ -826,6 +832,30 @@ impl<const N: usize> SpecRule<usize> for IndexBelow<N> {
     proof fn lemma_canon_carried(_raw: int) {}
     proof fn lemma_carried_admits(_val: int) {}
     proof fn lemma_carried_idempotent(_val: int) {}
+}
+
+pub enum SpecSchemaValue {
+    Int(int),
+}
+
+pub enum SpecSchema {
+    Empty,
+}
+
+impl SpecSchema {
+    pub open spec fn denotes(self, _val: SpecSchemaValue) -> bool {
+        false
+    }
+}
+
+pub struct Schema;
+
+impl Model for Schema {
+    type M = SpecSchema;
+
+    open spec fn model(&self) -> SpecSchema {
+        SpecSchema::Empty
+    }
 }
 
 } // verus!
@@ -1017,5 +1047,6 @@ impl<T, R> Refined<T, R> {
         assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L0-02"));
         assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L1-01"));
         assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L1-04"));
+        assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L2-02"));
     }
 }

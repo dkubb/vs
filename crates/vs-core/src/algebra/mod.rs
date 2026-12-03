@@ -1,5 +1,5 @@
-//! Layer 2 self-hosted algebra (`ARC-L2-01`, `ARC-L2-03`, `VS-SELF-01`,
-//! `VS-SELF-03`, `VS-SELF-04`, `VS-VERUS-04`).
+//! Layer 2 self-hosted algebra (`ARC-L2-01`, `ARC-L2-02`, `ARC-L2-03`,
+//! `VS-SELF-01`, `VS-SELF-02`, `VS-SELF-03`, `VS-SELF-04`, `VS-VERUS-04`).
 //!
 //! Imports strictly from Foundation TCB (`trusted_std`), Layer 0 (`kernel`),
 //! and Layer 1 (`macros_core`, primitives) with zero references to Layer 3–4.
@@ -8,6 +8,7 @@ pub mod char_range;
 pub mod char_set;
 pub mod closed_set_error;
 pub mod len_bound;
+pub mod schema;
 pub mod size_profile;
 pub mod total_map;
 
@@ -29,6 +30,30 @@ pub use closed_set_error::{
 #[cfg(verus_only)]
 pub use closed_set_error::{spec_closed_set_parse, spec_truncate_chars};
 pub use len_bound::{LenBound, LenBoundError};
+pub use schema::{
+    AdmittedSet, BranchKind, BranchList, DATETIME_TICKS_PER_SECOND, DescribeAdmitted,
+    DescribeOpaque, FloatInterval, IntFuseOutcome, IntInterval, IntScalarKind, LabelSet, LenUnit,
+    Morphism, ScalarInterval, Schema, SchemaChar, SchemaError, SchemaInterval, SchemaRule,
+    SchemaValue, SchemaView, integer_interval_from_bounds,
+};
+#[cfg(verus_only)]
+pub use schema::{
+    SpecFloatInterval, SpecIntFuseOutcome, SpecIntInterval, SpecScalarInterval, SpecSchema,
+    SpecSchemaFuseOutcome, SpecSchemaValue, lemma_pow10_add, lemma_pow10_pos,
+    lemma_spec_fuse_int_intervals_denotes, lemma_spec_schema_intersect_denotes,
+    lemma_spec_schema_intersect_nonempty_denotes, lemma_spec_schema_union_denotes,
+    spec_branch_child_allowed, spec_branch_list_lt, spec_branch_models_valid,
+    spec_canon_int_interval, spec_charset_intersect, spec_collection_depth, spec_decimal_le,
+    spec_decimal_scale_canonical, spec_float_interval_denotes, spec_float_interval_intersect,
+    spec_float_interval_lt, spec_float_interval_valid, spec_fuse_int_intervals,
+    spec_fuse_str_schemas, spec_int_interval_denotes, spec_int_interval_intersect_same_kind,
+    spec_int_interval_lt, spec_int_interval_valid, spec_label_seq_lt, spec_label_set_valid,
+    spec_labels_contains, spec_labelset_intersect, spec_morphism_fixed_point, spec_opt_f64_model,
+    spec_opt_i128_model, spec_pow10, spec_reduce_decimal, spec_regex_denotes,
+    spec_scalar_interval_denotes, spec_scalar_interval_lt, spec_schema_intersect,
+    spec_schema_intersect_many, spec_schema_intersect_nonempty, spec_schema_lt, spec_schema_rank,
+    spec_schema_seq_lt, spec_schema_union, spec_schema_val_lt, spec_str_schema_denotes,
+};
 pub use size_profile::SizeProfile;
 pub use total_map::{TotalMap, TotalMapError, TotalMapIter};
 #[cfg(verus_only)]

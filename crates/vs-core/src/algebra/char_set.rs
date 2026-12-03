@@ -2584,6 +2584,24 @@ pub proof fn lemma_charset_extensional(tracked a: &CharSet, tracked b: &CharSet)
 
 } // verus!
 
+impl Display for CharSet {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("[")?;
+        for (index, range) in self.as_ranges().iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            let lo = *range.lo();
+            let hi = *range.hi();
+            write!(f, "'{}'", lo.escape_debug())?;
+            if lo != hi {
+                write!(f, "-'{}'", hi.escape_debug())?;
+            }
+        }
+        f.write_str("]")
+    }
+}
+
 impl Display for NotStrictlySeparatedError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
@@ -3026,5 +3044,41 @@ mod tests {
         assert_eq!(mid.verified_cmp(&lo), Ordering::Greater);
         assert_eq!(mid.verified_cmp(&hi), Ordering::Less);
         assert_eq!(hi.verified_cmp(&mid), Ordering::Greater);
+    }
+
+    #[test]
+    fn display_formats_singleton_ranges_multi_ranges_and_propagates_errors() {
+        use alloc::string::ToString;
+        use core::fmt::{self, Write as _};
+
+        struct BudgetWriter {
+            remaining: usize,
+        }
+
+        impl fmt::Write for BudgetWriter {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if s.len() > self.remaining {
+                    return Err(fmt::Error);
+                }
+                self.remaining -= s.len();
+                Ok(())
+            }
+        }
+
+        let ident = CharSet::try_new(vec![r('_', '_'), r('a', 'z')]).expect("valid");
+        let rendered = ident.to_string();
+        assert_eq!(rendered, "['_', 'a'-'z']");
+
+        let escaped = CharSet::single('\n');
+        assert_eq!(escaped.to_string(), r"['\n']");
+
+        for budget in 0..rendered.len() {
+            let mut writer = BudgetWriter { remaining: budget };
+            assert!(write!(writer, "{ident}").is_err());
+        }
+        let mut full_writer = BudgetWriter {
+            remaining: rendered.len(),
+        };
+        write!(full_writer, "{ident}").expect("sufficient budget");
     }
 }

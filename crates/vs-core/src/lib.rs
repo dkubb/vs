@@ -85,8 +85,6 @@ pub mod macros;
 pub mod macros_core;
 pub mod primitive;
 #[cfg(any(test, verus_only))]
-mod spike03_witnesses;
-#[cfg(any(test, verus_only))]
 mod string_witnesses;
 pub mod transform;
 pub mod trusted_std;
@@ -108,10 +106,20 @@ pub use boundary::serde::{
 };
 
 pub use algebra::{
-    CLOSED_SET_ERROR_MAX_CHARS, CharRange, CharRangeError, CharSet, CharSetError, ClosedSetError,
-    LenBound, LenBoundError, MAX_CHAR_SET_RANGES, NotStrictlySeparatedError, SizeProfile,
+    AdmittedSet, BranchKind, BranchList, CLOSED_SET_ERROR_MAX_CHARS, CharRange, CharRangeError,
+    CharSet, CharSetError, ClosedSetError, DATETIME_TICKS_PER_SECOND, DescribeAdmitted,
+    DescribeOpaque, FloatInterval, IntInterval, IntScalarKind, LabelSet, LenBound, LenBoundError,
+    LenUnit, MAX_CHAR_SET_RANGES, Morphism, NotStrictlySeparatedError, ScalarInterval, Schema,
+    SchemaChar, SchemaError, SchemaInterval, SchemaRule, SchemaValue, SchemaView, SizeProfile,
     StrictlySeparatedRanges, TotalMap, TotalMapError, TotalMapIter, char_pred, char_succ,
-    is_strictly_separated, parse_closed_set, truncate_char_prefix,
+    integer_interval_from_bounds, is_strictly_separated, parse_closed_set, truncate_char_prefix,
+};
+#[cfg(verus_only)]
+pub use algebra::{
+    SpecFloatInterval, SpecIntInterval, SpecScalarInterval, SpecSchema, SpecSchemaValue,
+    lemma_spec_schema_intersect_denotes, lemma_spec_schema_intersect_nonempty_denotes,
+    lemma_spec_schema_union_denotes, spec_schema_intersect, spec_schema_intersect_many,
+    spec_schema_intersect_nonempty, spec_schema_union,
 };
 pub use composition::{
     All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Not, Or, OrCompatible,
