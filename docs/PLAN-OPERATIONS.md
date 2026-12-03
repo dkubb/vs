@@ -92,7 +92,7 @@ Non-interactive follow-up query:
 
 ## 3. `dag-chart` Plan Management
 
-Always mutate `/Users/dkubb/workspace/dkubb/whittle/plan.yaml` through the
+Always mutate `/Users/dkubb/workspace/dkubb/vs/plan.yaml` through the
 `dag-chart` CLI rather than hand-editing YAML.
 
 - **Required skills (load in every task/session's instructions):**
@@ -122,7 +122,7 @@ Always mutate `/Users/dkubb/workspace/dkubb/whittle/plan.yaml` through the
 - **Binary:** `/Users/dkubb/workspace/dkubb/dag-chart/target/debug/dag-chart`
 - **Verified version:** `dag-chart 0.1.0` (revision
   `12131bb3b6a1016e60184469c8c7c84072deeb61`)
-- **Plan file:** `/Users/dkubb/workspace/dkubb/whittle/plan.yaml`
+- **Plan file:** `/Users/dkubb/workspace/dkubb/vs/plan.yaml`
 
 Rebuild `dag-chart` if its repository advances:
 
@@ -136,7 +136,7 @@ Define shell helpers before running plan commands:
 
 ```bash
 DAG=/Users/dkubb/workspace/dkubb/dag-chart/target/debug/dag-chart
-PLAN=/Users/dkubb/workspace/dkubb/whittle/plan.yaml
+PLAN=/Users/dkubb/workspace/dkubb/vs/plan.yaml
 ```
 
 Common operational commands:

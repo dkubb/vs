@@ -4,8 +4,8 @@
 //! See [`docs/IDEA.md`] and [`docs/ARCHITECTURE.md`] in the repository
 //! root for the authoritative specifications.
 //!
-//! [`docs/IDEA.md`]: https://github.com/dkubb/whittle/blob/main/docs/IDEA.md
-//! [`docs/ARCHITECTURE.md`]: https://github.com/dkubb/whittle/blob/main/docs/ARCHITECTURE.md
+//! [`docs/IDEA.md`]: https://github.com/dkubb/vs/blob/main/docs/IDEA.md
+//! [`docs/ARCHITECTURE.md`]: https://github.com/dkubb/vs/blob/main/docs/ARCHITECTURE.md
 #![cfg_attr(
     feature = "literals",
     doc = "

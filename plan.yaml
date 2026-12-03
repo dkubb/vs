@@ -449,7 +449,7 @@ tasks:
   - L2-03
   - L3-00
   git_branch: dkubb/add/l4-02-proptest-boundary
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L4-02
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-02
   git_base_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
   git_head_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
 - id: L4-03a
