@@ -76,12 +76,13 @@ pub mod algebra;
 pub mod composition;
 #[cfg(any(test, verus_only))]
 mod composition_witnesses;
+pub mod implies;
+#[cfg(any(test, verus_only))]
+mod implies_witnesses;
 pub mod kernel;
 pub mod macros;
 pub mod macros_core;
 pub mod primitive;
-#[cfg(any(test, verus_only))]
-mod spike02_witnesses;
 #[cfg(any(test, verus_only))]
 mod spike03_witnesses;
 #[cfg(any(test, verus_only))]

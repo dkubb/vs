@@ -11,6 +11,7 @@ use crate::kernel::carrier::Refined;
 use crate::kernel::traits::{Check, VerifiedOrd};
 #[cfg(verus_only)]
 use crate::kernel::traits::{Model, SpecRule};
+use crate::primitive::collection::{AllItems, CollectionError};
 #[cfg(all(feature = "hex", verus_only))]
 use crate::primitive::string::HexFixedNormalized;
 #[cfg(verus_only)]
@@ -18,7 +19,6 @@ use crate::primitive::string::{
     Ascii, BoundedLine, EachChar, FirstChar, IdentStart, lemma_ascii_bytes_eq_chars, spec_str_lt,
 };
 use crate::primitive::string::{LenChars, NonEmpty, StringError};
-use crate::spike02_witnesses::StubAllItems;
 use crate::transform::Trim;
 #[cfg(verus_only)]
 use crate::transform::{
@@ -56,21 +56,22 @@ pub proof fn lemma_prod_trim_string_canonicalises_and_idempotent(raw: Seq<char>)
 }
 
 /// Production `SPIKE-02` combined deep-model witness:
-/// `StubAllItems<Trim<NonEmpty>>` over `Vec<String>` (`Seq<Seq<char>>`).
+/// `AllItems<Trim<NonEmpty>>` over `Vec<String>` (`Seq<Seq<char>>`).
 pub proof fn lemma_prod_all_items_trim_deep_model(raw: Seq<Seq<char>>)
     ensures
-        <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::rule_wf(),
-        <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_admits(raw) ==> (
-        <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_carried(
-            <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw),
-        ) && <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(
-            <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw),
-        ) == <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw)),
+        <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::rule_wf(),
+        <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_admits(raw) ==> (<AllItems<
+            Trim<NonEmpty>,
+        > as SpecRule<Vec<String>>>::spec_carried(
+            <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw),
+        ) && <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(
+            <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw),
+        ) == <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw)),
 {
-    if <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_admits(raw) {
-        <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::lemma_canon_carried(raw);
-        let canon = <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw);
-        <StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::lemma_carried_idempotent(canon);
+    if <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_admits(raw) {
+        <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::lemma_canon_carried(raw);
+        let canon = <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_canon(raw);
+        <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::lemma_carried_idempotent(canon);
     }
 }
 
@@ -133,12 +134,12 @@ pub fn witness_non_static_borrowed<'src>(raw: &'src str) -> (res: Result<
 }
 
 /// Refined `Vec<String>` type alias for the production `SPIKE-02` exec witness.
-pub type ProdAllItemsTrim = Refined<Vec<String>, StubAllItems<Trim<NonEmpty>>>;
+pub type ProdAllItemsTrim = Refined<Vec<String>, AllItems<Trim<NonEmpty>>>;
 
-/// Production `SPIKE-02` exec witness: `Refined<Vec<String>, StubAllItems<Trim<NonEmpty>>>`.
+/// Production `SPIKE-02` exec witness: `Refined<Vec<String>, AllItems<Trim<NonEmpty>>>`.
 pub fn witness_prod_all_items_trim(raw: Vec<String>) -> (res: Result<
     ProdAllItemsTrim,
-    crate::spike02_witnesses::StubCollectionError<StringError>,
+    CollectionError<StringError>,
 >)
     ensures
         res.is_ok() <==> (forall|i: int|
@@ -158,15 +159,14 @@ pub fn witness_prod_all_items_trim(raw: Vec<String>) -> (res: Result<
         assert(raw_model.len() == raw@.len());
         assert forall|i: int| 0 <= i < raw@.len() implies #[trigger] raw_model[i] == raw@[i]@ by {};
     }
-    let res = Refined::<Vec<String>, StubAllItems<Trim<NonEmpty>>>::try_new(raw);
+    let res = Refined::<Vec<String>, AllItems<Trim<NonEmpty>>>::try_new(raw);
     proof {
-        assert(<StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::rule_wf());
-        assert(res.is_ok() <==> <StubAllItems<Trim<NonEmpty>> as SpecRule<
-            Vec<String>,
-        >>::spec_admits(raw_model));
-        assert(<StubAllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_admits(raw_model)
-            <==> (forall|i: int| 0 <= i < raw@.len() ==> spec_trim(#[trigger] raw@[i]@).len() > 0))
-            by {
+        assert(<AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::rule_wf());
+        assert(res.is_ok() <==> <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_admits(
+            raw_model,
+        ));
+        assert(<AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::spec_admits(raw_model) <==> (
+        forall|i: int| 0 <= i < raw@.len() ==> spec_trim(#[trigger] raw@[i]@).len() > 0)) by {
             assert forall|i: int| 0 <= i < raw_model.len() implies <Trim<NonEmpty> as SpecRule<
                 String,
             >>::spec_admits(raw_model[i]) <==> spec_trim(#[trigger] raw@[i]@).len() > 0 by {
@@ -174,7 +174,7 @@ pub fn witness_prod_all_items_trim(raw: Vec<String>) -> (res: Result<
             };
         };
         if let Ok(ref refined) = res {
-            assert(refined.model() == <StubAllItems<Trim<NonEmpty>> as SpecRule<
+            assert(refined.model() == <AllItems<Trim<NonEmpty>> as SpecRule<
                 Vec<String>,
             >>::spec_canon(raw_model));
             assert forall|i: int|
@@ -190,6 +190,27 @@ pub fn witness_prod_all_items_trim(raw: Vec<String>) -> (res: Result<
         }
     }
     res
+}
+
+/// Production `SPIKE-02` round-trip idempotence witness: re-refining a carried
+/// `Refined<Vec<String>, AllItems<Trim<NonEmpty>>>` always succeeds with the
+/// exact same deep model.
+pub fn witness_prod_all_items_trim_roundtrip(v: ProdAllItemsTrim) -> (res: Result<
+    ProdAllItemsTrim,
+    CollectionError<StringError>,
+>)
+    ensures
+        res.is_ok(),
+        res.unwrap().model() == v.model(),
+{
+    let inner = v.into_inner();
+    proof {
+        <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::lemma_carried_admits(inner.model());
+        <AllItems<Trim<NonEmpty>> as SpecRule<Vec<String>>>::lemma_carried_idempotent(
+            inner.model(),
+        );
+    }
+    Refined::<Vec<String>, AllItems<Trim<NonEmpty>>>::try_new(inner)
 }
 
 /// Proof witness exercising `Preserves*` and `StableUnder*` traits across
@@ -290,11 +311,12 @@ pub fn witness_refined_string_ord(
 mod tests {
     use super::{
         StartsWithLowerA, witness_non_static_borrowed, witness_prod_all_items_trim,
-        witness_refined_string_ord,
+        witness_prod_all_items_trim_roundtrip, witness_refined_string_ord,
     };
     use crate::composition::{All, And, Any, Or};
     use crate::kernel::carrier::Refined;
     use crate::kernel::traits::{Filter, Rule, VerifiedOrd};
+    use crate::primitive::collection::CollectionError;
     use crate::primitive::string::{
         Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic, AsciiLowercase,
         AsciiUppercase, BoundedLine, BoundedText, CharEither, CharExcept, CharLiteral,
@@ -306,7 +328,6 @@ mod tests {
     use crate::primitive::string::{
         HexChar, HexFixedAny, HexFixedLower, HexFixedNormalized, HexLowerChar,
     };
-    use crate::spike02_witnesses::StubCollectionError;
     use crate::transform::{
         AsciiLowercase as AsciiLowercaseRule, AsciiUppercase as AsciiUppercaseRule, Trim,
     };
@@ -774,9 +795,14 @@ mod tests {
         let items = witness_prod_all_items_trim(vec!["  a ".to_string(), "\tb\n".to_string()])
             .expect("all items trimmed");
         assert_eq!(items.as_inner(), &vec!["a".to_string(), "b".to_string()]);
+        let roundtrip = witness_prod_all_items_trim_roundtrip(items).expect("idempotent roundtrip");
+        assert_eq!(
+            roundtrip.as_inner(),
+            &vec!["a".to_string(), "b".to_string()]
+        );
         assert_eq!(
             witness_prod_all_items_trim(vec!["ok".to_string(), "   ".to_string()]),
-            Err(StubCollectionError::BadItem {
+            Err(CollectionError::BadItem {
                 index: 1,
                 source: StringError::Empty,
             })

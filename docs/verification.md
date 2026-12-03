@@ -158,6 +158,31 @@ throwaway `SPIKE-04` prototype):
   to the `Destruct` bound), so `NonZeroUsize` cannot satisfy `obeys_cmp`
   without an external spec.
 
+### Layer 1 Sealed Implications and Single-Sided Weakening (`L1-05`)
+
+Implemented in `crates/vs-core/src/implies.rs` (with Verus and runtime
+witnesses in `crates/vs-core/src/implies_witnesses.rs` and updated production
+`SPIKE-02` witnesses in `crates/vs-core/src/string_witnesses.rs`, retiring the
+superseded `spike02_witnesses.rs` prototype):
+
+- Sealed `Implies<T, W>` edges with matching compile-time `EdgeGate` assertions
+  for numeric range narrowings (`Within`, `AtLeast`, `AtMost`, `GreaterThan`,
+  `LessThan`, `EqualTo`, and `Not<EqualTo<N>>` / `NonZero`), cross-shape
+  numeric narrowings (`GreaterThan -> AtLeast`, `LessThan -> AtMost`,
+  `AtLeast -> GreaterThan`, `AtMost -> LessThan` with target carrier-width
+  checks and overflow-safe `checked_sub(1)` / `checked_add(1)` const gates),
+  string length and non-empty edges (`LenChars`, `LenBytes`, `NonEmpty`),
+  transformer congruence (`Trim`, `AsciiLowercase`, `AsciiUppercase`),
+  collection and map narrowings (`LenItems`, `AllItems`, `LenEntries`,
+  `AllKeys`, `AllValues`), duration narrowings (`DurationInRange`,
+  `DurationAtLeast`, `DurationAtMost`), and pure `And` / `AndLift` congruence.
+- Unconditional `project_left` (via `PipelineCompatible`) and `project_right`,
+  plus single-sided `weaken_left` and `weaken_right` on
+  `Refined<T, And<A, B>>` and `Refined<T, AndLift<A, LA, B, LB, E>>`.
+- Production `SPIKE-02` `AllItems<Trim<NonEmpty>>` deep-model and round-trip
+  idempotence witnesses now execute against the production `AllItems` and
+  `Trim` rules directly.
+
 ### Layer 2 Self-Hosted Algebra (`L2-01a`)
 
 - `crates/vs-core/src/algebra/len_bound.rs`: `LenBound` and `LenBoundError`
@@ -231,8 +256,21 @@ The following components are outside direct Z3 discharge:
    - Sealed `Gate::VALID` compile-time assertions in Layer 1 (`#[verifier::external_body]`
      const assertions paired with `gate_wf()`): `BoundOrderGate<MIN, MAX>`
      (`primitive/pure_engines.rs`), numeric/index gates
-     (`primitive/numeric.rs`, `primitive/index.rs`), `DurationBoundGate<NANOS>`,
-     and `DurationRangeGate<MIN_NANOS, MAX_NANOS>` (`primitive/duration.rs`).
+     (`primitive/numeric.rs`, `primitive/index.rs`), `LenGate` /
+     `EvenHexLenGate` (`primitive/string.rs`), `LenItemsGate` /
+     `NonEmptyMinGate` (`primitive/collection.rs`), `DurationBoundGate<NANOS>`,
+     and `DurationRangeGate<MIN_NANOS, MAX_NANOS>` (`primitive/duration.rs`),
+     plus implication edge gates in `implies.rs` (`PairGate`,
+     `NumericWithinToWithinGate`, `NumericLowerToAtLeastGate`,
+     `NumericUpperToAtMostGate`, `NumericGreaterToGreaterGate`,
+     `NumericLessToLessGate`, `NumericGreaterToAtLeastGate`,
+     `NumericLessToAtMostGate`, `NumericAtLeastToGreaterGate`,
+     `NumericAtMostToLessGate`, `NumericGreaterToNotEqualGate`,
+     `NumericLessToNotEqualGate`, `NumericAtLeastToNotEqualGate`,
+     `NumericAtMostToNotEqualGate`, `NumericWithinToNotEqualGate`,
+     `NumericEqualToWithinGate`, `NumericEqualToNotEqualGate`,
+     `LenNarrowGate`, `LenNonEmptyGate`, `DurationRangeNarrowGate`,
+     `DurationLowerNarrowGate`, and `DurationUpperNarrowGate`).
    - Ghost-only empty-type elimination (`L1-03b`, `ARC-L1-05`):
      `lemma_infallible_absurd(_never: core::convert::Infallible)`
      (`ensures false`, zero runtime code). Restores the zero-variant
