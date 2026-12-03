@@ -273,7 +273,6 @@ pub(crate) const fn socket_addr_port(addr: SocketAddr) -> (port: u16)
 
 // ─── Bit-level f64 projections (linked to vstd::prelude::f64_to_bits) ─
 /// Reinterpret an `f64` as its IEEE-754 `u64` bit pattern.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 float_bits in L1-06b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn f64_to_bits_exec(value: f64) -> (bits: u64)
@@ -284,7 +283,6 @@ pub(crate) const fn f64_to_bits_exec(value: f64) -> (bits: u64)
 }
 
 /// Reconstruct an `f64` from its IEEE-754 `u64` bit pattern.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 float_bits in L1-06b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn f64_from_bits_exec(bits: u64) -> (value: f64)
