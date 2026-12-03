@@ -159,12 +159,13 @@ tasks:
     IDs: VS-SELF-01, VS-SELF-03, VS-SELF-04, VS-VERUS-04 | ARC-L2-01, ARC-L2-03, ARC-MIG-01.
     Implement algebra/len_bound.rs and algebra/char_range.rs via Layer 1 macros_core record! (lo<=hi, panic-free Option intersection), and algebra/size_profile.rs wrapping LenBound so inverted sizing bands are unrepresentable.
     Acceptance: verifies with 0 errors and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L1-06a
   assignee: antigravity://worker/L2-01a
   git_branch: dkubb/add/l2-01a-len-bound-char-range-size-profile
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-01a
+  evidence: commit 9240b728ac4892c3f95b4dd7478ea478ed9090a4; just ci green (vs-core 858 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 12 compile_fail doctests); just coverage 100% 4-axis (6776/6776 regions, 499/499 functions, 4873/4873 lines, 334/334 branches).
 - id: L3-00
   title: 'Define #[doc(hidden)] no-op __vs_emit_serde! and __vs_emit_proptest! macro helpers in BOTH feature states'
   description: |-
@@ -328,10 +329,13 @@ tasks:
     IDs: VS-PRIM-04, VS-CORE-04, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-03, ARC-L1-05.
     Implement primitive/map.rs (BTreeMap VerifiedEq/VerifiedOrd laws, LenEntries, AllKeys<R: PureFilter<K>>, AllValues<R> using SPIKE-04's verified owned-map traversal and VerifiedOrd) plus MapLenLift/MapKeyLift/MapValLift and AllMap alias (including Infallible identity cases).
     Acceptance: verifies with 0 errors, AllMap<(LenEntries, AllKeys, AllValues)> compiles/verifies, sorted-order first-failing-index tests pass, and Common DoD passes.
-  status: pending
+  status: active
   depends_on:
   - L1-00
   - SPIKE-04
+  assignee: antigravity://worker/L1-03b
+  git_branch: dkubb/add/l1-03b-btreemap-rules-and-lifts
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-03b
 - id: L1-05
   title: Implement Layer 1 sealed Implies edges, single-sided And weakening, and cross-family composition tests
   description: |-
