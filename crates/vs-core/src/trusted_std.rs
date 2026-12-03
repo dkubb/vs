@@ -148,7 +148,6 @@ pub open spec fn spec_duration_nanos(d: Duration) -> int {
 }
 
 /// Read whole seconds from a `Duration`.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Duration rules in L1-04b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn duration_as_secs(d: Duration) -> (secs: u64)
@@ -159,7 +158,6 @@ pub(crate) const fn duration_as_secs(d: Duration) -> (secs: u64)
 }
 
 /// Read sub-second nanoseconds (`< 1_000_000_000`) from a `Duration`.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Duration rules in L1-04b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn duration_subsec_nanos(d: Duration) -> (nanos: u32)
@@ -171,7 +169,6 @@ pub(crate) const fn duration_subsec_nanos(d: Duration) -> (nanos: u32)
 }
 
 /// Construct a `Duration` from whole seconds and normalized sub-second nanoseconds.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Duration rules in L1-04b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn duration_new(secs: u64, nanos: u32) -> (out: Duration)
@@ -240,7 +237,6 @@ pub uninterp spec fn spec_socket_ip(addr: SocketAddr) -> IpAddr;
 pub uninterp spec fn spec_socket_port(addr: SocketAddr) -> u16;
 
 /// Extract the exact IPv4 or IPv6 octets from an `IpAddr`.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Net rules in L1-04b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn ip_to_octets(addr: IpAddr) -> (octets: IpOctets)
@@ -254,7 +250,6 @@ pub(crate) const fn ip_to_octets(addr: IpAddr) -> (octets: IpOctets)
 }
 
 /// Extract the IP address from a `SocketAddr`.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Net rules in L1-04b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn socket_addr_ip(addr: SocketAddr) -> (ip: IpAddr)
@@ -265,7 +260,6 @@ pub(crate) const fn socket_addr_ip(addr: SocketAddr) -> (ip: IpAddr)
 }
 
 /// Extract the port number from a `SocketAddr`.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Net rules in L1-04b"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn socket_addr_port(addr: SocketAddr) -> (port: u16)

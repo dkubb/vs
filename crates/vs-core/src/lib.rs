@@ -42,8 +42,12 @@ pub use kernel::{
     StableModel, VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd, unwrap_proved_some,
 };
 pub use primitive::{
-    AtLeast, AtMost, ClosedSet, ClosedSetTableError, EqualTo, GreaterThan, IndexBelow, IndexError,
-    LessThan, Negative, NonZero, NotEqualTo, Numeric, NumericError, Positive, Within, verify_table,
+    AtLeast, AtMost, ClosedSet, ClosedSetTableError, DURATION_MAX_NANOS, DurationAtLeast,
+    DurationAtMost, DurationError, DurationInRange, EqualTo, GreaterThan, HostPort, IndexBelow,
+    IndexError, LessThan, NANOS_PER_SEC, Negative, NetError, NetErrorModel, NonLoopback,
+    NonMulticast, NonUnspecified, NonZero, NotEqualTo, Numeric, NumericError, PathError,
+    PathErrorModel, Positive, RelativePath, Within, checked_duration_from_nanos,
+    nanos_to_secs_subsec, verify_table,
 };
 pub use trusted_std::Gate;
 

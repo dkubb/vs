@@ -58,6 +58,31 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   while Verus-verified bodies rely on Z3 contract discharge plus 100% 4-axis
   branch coverage (`just coverage`).
 
+### Layer 1 Duration, Net, and RelativePath (`L1-04b`)
+
+- `crates/vs-core/src/primitive/duration.rs`: `VerifiedEq` and `VerifiedOrd`
+  for `core::time::Duration` (proved purely over `trusted_std`'s
+  `duration_as_secs` + `duration_subsec_nanos`, zero new TCB bridges), lossless
+  `u128 -> (u64, u32)` conversion (`nanos_to_secs_subsec` and
+  `checked_duration_from_nanos`), sealed compile-time gates
+  `DurationBoundGate<NANOS>` and `DurationRangeGate<MIN_NANOS, MAX_NANOS>`, and
+  pure-filter rules `DurationAtLeast`, `DurationAtMost`, and `DurationInRange`
+  (delegating via `And`).
+- `crates/vs-core/src/primitive/net.rs`: `VerifiedEq` and `VerifiedOrd` for
+  `core::net::IpAddr` and `core::net::SocketAddr` (proved purely over
+  `trusted_std`'s `ip_to_octets`, `socket_addr_ip`, and `socket_addr_port`,
+  zero new TCB bridges; `SocketAddr::Model` projects `(IpOctets, u16)`
+  lexicographically by `(ip, port)`, ignoring IPv6 `flowinfo` and `scope_id`),
+  and pure-filter rules `NonLoopback`, `NonUnspecified`, `NonMulticast`, and
+  `HostPort<R: PureFilter<IpAddr>>` (returning `raw` untouched so ports, IPv6
+  flow info, and scope IDs are preserved without `set_ip` bridges).
+- `crates/vs-core/src/primitive/path.rs`: `RelativePath` pure filter over
+  `String`, `&str`, and `Cow<'_, str>` proving exact 4-stage precedence (empty
+  -> left-to-right control-char/backslash UTF-8 byte-offset scan -> Unix `/`
+  and Windows drive `X:` root checks -> left-to-right `/` segment scan
+  accepting `.` and rejecting `..` / empty segments), plus the formal
+  mixed-failure witness `"/a\\b"` -> `Backslash { offset: 2 }`.
+
 ### `BTreeMap` Owned-Traversal & `VerifiedOrd` Spike (`SPIKE-04`)
 
 Implemented in `crates/vs-core/src/spike04_witnesses.rs`
@@ -141,6 +166,11 @@ The following components are outside direct Z3 discharge:
      `final(map)@`; `Some((k, v))` implies `old(map)@.contains_key(k)`,
      `old(map)@[k] == v`, `final(map)@ == old(map)@.remove(k)`, and
      `k.cmp_spec(&other) == Ordering::Less` for every remaining key `other`.
+   - Sealed `Gate::VALID` compile-time assertions in Layer 1 (`#[verifier::external_body]`
+     const assertions paired with `gate_wf()`): `BoundOrderGate<MIN, MAX>`
+     (`primitive/pure_engines.rs`), numeric/index gates
+     (`primitive/numeric.rs`, `primitive/index.rs`), `DurationBoundGate<NANOS>`,
+     and `DurationRangeGate<MIN_NANOS, MAX_NANOS>` (`primitive/duration.rs`).
 3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
    populated (lands in `L4-01`..`L4-09`). Every external adapter will be
    enumerated here.
