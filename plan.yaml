@@ -392,15 +392,15 @@ tasks:
     IDs: VS-ID-03, VS-CORE-02, VS-CORE-05, VS-VERUS-03, VS-VERUS-04, VS-VERUS-05, VS-API-02, VS-API-03 | ARC-L3-01.
     Implement crates/vs-core/src/macros/refinement.rs: simple and error-block refinement! emitting Model + StableModel, two-tier flat declarative TT-matched (handling nested >>) vs trait-projected Verus specs, pure spec-level broadcast derived lemmas, biconditional try_new, Rejected::into_err VerifiedErrorMapper with Z3-proved dead unreachable arms (rejecting _), from_refined, cross-module weaken => TargetType and try_weaken => TargetType, AsRef, concrete TryFrom, opt-in Display, optional const try_new, hygienic vstd imports, and __vs_emit_serde!/__vs_emit_proptest! dispatch. Add VS-ID-03 adoption fixture comparing refinement! LOC against a hand-written equivalent and using an external named type without naming its rule. Port non-serde flat_domain_error/transformer_newtype/smart_constructor_newtype tests.
     Acceptance: verifies inside vs-core and tests/verus_downstream (including dead-arm negative proof test and cross-module weaken) under default and --all-features with 0 errors, and Common DoD passes.
-  status: active
+  status: completed
   depends_on:
   - SPIKE-01
   - L1-05
   - L3-00
   git_branch: dkubb/add/l3-01-refinement-macro
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L3-01
-  git_base_revision: 224c120cd9a468be12b19b36fd6d64e3e48b3b98
-  git_head_revision: 224c120cd9a468be12b19b36fd6d64e3e48b3b98
+  git_base_revision: 55a532fb98de4abbc4b0136201a2a86905490c53
+  git_head_revision: 86aff0a5c50dcef95a09fc870029743014ff0383
+  evidence: "Post-rebase head gate green on main (86aff0a5c50dcef95a09fc870029743014ff0383): just ci + just coverage + just verify-gate (2570 verified/0 errors default+non-hex, 2613 verified/0 errors hex+all-features, 14 active ARCHITECTURE.md blocks verified, 169 downstream verified on both default and all-features, verify-gate 17/17 passed including two-stage dead-arm negative proof control, coverage TOTAL 15581 0 100.00% 975 0 100.00% 11486 0 100.00% 746 0 100.00%\r); dual-target refinement! macro, 5-phase CPS TT-matcher, dead-arm Z3 discharge, cross-module weaken/try_weaken, VS-ID-03 adoption fixture, and non-serde integration suites."
 - id: L4-01
   title: Implement Layer 4 serde integration, verified streaming adapters, and enabled __vs_emit_serde!
   description: |-
