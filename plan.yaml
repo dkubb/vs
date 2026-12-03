@@ -407,7 +407,7 @@ tasks:
     IDs: VS-CORE-06, VS-CORE-07, VS-TCB-01, VS-TCB-02 | ARC-L4-01.
     Implement boundary/serde.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): DeserializeRule<'de, T> (including Filter<P> impl and parse_then_refine), thin SeqAccess/MapAccess adapters driven by Layer 1 StreamingSeqBound and StreamingMapBound (leading-operand streaming forwarding on And/All/AndLift/AllLift; LenEntries last-wins distinct-key count vs TotalMap hard duplicate rejection), transparent Serialize + Opaque<T> serde forwarding, and enabled __vs_emit_serde! helpers replacing L3-00 no-op. Port macro-free serde fixtures (Refined round-trip/rejection per Layer 1-2 family, LenEntries duplicate/drain/precedence, TotalMap/ClosedSet serde via handwritten ClosedSet, tests/index_below_serde.rs); macro-using serde tests run in L4-03.
     Acceptance: passes scripts/verify --features serde, all macro-free serde round-trip/rejection/streaming fixtures, and Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L1-04b
   - L1-05
@@ -415,9 +415,9 @@ tasks:
   - L2-03
   - L3-00
   git_branch: dkubb/add/l4-01-serde-boundary
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L4-01
-  git_base_revision: b89cadfe9df73afdea1e288a855a90c87ddbdd64
-  git_head_revision: b89cadfe9df73afdea1e288a855a90c87ddbdd64
+  git_base_revision: c317901450930cfe8f848893cd88701a9d29c7d6
+  git_head_revision: 7ca65da655b0525d0335203a40d807fbfca8e162
+  evidence: "Post-rebase head gate green on main (7ca65da655b0525d0335203a40d807fbfca8e162): just coverage + just ci (verification results:: 14 verified, 0 errors\r;verification results:: 169 verified, 0 errors\r;verification results:: 2590 verified, 0 errors\r;verification results:: 2633 verified, 0 errors\r; coverage TOTAL 16599 0 100.00% 1097 0 100.00% 12380 0 100.00% 760 0 100.00%\r); boundary/serde.rs covering all Layer 1-2 families with zero Refined::from_proven in Layer 4, verified StreamingSeqBound/StreamingMapBound adapters, enabled __vs_emit_serde! (including 3-arg and 4-arg error-block refinement!, record, record_fields, closed_set), cargo-mutants 72 tested/0 missed/0 timeouts, index_below_serde + serde_boundary fixtures."
 - id: L4-02
   title: Implement Layer 4 proptest integration, ArbitraryCheck, testing oracles, and enabled __vs_emit_proptest!
   description: |-
