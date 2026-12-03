@@ -181,9 +181,13 @@ tasks:
     Prototype (using local stub rules for And/Trim/EachChar; downstream crate scaffold is KEPT and wired into scripts/verify): prove declarative TT-matching splits nested >> closes (And<Trim<NonEmpty>, EachChar<CharEither<A, B>>>) producing a flat spec proved equivalent to the rule and exposing derived ASCII byte==char length. Scaffold tests/verus_downstream verifying consumer DomainType (Model+StableModel), record!-style Check/Filter containing DomainType, Vec<DomainType>, Opaque<CopyThirdParty> Clone, negative seal compile-fail checks (Gate, PureFilter), and negative Verus proof-bypass fixture.
     Failure exit: if nested >> TT-matching or downstream vstd verification fails, revise docs/ARCHITECTURE.md before L3-01/L3-02 start.
     Acceptance: tests/verus_downstream passes cargo build and cargo verus verify (N>0 verified, 0 errors), and negative controls fail.
-  status: pending
+  status: completed
   depends_on:
   - L0-04
+  assignee: antigravity://worker/SPIKE-01
+  git_branch: dkubb/add/spike-01-downstream-and-tt-matcher
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-01
+  evidence: commit c5943b4ee451f166d5fe99f0bcf5fe6674bb32d4; just ci green (vs-core 210 verified/0 errors across 9 profiles + 7 verified Layer-0 arch blocks + tests/verus_downstream 85 verified/0 errors); just coverage 100% 4-axis (1041/1041 regions, 113/113 functions, 664/664 lines, 24/24 branches); standalone downstream build/clippy/test (3/3) pass; test_verify_gate.py 16/16 pass (5 type-protected seal/ctor controls, 3 two-stage proof-protected Verus controls, 1 policy-protected AST control).
 - id: SPIKE-02
   title: 'Spike: End-to-end Trim<String> and AllItems<Trim<_>> deep-model verification'
   description: |-
