@@ -239,13 +239,15 @@ tasks:
     IDs: VS-PRIM-03, VS-CORE-01, VS-CORE-04, VS-VERUS-02, VS-VERUS-03, VS-VERUS-04 | ARC-L1-02, ARC-MIG-01.
     Implement primitive/string.rs (StrCarrier without 'static, VerifiedEq/VerifiedOrd for String/&str/Box<str>/Cow<str> auditing any needed trusted_std spec bridge in docs/verification.md, LenChars, LenBytes, NonEmpty, EachChar, FirstChar, CharPredicate retaining test(), verified scalar-range ASCII/ident/control/combinator predicates, dep-free PrintableLine/PrintableMultiline moved to Layer 1, BoundedLine/BoundedText using L1-00 And, hex feature HexChar/HexFixed*, proved RejectsTrimWhitespace, broadcast lemma_ascii_bytes_eq_chars) and transform.rs (verified Trim, owned/CoW AsciiLowercase/AsciiUppercase, concrete-carrier coherence-safe Preserves* covering library pure rules, Filter<P>, And/All, and stacked transformers with inner-rule propagation, plus proved StableUnder*). Re-run SPIKE-02 witness against production Trim and port string_validation/hex_and_normalization/transformers tests.
     Acceptance: verifies under scripts/verify (default and --features hex), And<LenChars<3,3>, Trim<NonEmpty>> fails compilation with positive control And<Trim<NonEmpty>, LenChars<3,3>>, and Common DoD passes.
-  status: active
+  status: completed
   depends_on:
   - L1-00
   - SPIKE-02
   assignee: antigravity://worker/L1-02
   git_branch: dkubb/add/l1-02-string-grammar-and-transformers
-  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-02
+  git_base_revision: 639f749b2b90cdba52e8a674b2c39e65892b8a51
+  git_head_revision: 5eddd9515dfd779138535339aeb1f1b04f526b21
+  evidence: 'Post-rebase head gate green on main (5eddd9515dfd779138535339aeb1f1b04f526b21): just ci + just coverage (2057 verified/0 errors on default+non-hex profiles, 2100 verified/0 errors on hex+all-features, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 12622/12622 regions, 811/811 functions, 9012/9012 lines, 702/702 branches, 0 missed); string grammar, Unicode White_Space Trim, AsciiLowercase/Uppercase, Preserves*/StableUnder* traits, and hex/string/transformer integration tests verified.'
 - id: L1-03a
   title: Implement Layer 1 Vec<T> collection rules, PushError checked mutations, Vec ordering, and CollectionLenLift
   description: |-
