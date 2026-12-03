@@ -187,9 +187,12 @@ tasks:
     IDs: VS-ID-03, VS-VERUS-01, VS-PRIM-02, VS-PRIM-05, VS-API-04 | ARC-L3-03, ARC-MIG-01.
     Implement crates/vs-macros/src/lib.rs on 100% stable Rust 1.99.1 (zero nightly features): duration! (closed + open-ended), date! (closed + open-ended), float_range! (closed only), decimal! (closed only), and define_pattern! (validating exact anchored \A(?:RE)\z with runtime flags/limits to catch (?x)x #tail, emitting #[doc(hidden)] RegexPattern + Pattern<Id>), resolving ::vs -> ::vs_core via proc-macro-crate. Test parsing, span diagnostics, emitted token streams, and end-to-end duration! on both facade and direct vs-core paths; end-to-end tests for date!/float_range!/decimal!/define_pattern! live in L4-04/L4-06/L4-07/L4-08.
     Acceptance: unit token/diagnostic tests and duration! end-to-end + compile-fail (with positive controls) pass Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L1-04b
+  assignee: antigravity://worker/L3-03
+  git_branch: dkubb/add/l3-03-vs-macros-literals
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L3-03
 - id: SPIKE-01
   title: 'Spike: refinement! declarative TT-matcher (nested >>) and tests/verus_downstream consumer crate'
   description: |-
@@ -331,13 +334,14 @@ tasks:
     IDs: VS-PRIM-04, VS-CORE-04, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-03, ARC-L1-05.
     Implement primitive/map.rs (BTreeMap VerifiedEq/VerifiedOrd laws, LenEntries, AllKeys<R: PureFilter<K>>, AllValues<R> using SPIKE-04's verified owned-map traversal and VerifiedOrd) plus MapLenLift/MapKeyLift/MapValLift and AllMap alias (including Infallible identity cases).
     Acceptance: verifies with 0 errors, AllMap<(LenEntries, AllKeys, AllValues)> compiles/verifies, sorted-order first-failing-index tests pass, and Common DoD passes.
-  status: active
+  status: completed
   depends_on:
   - L1-00
   - SPIKE-04
   assignee: antigravity://worker/L1-03b
   git_branch: dkubb/add/l1-03b-btreemap-rules-and-lifts
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-03b
+  evidence: commit 97446387430707d58604576a69113a14cb9e7ea7; just ci green (vs-core 1243 verified/0 errors across 9 profiles + 14 verified on 6 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; spike04_witnesses retired; compile_fail,E0080 pinned on LenEntries<5,2>); just coverage 100% 4-axis (9909/9909 regions, 670/670 functions, 7020/7020 lines, 454/454 branches).
 - id: L1-05
   title: Implement Layer 1 sealed Implies edges, single-sided And weakening, and cross-family composition tests
   description: |-
