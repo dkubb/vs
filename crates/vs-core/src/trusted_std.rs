@@ -29,7 +29,6 @@ pub(crate) mod sealed {
 /// `Refined<T, R>` inherits `T`'s exact layout, alignment, niches,
 /// drop-check, and auto-traits (`Send`/`Sync`/`Unpin`) without asking Verus
 /// to encode `fn() -> R` directly in a datatype.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 0 Refined/Filter in L0-02..L0-03"))]
 #[verifier::external_body]
 #[verifier::reject_recursive_types(R)]
 #[repr(transparent)]

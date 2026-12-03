@@ -3,6 +3,7 @@
 //! Refer to `docs/IDEA.md` and `docs/ARCHITECTURE.md` in the repository
 //! root for the authoritative specification and stratified architecture.
 #![no_std]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // Verus's `verus!` macro synthesizes undocumented `pub spec fn is_<Variant>`
 // helper methods on `pub enum`s in separate `impl` blocks. Ordinary `cargo`,
 // `clippy`, and `cargo doc` still enforce `#![deny(missing_docs)]` strictly.
@@ -10,7 +11,14 @@
 
 extern crate alloc;
 
+pub mod kernel;
 pub mod trusted_std;
+
+pub use kernel::{
+    Check, Filter, Implies, Model, Opaque, PureFilter, Rejected, Rule, SpecRule, StableModel,
+    VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd,
+};
+pub use trusted_std::Gate;
 
 use vstd::prelude::*;
 

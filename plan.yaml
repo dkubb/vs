@@ -6,8 +6,9 @@ tasks:
     Baseline preparation: commit docs/IDEA.md, docs/ARCHITECTURE.md, plan.yaml, and docs/PLAN-OPERATIONS.md on main before claiming BOOT-01.
     Rename packages to vs, vs-core (#![no_std]+alloc), and vs-macros (keeping parent directory unchanged). Clean-slate strategy: reset vs-core/src, vs-macros/src, root src/lib.rs doctests, legacy tests/*.rs, and legacy [[test]] entries in Cargo.toml to a compiling empty skeleton (preserving all legacy whittle code and tests in Git history; zero nightly adt_const_params). Port rule: every legacy test file and cross-layer inline test lands with the LAST feature/module it uses. Set edition=2024, rust-version=1.99.1, rust-toolchain.toml=1.99.1, unsafe_code=forbid, remove disallowed blanket restriction allows (as_conversions, indexing_slicing, arithmetic_side_effects, unreachable) in Layers 0-3, pin vstd=0.0.0-2026-11-01-0251 (default-features=false, features=[alloc]), configure [package.metadata.verus] verify=true on vs-core, declare feature matrix, and update package/MSRV selectors in justfile, .github/workflows/{ci,mutants}.yml, .cargo/{config,mutants,deny}.toml, and scripts/hooks/.
     Acceptance: cargo check -p vs-core --no-default-features, cargo clippy --workspace --all-features --all-targets, cargo test --workspace --all-features --no-run, default dependency-graph audit (zero non-Verus runtime deps), facade feature-forwarding check, and no_std target check pass.
-  status: active
+  status: completed
   assignee: antigravity://primary/1
+  evidence: 'commit be42cd2: cargo check -p vs-core --no-default-features, cargo clippy --workspace --all-features --all-targets, cargo test --workspace --all-features --no-run, cargo tree (only vstd), all 9 facade features, thumbv7em-none-eabihf no_std check, and just ci all passed'
 - id: BOOT-02
   title: Bootstrap Verus toolchain, scripts/verify, AST hygiene + layer-import audit, and offline cache
   description: |-
@@ -15,9 +16,11 @@ tasks:
     Add scripts/bootstrap-verus (SHA-256-verified Verus 0.2026.11.02.8bf68ee, Rust 1.99.1, verusfmt 0.7.4 under .tools/), scripts/support.rs, scripts/verify (isolated target/verus, cargo clean of project crates, per-crate N>0 parser ignoring vstd counts, verus_syn/syn AST hygiene audit banning admit/assume/axiom/assume_specification/assume_new/uninterp/external*/exec_allows_no_decreases_clause/no_unwind/unsafe and outside-verus! Refined construction in Layers 0-3 with allowlist for trusted_std.rs, boundary/, and Gate::VALID, automated lower-to-higher layer-import check, and separate verbatim ARCHITECTURE.md Rust-block extractor staged by milestone), a real sentinel proof body in vs-core, tests/test_verify_gate.py (failing proof control, hygiene rejection control, forbidden lower-to-higher import control), offline Cargo cache/vendor provisioning, wire verusfmt-check, verify, and mado check </dev/null into justfile and just ci, and add initial docs/verification.md.
     Common DoD for all subsequent code tasks (from L0-01 onward): fmt, verusfmt, Clippy, scripts/verify, unit/doctests, and 100% 4-axis coverage over touched non-proc-macro library code using SPIKE-05's qualified nightly pin.
     Acceptance: scripts/bootstrap-verus, rust-script --test scripts/{verify,bootstrap-verus}, python3 -m unittest tests/test_verify_gate.py, just verusfmt-check, just verify, and just ci pass offline.
-  status: pending
+  status: completed
   depends_on:
   - BOOT-01
+  assignee: antigravity://primary/1
+  evidence: 'commit 0373d33: scripts/bootstrap-verus (SHA-256 verified Verus 0.2026.11.02.8bf68ee + verusfmt 0.7.4), rust-script --test scripts/{bootstrap-verus,verify} (3/3 + 6/6), python3 -m unittest tests/test_verify_gate.py (6/6), just verusfmt-check, just verify (9 profiles offline), and just ci all passed'
 - id: SPIKE-05
   title: 'Spike: qualify >=1.99.1 llvm-cov branch gate, verus!/dead-arm coverage, and pre-push hook'
   description: |-
@@ -25,27 +28,33 @@ tasks:
     Must run BEFORE L0-01 so the Common DoD coverage gate is proven before code tasks depend on it: verify cargo +nightly-2026-09-03 llvm-cov nextest --branch builds against rust-version=1.99.1, fails on 1 deliberately missed branch, passes at 100% on a clean control, handles a verus! body + erased ghost code + Verus-proved dead unreachable!() arm (establishing the exact coverage annotation policy, e.g. #[cfg_attr(coverage_nightly, coverage(off))]), confirms offline resolution of pinned vstd + optional ecosystem crates, adds the qualified just coverage recipe to justfile, and installs/validates the qualified nightly pin in .cargo/config.toml, scripts/hooks/pre-push, and .github/workflows/ci.yml.
     Failure exit: if nightly-2026-09-03 fails llvm-cov or dead-arm handling, select a compatible >=1.99.1 nightly / coverage policy and update docs/ARCHITECTURE.md before L0-01 starts.
     Acceptance: missed-branch control fails; 100% control with verus! + proved-dead arm passes; just coverage and pre-push hook pass offline.
-  status: pending
+  status: completed
   depends_on:
   - BOOT-02
+  assignee: antigravity://primary/1
+  evidence: 'commit e705afc: qualified nightly-2026-09-03 offline llvm-cov --branch against rust-version=1.99.1; missed-branch control failed (rc=1, 50% branches); verus!+ghost+unwrap_proved_some coverage(off) control passed Verus (4 verified, 0 errors), verusfmt, and 100% llvm-cov; just coverage, scripts/hooks/pre-push, and just ci all passed offline'
 - id: L0-01
   title: Implement trusted_std Foundation TCB seam
   description: |-
     IDs: VS-CORE-03, VS-VERUS-01, VS-VERUS-04, VS-TCB-01 | ARC-L0-01, ARC-STRAT-01.
     Implement crates/vs-core/src/trusted_std.rs with ONLY audited Verus/stdlib bridges: RuleMarker<R> (external_body reject_recursive_types(R) #[repr(transparent)] over PhantomData<fn() -> R>), sealed Gate (GateSealed) + pub(crate) force_gate<G: Gate>(), uninterp spec_capacity<T>(&Vec<T>) -> nat, no_unwind vec_try_reserve (preserving Vec on Ok and Err) and vec_push_within_capacity (preserving spec_capacity across loops), and minimal Duration, IpAddr/SocketAddr, and f64::to_bits/from_bits projections. Document every bridge in docs/verification.md.
     Acceptance: scripts/verify passes with 0 errors, AST allowlist matches exactly, ordinary cargo --no-default-features compiles, and Common DoD passes.
-  status: pending
+  status: completed
   depends_on:
   - SPIKE-05
+  assignee: antigravity://primary/1
+  evidence: 'commit 7436f41: implemented crates/vs-core/src/trusted_std.rs (RuleMarker, sealed Gate+AlwaysValidGate+force_gate, spec_capacity/vec_try_reserve/vec_push_within_capacity, Duration, IpAddr/SocketAddr, f64 bit bridges) and enumerated all bridges in docs/verification.md; just ci (9 profiles, 2 verified, 0 errors, AST/layer audit green) and just coverage (100% 4-axis: 156/156 regions, 21/21 fns, 98/98 lines, 2/2 branches) passed offline'
 - id: L0-02
   title: Implement Layer 0 Model, StableModel, Opaque<T>, Check/Filter, and verified rule/law traits
   description: |-
     IDs: VS-CORE-01, VS-CORE-02, VS-CORE-04, VS-CORE-05, VS-VERUS-02, VS-VERUS-04, VS-VERUS-05 | ARC-L0-01, ARC-L0-02, ARC-MIG-01.
     Implement kernel/traits.rs and kernel/laws.rs: local Model (uniform int model for integers, deep elementwise Seq<T::M> for Vec<T>), unsealed StableModel, #[repr(transparent)] Opaque<T> with Copy-only VerifiedClone (no blanket non-Copy Clone/Eq/Ord), VerifiedClone/VerifiedEq/VerifiedOrd, SpecRule<T> (no 'static bound, open spec fn is_pure_filter() -> bool { false }, deterministic spec_error(raw: T::M) over an injective error-value Model preserving variants/payloads), Rule<T> (single authoritative refine with Self::is_pure_filter() ==> out == raw, plus accepts), sealed PureFilter<T>, Check<T> + library-owned Filter<P> adapter, sealed Implies<T, W> (full (Self, T, W) EdgeSealed + EdgeGate: Gate), Rejected<T, R> (private fields, spec_raw, into_err linked to spec_raw), and VerifiedErrorMapper<T, R>.
     Acceptance: generic PureFilter<T> caller proves out == raw on Rule::refine, Filter<P> verifies, Rejected::into_err proves two-offset mapping (with distinct inputs sharing a length error and distinct offsets yielding distinct models), and Common DoD passes.
-  status: pending
+  status: completed
   depends_on:
   - L0-01
+  assignee: antigravity://primary/1
+  evidence: 'just ci green (23 verified, 0 errors across 9 Verus profiles; AST/layer audit green; 10/10 tests; doc-build + mado green); just coverage 100% 4-axis (270/270 regions, 35/35 functions, 177/177 lines, 6/6 branches); note: cargo-mutants 27.1.0 skipped verus! macro bodies (0 mutants).'
 - id: L0-03
   title: Implement Layer 0 Refined<T, R> carrier, accessors, weaken/try_weaken, and try_map
   description: |-
