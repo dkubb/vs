@@ -34,11 +34,29 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
 
 ## 2. Verified Executable Code
 
-### Bootstrap Sentinel (`BOOT-02`)
+### Layer 0 Microkernel (`L0-02`, `L0-03`)
 
-- `vs_core::sentinel_non_negative_increment` (`crates/vs-core/src/lib.rs`):
-  proves exact increment semantics below `u32::MAX` and `None` at `u32::MAX`.
-  Replaced as Layer 0–2 verified modules land.
+- `crates/vs-core/src/kernel/traits.rs`: `Model`, `StableModel`,
+  `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Opaque<T>` (`Copy`-only
+  `VerifiedClone`), `SpecRule<T>`, `Rule<T>` (authoritative `refine` and
+  `accepts`), `Check<T>`, and library-owned `Filter<P>`.
+- `crates/vs-core/src/kernel/laws.rs`: sealed `PureFilter<T>`, sealed
+  `Implies<T, W>`, proof-carrying `Rejected<T, R>` (`wf`, `new`, `into_err`),
+  `VerifiedErrorMapper<T, R>`, and the single Layer-0 proved-dead helper
+  `unwrap_proved_some<T>`.
+- `crates/vs-core/src/kernel/carrier.rs`: `Refined<T, R>` (`wf`,
+  `from_proven`, `try_new`, `as_inner`, `into_inner`, `weaken` forcing
+  `EdgeGate`, `try_weaken`, `try_map` with explicit `#[trigger]` and no
+  `T: 'static`, `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Clone`, `Copy`,
+  `AsRef<T>`, and manual pass-through formatting/hashing/comparison impls).
+- **Verbatim `docs/ARCHITECTURE.md` blocks:** `scripts/verify` extracts and
+  Verus-verifies the 4 Layer-0 verbatim Rust blocks (`ARC-L0-01`, `ARC-L0-02`)
+  on every run. The `BOOT-02` sentinel proof has been retired.
+- **Mutation-testing note:** `cargo-mutants` skips `syn` macro invocations
+  (`verus! { ... }`), reporting `0 mutants` on files whose executable bodies
+  live inside `verus!`. Non-macro modules remain covered by `cargo-mutants`,
+  while Verus-verified bodies rely on Z3 contract discharge plus 100% 4-axis
+  branch coverage (`just coverage`).
 
 ## 3. Trusted Computing Base (TCB) Inventory
 

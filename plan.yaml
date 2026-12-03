@@ -61,9 +61,11 @@ tasks:
     IDs: VS-CORE-02, VS-CORE-03, VS-CORE-04, VS-API-02, VS-API-03, VS-VERUS-01, VS-VERUS-04 | ARC-L0-01, ARC-MIG-01.
     Implement kernel/carrier.rs: #[verifier::reject_recursive_types(R)] #[repr(transparent)] Refined<T: StableModel, R: SpecRule<T>> with #[verifier::type_invariant], pub(crate) const fn from_proven, try_new, const fn as_inner, into_inner, weaken (forcing EdgeGate), try_weaken, try_map (with explicit #[trigger], no T: 'static), AsRef<T>, manual pass-through impls (Clone: VerifiedClone, Copy: Copy + VerifiedClone, Debug/Display/Hash/PartialEq/Eq/PartialOrd/Ord). Omit legacy from_inner/as_inner_mut and blanket TryFrom<T>. Activate Layer 0 verbatim ARCHITECTURE.md blocks in scripts/verify and retire BOOT-02 sentinel proof.
     Acceptance: Layer 0 blocks verify verbatim with 0 errors, layout/align/niche + Send/Sync/Unpin/drop-check tests pass, and Common DoD passes.
-  status: pending
+  status: completed
   depends_on:
   - L0-02
+  assignee: antigravity://primary/1
+  evidence: just ci green (65 verified, 0 errors across 9 Verus profiles + 7 verified, 0 errors on 4 verbatim Layer-0 ARCHITECTURE.md blocks; BOOT-02 sentinel retired; AST/layer audit green; 13/13 tests; doc-build + mado green); just coverage 100% 4-axis (605/605 regions, 73/73 functions, 381/381 lines, 14/14 branches); rust-script --test scripts/verify 6/6 + test_verify_gate.py 6/6; cargo-mutants carrier.rs 9 tested (1 caught, 8 unviable, 0 missed).
 - id: L0-04
   title: Implement core carrier Model, StableModel, VerifiedClone, and scalar VerifiedEq/VerifiedOrd impls
   description: |-

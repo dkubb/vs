@@ -36,7 +36,6 @@ pub(crate) struct RuleMarker<R>(PhantomData<fn () -> R>);
 
 impl<R> RuleMarker<R> {
     /// Construct the zero-sized marker.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 0 Refined/Filter in L0-02..L0-03"))]
     #[verifier::external_body]
     #[inline]
     pub(crate) const fn new() -> Self {
@@ -87,7 +86,6 @@ impl Gate for AlwaysValidGate {
 }
 
 /// Force `G::VALID` at compile time and expose `G::gate_wf()` to Verus.
-#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 0/1 weaken and primitive gates"))]
 #[verifier::external_body]
 #[inline]
 pub(crate) const fn force_gate<G: Gate>()

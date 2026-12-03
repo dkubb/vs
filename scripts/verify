@@ -125,7 +125,7 @@ fn verify() -> Result<(), ScriptError> {
     }
 
     // 3. Prepare PATH with pinned `.tools/verus-arm64-macos` first.
-    let mut paths = vec![verus];
+    let mut paths = vec![verus.clone()];
     if let Some(path) = env::var_os("PATH") {
         paths.extend(env::split_paths(&path));
     }
@@ -169,7 +169,11 @@ fn verify() -> Result<(), ScriptError> {
         }
     }
 
-    // 5. Verify separate downstream consumer fixture crate when present.
+    // 5. Verify active verbatim Rust blocks from `docs/ARCHITECTURE.md` (staged
+    //    as layers land: Layer 0 blocks `ARC-L0-01` and `ARC-L0-02` active as of `L0-03`).
+    verify_architecture_blocks(&root, &verus, &target_dir)?;
+
+    // 6. Verify separate downstream consumer fixture crate when present.
     let downstream_dir = root.join("tests/verus_downstream");
     let downstream_manifest = downstream_dir.join("Cargo.toml");
     if downstream_manifest.is_file() {
@@ -707,6 +711,93 @@ fn is_refined_type(ty: &verus_syn::Type) -> bool {
             .is_some_and(|seg| seg.ident == "Refined");
     }
     false
+}
+
+/// Active `docs/ARCHITECTURE.md` sections whose verbatim Rust blocks are
+/// verified on every `scripts/verify` run (expanded as later layers land).
+const ACTIVE_ARCH_SECTIONS: &[&str] = &["ARC-L0-01", "ARC-L0-02"];
+
+/// Extract and Verus-verify the active verbatim Rust blocks in `docs/ARCHITECTURE.md`.
+fn verify_architecture_blocks(
+    root: &Path,
+    verus_dir: &Path,
+    target_dir: &Path,
+) -> Result<(), ScriptError> {
+    let arch = fs::read_to_string(root.join("docs/ARCHITECTURE.md"))?;
+    let active_blocks: Vec<ArchRustBlock> = extract_architecture_rust_blocks(&arch)
+        .into_iter()
+        .filter(|b| ACTIVE_ARCH_SECTIONS.contains(&b.section.as_str()))
+        .collect();
+    if active_blocks.len() < 4 {
+        return Err(io::Error::other(format!(
+            "expected at least 4 active Layer 0 verbatim blocks in docs/ARCHITECTURE.md, found {}",
+            active_blocks.len()
+        ))
+        .into());
+    }
+
+    let mut harness = String::from(
+        r#"use core::marker::PhantomData;
+use vstd::prelude::*;
+
+verus! {
+
+pub(crate) mod sealed {
+    use super::{SpecRule, StableModel};
+    pub trait GateSealed {}
+    pub trait PureSealed<T: StableModel> {}
+    pub trait EdgeSealed<T: StableModel, W: SpecRule<T>> {}
+}
+
+#[verifier::external_body]
+#[verifier::reject_recursive_types(R)]
+#[repr(transparent)]
+pub(crate) struct RuleMarker<R>(PhantomData<fn() -> R>);
+
+impl<R> RuleMarker<R> {
+    #[verifier::external_body]
+    pub(crate) const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+} // verus!
+"#,
+    );
+    for block in &active_blocks {
+        harness.push_str("\n// Verbatim block ");
+        harness.push_str(&block.index.to_string());
+        harness.push_str(" from ");
+        harness.push_str(&block.section);
+        harness.push('\n');
+        harness.push_str(&block.code);
+        harness.push('\n');
+    }
+    harness.push_str("\nfn main() {}\n");
+
+    let arch_dir = target_dir.join("arch-blocks");
+    fs::create_dir_all(&arch_dir)?;
+    let harness_path = arch_dir.join("layer0_arch_blocks.rs");
+    fs::write(&harness_path, harness)?;
+
+    let output = Command::new(verus_dir.join("verus"))
+        .arg(&harness_path)
+        .output()?;
+    io::stdout().write_all(&output.stdout)?;
+    io::stderr().write_all(&output.stderr)?;
+    if !output.status.success() {
+        return Err(io::Error::other(
+            "Verus verification failed for verbatim docs/ARCHITECTURE.md Layer 0 blocks",
+        )
+        .into());
+    }
+    if !has_verified_project_body(&output.stdout) {
+        return Err(io::Error::other(
+            "Verus reported no verified bodies for docs/ARCHITECTURE.md Layer 0 blocks",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// A verbatim fenced Rust block extracted from `docs/ARCHITECTURE.md`.
