@@ -20,9 +20,10 @@ docs:
 fmt-check:
     cargo fmt --all --check
 
-# Verusfmt drift check over `verus!` blocks.
+# Verusfmt drift check over `verus!` blocks (outside-macro code is owned by
+# edition-2024 `cargo fmt`).
 verusfmt-check:
-    .tools/bin/verusfmt --check $(git ls-files 'crates/vs-core/src/*.rs')
+    .tools/bin/verusfmt --verus-only --check $(git ls-files 'crates/vs-core/src/*.rs')
 
 # Clippy across the full workspace, all features, all targets.
 lint:

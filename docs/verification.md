@@ -46,8 +46,25 @@ The following components are outside direct Z3 discharge:
 
 1. **Toolchain & Verifier:** `rustc 1.99.1`, LLVM backend, Verus
    `0.2026.11.02.8bf68ee`, Z3, and `vstd = 0.0.0-2026-11-01-0251`.
-2. **Foundation TCB (`crates/vs-core/src/trusted_std.rs`):** not yet populated
-   (lands in `L0-01`). Every bridge added in `L0-01` will be enumerated here.
+2. **Foundation TCB (`crates/vs-core/src/trusted_std.rs`, `L0-01`):**
+   - `RuleMarker<R>`: `#[verifier::external_body]`,
+     `#[verifier::reject_recursive_types(R)]`, `#[repr(transparent)]` over
+     `PhantomData<fn() -> R>` with `new()`, `Clone`, and `Copy`.
+   - `Gate` (`sealed::GateSealed`) + `AlwaysValidGate` + `force_gate<G>()`:
+     forces `const { G::VALID }` and establishes `G::gate_wf()`.
+   - `spec_capacity<T>(&Vec<T>) -> nat` (`uninterp`), `vec_try_reserve`
+     (`no_unwind`, preserving `v@` on `Ok`/`Err` and ensuring spare capacity on
+     `Ok`), and `vec_push_within_capacity` (`no_unwind`, pushing into
+     pre-reserved capacity while preserving `spec_capacity`).
+   - `Duration` bridges: `spec_duration_secs`, `spec_duration_subsec_nanos`
+     (`uninterp`), `duration_as_secs`, `duration_subsec_nanos`
+     (`< 1_000_000_000`), and `duration_new`.
+   - Network bridges: `external_type_specification` for `Ipv4Addr`, `Ipv6Addr`,
+     `IpAddr`, `SocketAddrV4`, `SocketAddrV6`, `SocketAddr`; `uninterp`
+     projections `spec_ip_octets`, `spec_socket_ip`, `spec_socket_port`; exec
+     accessors `ip_to_octets`, `socket_addr_ip`, `socket_addr_port`.
+   - Bit-level `f64` bridges: `f64_to_bits_exec` and `f64_from_bits_exec`
+     linked directly to `vstd::float::f64_to_bits`.
 3. **Layer 4 External Boundary (`crates/vs-core/src/boundary/`):** not yet
    populated (lands in `L4-01`..`L4-09`). Every external adapter will be
    enumerated here.

@@ -3,6 +3,14 @@
 //! Refer to `docs/IDEA.md` and `docs/ARCHITECTURE.md` in the repository
 //! root for the authoritative specification and stratified architecture.
 #![no_std]
+// Verus's `verus!` macro synthesizes undocumented `pub spec fn is_<Variant>`
+// helper methods on `pub enum`s in separate `impl` blocks. Ordinary `cargo`,
+// `clippy`, and `cargo doc` still enforce `#![deny(missing_docs)]` strictly.
+#![cfg_attr(verus_only, allow(missing_docs))]
+
+extern crate alloc;
+
+pub mod trusted_std;
 
 use vstd::prelude::*;
 
@@ -12,7 +20,7 @@ pub const CRATE_NAME: &str = "vs-core";
 verus! {
 
 /// Sentinel proof body verifying that the `vs-core` Verus gate executes
-/// non-vacuously before Layer 0 lands.
+/// non-vacuously before Layer 0 carrier proofs land in `L0-03`.
 #[must_use]
 pub const fn sentinel_non_negative_increment(value: u32) -> (result: Option<u32>)
     ensures

@@ -1,0 +1,379 @@
+//! Foundation TCB (`ARC-L0-01`): minimal audited Verus/stdlib bridges.
+//!
+//! Every `#[verifier::external_body]`, `uninterp`, and
+//! `#[verifier::external_type_specification]` item in this module is
+//! explicitly enumerated in `docs/verification.md` (`VS-TCB-01`).
+//! No other Layer 0–3 module may use those directives (enforced by the
+//! `verus_syn` AST audit in `scripts/verify`).
+use alloc::collections::TryReserveError;
+use alloc::vec::Vec;
+use core::marker::PhantomData;
+use core::net::{IpAddr, SocketAddr};
+#[cfg(verus_only)]
+use core::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
+use core::time::Duration;
+use vstd::prelude::*;
+
+verus! {
+
+pub(crate) mod sealed {
+    pub trait GateSealed {
+
+    }
+
+}
+
+/// Zero-sized, variance-neutral rule marker (`VS-CORE-03`).
+///
+/// Wraps `PhantomData<fn() -> R>` behind `#[repr(transparent)]` so
+/// `Refined<T, R>` inherits `T`'s exact layout, alignment, niches,
+/// drop-check, and auto-traits (`Send`/`Sync`/`Unpin`) without asking Verus
+/// to encode `fn() -> R` directly in a datatype.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 0 Refined/Filter in L0-02..L0-03"))]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(R)]
+#[repr(transparent)]
+pub(crate) struct RuleMarker<R>(PhantomData<fn () -> R>);
+
+impl<R> RuleMarker<R> {
+    /// Construct the zero-sized marker.
+    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 0 Refined/Filter in L0-02..L0-03"))]
+    #[verifier::external_body]
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<R> Clone for RuleMarker<R> {
+    #[verifier::external_body]
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for RuleMarker<R> {
+
+}
+
+/// Sealed compile-time validation gate bridging `const { G::VALID }`
+/// (enforced at monomorphisation in ordinary Rust) to `G::gate_wf()`
+/// (verified by Z3 under Verus).
+///
+/// Sealed via `sealed::GateSealed` so no downstream crate can forge a gate
+/// with `VALID = ()` and `gate_wf() = false`.
+pub trait Gate: sealed::GateSealed {
+    /// Compile-time assertion forced at monomorphisation.
+    const VALID: ();
+
+    /// Logical condition guaranteed when `VALID` succeeds.
+    spec fn gate_wf() -> bool;
+}
+
+/// Trivial library-owned gate for unconditional edges (`gate_wf() == true`).
+pub struct AlwaysValidGate;
+
+impl sealed::GateSealed for AlwaysValidGate {
+
+}
+
+impl Gate for AlwaysValidGate {
+    #[verifier::external_body]
+    const VALID: () = ();
+
+    open spec fn gate_wf() -> bool {
+        true
+    }
+}
+
+/// Force `G::VALID` at compile time and expose `G::gate_wf()` to Verus.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 0/1 weaken and primitive gates"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn force_gate<G: Gate>()
+    ensures
+        G::gate_wf(),
+{
+    const { G::VALID }
+}
+
+/// Uninterpreted logical capacity of a `Vec<T>`, used solely by
+/// [`vec_try_reserve`] and [`vec_push_within_capacity`].
+pub uninterp spec fn spec_capacity<T>(v: &Vec<T>) -> nat;
+
+/// Fallible, unwind-safe capacity reservation preserving `v@` on both `Ok`
+/// and `Err`, and establishing spare capacity on `Ok`.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 checked collection mutations in L1-03a"))]
+#[verifier::external_body]
+pub(crate) fn vec_try_reserve<T>(v: &mut Vec<T>, additional: usize) -> (res: Result<
+    (),
+    TryReserveError,
+>)
+    ensures
+        final(v)@ == old(v)@,
+        res.is_ok() ==> spec_capacity(final(v)) >= old(v)@.len() + additional,
+    no_unwind
+{
+    v.try_reserve(additional)
+}
+
+/// Unwind-safe push into pre-reserved spare capacity, preserving
+/// `spec_capacity` across loops.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 checked collection mutations in L1-03a"))]
+#[verifier::external_body]
+pub(crate) fn vec_push_within_capacity<T>(v: &mut Vec<T>, item: T)
+    requires
+        spec_capacity(old(v)) >= old(v)@.len() + 1,
+    ensures
+        final(v)@ == old(v)@.push(item),
+        spec_capacity(final(v)) >= spec_capacity(old(v)),
+    no_unwind
+{
+    v.push(item);
+}
+
+// ─── Duration projections (vstd already supplies ExDuration) ─────────
+/// Uninterpreted whole-second projection of `core::time::Duration`.
+pub uninterp spec fn spec_duration_secs(d: Duration) -> u64;
+
+/// Uninterpreted sub-second nanosecond projection of `core::time::Duration`.
+pub uninterp spec fn spec_duration_subsec_nanos(d: Duration) -> u32;
+
+/// Total nanoseconds of a `Duration` in mathematical integers.
+pub open spec fn spec_duration_nanos(d: Duration) -> int {
+    (spec_duration_secs(d) as int) * 1_000_000_000 + (spec_duration_subsec_nanos(d) as int)
+}
+
+/// Read whole seconds from a `Duration`.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Duration rules in L1-04b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn duration_as_secs(d: Duration) -> (secs: u64)
+    ensures
+        secs == spec_duration_secs(d),
+{
+    d.as_secs()
+}
+
+/// Read sub-second nanoseconds (`< 1_000_000_000`) from a `Duration`.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Duration rules in L1-04b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn duration_subsec_nanos(d: Duration) -> (nanos: u32)
+    ensures
+        nanos == spec_duration_subsec_nanos(d),
+        nanos < 1_000_000_000,
+{
+    d.subsec_nanos()
+}
+
+/// Construct a `Duration` from whole seconds and normalized sub-second nanoseconds.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Duration rules in L1-04b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn duration_new(secs: u64, nanos: u32) -> (out: Duration)
+    requires
+        nanos < 1_000_000_000,
+    ensures
+        spec_duration_secs(out) == secs,
+        spec_duration_subsec_nanos(out) == nanos,
+{
+    Duration::new(secs, nanos)
+}
+
+// ─── Network type specifications and octet/port projections ─────────
+/// Verus external type specification for `core::net::Ipv4Addr`.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIpv4Addr(Ipv4Addr);
+
+/// Verus external type specification for `core::net::Ipv6Addr`.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIpv6Addr(Ipv6Addr);
+
+/// Verus external type specification for `core::net::IpAddr`.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIpAddr(IpAddr);
+
+/// Verus external type specification for `core::net::SocketAddrV4`.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSocketAddrV4(SocketAddrV4);
+
+/// Verus external type specification for `core::net::SocketAddrV6`.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSocketAddrV6(SocketAddrV6);
+
+/// Verus external type specification for `core::net::SocketAddr`.
+#[cfg(verus_only)]
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExSocketAddr(SocketAddr);
+
+/// Logical octet representation of an IP address (IPv4 or IPv6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpOctets {
+    /// Four IPv4 octets.
+    V4([u8; 4]),
+    /// Sixteen IPv6 octets.
+    V6([u8; 16]),
+}
+
+/// Uninterpreted logical projection of an `IpAddr` to its octets.
+pub uninterp spec fn spec_ip_octets(addr: IpAddr) -> IpOctets;
+
+/// Uninterpreted IP projection of a `SocketAddr`.
+pub uninterp spec fn spec_socket_ip(addr: SocketAddr) -> IpAddr;
+
+/// Uninterpreted port projection of a `SocketAddr`.
+pub uninterp spec fn spec_socket_port(addr: SocketAddr) -> u16;
+
+/// Extract the exact IPv4 or IPv6 octets from an `IpAddr`.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Net rules in L1-04b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn ip_to_octets(addr: IpAddr) -> (octets: IpOctets)
+    ensures
+        octets == spec_ip_octets(addr),
+{
+    match addr {
+        IpAddr::V4(v4) => IpOctets::V4(v4.octets()),
+        IpAddr::V6(v6) => IpOctets::V6(v6.octets()),
+    }
+}
+
+/// Extract the IP address from a `SocketAddr`.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Net rules in L1-04b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn socket_addr_ip(addr: SocketAddr) -> (ip: IpAddr)
+    ensures
+        ip == spec_socket_ip(addr),
+{
+    addr.ip()
+}
+
+/// Extract the port number from a `SocketAddr`.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 Net rules in L1-04b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn socket_addr_port(addr: SocketAddr) -> (port: u16)
+    ensures
+        port == spec_socket_port(addr),
+{
+    addr.port()
+}
+
+// ─── Bit-level f64 projections (linked to vstd::prelude::f64_to_bits) ─
+/// Reinterpret an `f64` as its IEEE-754 `u64` bit pattern.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 float_bits in L1-06b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn f64_to_bits_exec(value: f64) -> (bits: u64)
+    ensures
+        bits == vstd::prelude::f64_to_bits(value),
+{
+    value.to_bits()
+}
+
+/// Reconstruct an `f64` from its IEEE-754 `u64` bit pattern.
+#[cfg_attr(not(test), expect(dead_code, reason = "consumed by Layer 1 float_bits in L1-06b"))]
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn f64_from_bits_exec(bits: u64) -> (value: f64)
+    ensures
+        vstd::prelude::f64_to_bits(value) == bits,
+{
+    f64::from_bits(bits)
+}
+
+} // verus!
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+    use core::time::Duration;
+
+    use super::{
+        AlwaysValidGate, IpOctets, RuleMarker, duration_as_secs, duration_new,
+        duration_subsec_nanos, f64_from_bits_exec, f64_to_bits_exec, force_gate, ip_to_octets,
+        socket_addr_ip, socket_addr_port, vec_push_within_capacity, vec_try_reserve,
+    };
+
+    #[test]
+    fn rule_marker_is_zero_sized_and_copy() {
+        let marker: RuleMarker<u8> = RuleMarker::new();
+        let copied = marker;
+        #[expect(
+            clippy::clone_on_copy,
+            reason = "explicitly testing Clone impl on Copy RuleMarker"
+        )]
+        let cloned = Clone::clone(&copied);
+        assert_eq!(core::mem::size_of_val(&cloned), 0);
+    }
+
+    #[test]
+    fn force_gate_accepts_always_valid_gate() {
+        force_gate::<AlwaysValidGate>();
+    }
+
+    #[test]
+    fn vec_bridges_reserve_push_and_report_oom() {
+        let mut items: Vec<u32> = Vec::new();
+        vec_try_reserve(&mut items, 2).expect("reserving 2 elements succeeds");
+        vec_push_within_capacity(&mut items, 10);
+        vec_push_within_capacity(&mut items, 20);
+        assert_eq!(items, alloc::vec![10, 20]);
+
+        let _err: alloc::collections::TryReserveError = vec_try_reserve(&mut items, usize::MAX)
+            .expect_err("reserving usize::MAX elements must fail");
+        assert_eq!(items, alloc::vec![10, 20]);
+    }
+
+    #[test]
+    fn duration_bridges_round_trip() {
+        let dur = duration_new(42, 123_456_789);
+        assert_eq!(dur, Duration::new(42, 123_456_789));
+        assert_eq!(duration_as_secs(dur), 42);
+        assert_eq!(duration_subsec_nanos(dur), 123_456_789);
+    }
+
+    #[test]
+    fn net_bridges_project_v4_v6_and_sockets() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        assert_eq!(ip_to_octets(v4), IpOctets::V4([10, 0, 0, 1]));
+        assert_eq!(
+            ip_to_octets(v6),
+            IpOctets::V6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+        );
+
+        let sock4 = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 2), 8080));
+        assert_eq!(
+            socket_addr_ip(sock4),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2))
+        );
+        assert_eq!(socket_addr_port(sock4), 8080);
+
+        let sock6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 0));
+        assert_eq!(socket_addr_ip(sock6), v6);
+        assert_eq!(socket_addr_port(sock6), 443);
+    }
+
+    #[test]
+    fn f64_bit_bridges_preserve_exact_bits() {
+        let bits = f64_to_bits_exec(-0.0_f64);
+        assert_eq!(bits, 0x8000_0000_0000_0000);
+        let restored = f64_from_bits_exec(bits);
+        assert_eq!(restored.to_bits(), bits);
+    }
+}
