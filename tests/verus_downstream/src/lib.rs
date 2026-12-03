@@ -1316,20 +1316,25 @@ pub fn lower_word_byte_len(word: &LowerWord) -> (len: usize)
 
 // ─── Production Layer 3 `vs::refinement!` Downstream Witnesses (`L3-01`) ────
 
-/// Production `vs::refinement!` / `vs_core::refinement!` downstream verification
-/// witnesses covering nested `>>>` flat specs, derived ASCII broadcast lemmas,
-/// Z3-proved dead `unreachable` error arms, Tier-2 opaque aliases, and
-/// cross-module `weaken`.
+/// Production `vs::refinement!`, `vs::record!`, and `vs::closed_set!`
+/// downstream verification witnesses covering nested `>>>` flat specs, derived
+/// ASCII broadcast lemmas, Z3-proved dead `unreachable` error arms, Tier-2
+/// opaque aliases, cross-module `weaken`, pure + split `record!`, and
+/// `closed_set!` (`parse`, `as_str`, `schema()`, and `TotalMap`).
 pub mod l3_production {
     use alloc::string::String;
+    use alloc::vec::Vec;
     use vs::And;
     #[cfg(verus_only)]
     use vs::Model;
+    #[cfg(verus_only)]
+    use vs::algebra::{SpecSchemaValue, spec_closed_set_parse};
     use vs::primitive::{
         AsciiAlphanumeric, AsciiDigit, AsciiLowercase, CharEither, EachChar, LenChars, NonEmpty,
         Positive, StringError,
     };
     use vs::transform::Trim;
+    use vs::{ClosedSet, ClosedSetError, Schema, TotalMap};
     use vstd::prelude::*;
 
     vs::refinement! {
@@ -1484,6 +1489,259 @@ pub fn witness_prod_positive(p: ProdPositive) -> (v: i32)
     p.into_inner()
 }
 
+/// Recursive specification sum for downstream split-form `vs::record!`.
+pub open spec fn spec_batch_sum(xs: Seq<int>) -> int
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        0
+    } else {
+        spec_batch_sum(xs.drop_last()) + xs.last()
+    }
+}
+
+/// Verified exec loop summing up to 512 `u16` weights into a `u64`.
+fn sum_batch_weights(weights: &Vec<u16>) -> (total: u64)
+    requires
+        weights@.len() <= 512,
+    ensures
+        total as int == spec_batch_sum(weights.model()),
+{
+    let mut total: u64 = 0;
+    let mut i: usize = 0;
+    while i < weights.len()
+        invariant
+            weights@.len() <= 512,
+            0 <= i <= weights@.len(),
+            total as int == spec_batch_sum(weights.model().subrange(0, i as int)),
+            total as int <= (i as int) * (u16::MAX as int),
+        decreases weights@.len() - i,
+    {
+        let w = weights[i];
+        proof {
+            let next = weights.model().subrange(0, i as int + 1);
+            assert(next.drop_last() =~= weights.model().subrange(0, i as int));
+            assert(next.last() == w as int);
+        }
+        total += w as u64;
+        i += 1;
+    }
+    proof {
+        assert(weights.model().subrange(0, weights@.len() as int) =~= weights.model());
+    }
+    total
+}
+
+} // verus!
+
+    vs::record! {
+        /// Downstream pure single-source `vs::record!` enforcing `lo <= hi`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct ProdBounds {
+            /// Inclusive lower bound.
+            lo: u32,
+            /// Inclusive upper bound.
+            hi: u32,
+        }
+
+        rule(lo, hi) {
+            if *lo <= *hi {
+                Ok(())
+            } else {
+                Err(ProdBoundsError::Inverted)
+            }
+        }
+
+        verified(Clone, Eq, Ord)
+
+        /// Error returned by [`ProdBounds::try_new`].
+        #[derive(Clone, Copy)]
+        error ProdBoundsError {
+            /// Lower bound exceeds upper bound.
+            Inverted => "lo must be <= hi",
+        }
+    }
+
+    vs::record! {
+        /// Downstream split `exec_rule`/`spec_rule`/`proof_equiv` `vs::record!`
+        /// validating a loop-computed sum against a `cap` (with `#[derive(Clone)]`
+        /// over non-`Copy` `Vec<u16>`).
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct ProdBatch {
+            /// Item weights (at most 512 items).
+            weights: Vec<u16>,
+            /// Maximum total weight.
+            cap: u64,
+        }
+
+        exec_rule(weights, cap) {
+            if weights.len() > 512 {
+                Err(ProdBatchError::TooMany { count: weights.len() })
+            } else {
+                let total = sum_batch_weights(weights);
+                if total > *cap {
+                    Err(ProdBatchError::OverCap { total, cap: *cap })
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        spec_rule(weights, cap) {
+            if weights.len() > 512 {
+                Err(ProdBatchError::TooMany { count: weights.len() as usize })
+            } else {
+                let total = spec_batch_sum(weights);
+                if total > cap {
+                    Err(ProdBatchError::OverCap {
+                        total: total as u64,
+                        cap: cap as u64,
+                    })
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        proof_equiv(weights, cap) {
+            let _ = (weights, cap);
+        }
+
+        verified(Clone, Eq)
+
+        /// Error returned by [`ProdBatch::try_new`].
+        #[derive(Clone, Copy)]
+        error ProdBatchError {
+            /// Too many weights supplied.
+            TooMany {
+                /// Observed count.
+                count: usize,
+            } => "batch count {count} exceeds 512",
+            /// Sum of weights exceeds `cap`.
+            OverCap {
+                /// Observed sum.
+                total: u64,
+                /// Configured cap.
+                cap: u64,
+            } => "batch total {total} exceeds cap {cap}",
+        }
+    }
+
+    vs::closed_set! {
+        /// Downstream `vs::closed_set!` with equal-length shared-prefix wire
+        /// strings (`"state_a"`, `"state_b"`, `"state_c"`).
+        pub enum ProdState {
+            /// Initial state.
+            Alpha = "state_a",
+            /// Active state.
+            Beta = "state_b",
+            /// Terminal state.
+            Gamma = "state_c",
+        }
+    }
+
+    verus! {
+
+/// Proves downstream pure `vs::record!` carries exact `lo <= hi` across
+/// `try_new`, `as_inner`, and `into_inner`.
+pub fn witness_prod_bounds(lo: u32, hi: u32) -> (res: Result<(u32, u32), ProdBoundsError>)
+    ensures
+        res.is_ok() <==> lo <= hi,
+        match res {
+            Ok((a, b)) => a == lo && b == hi && a <= b,
+            Err(e) => e == ProdBoundsError::Inverted,
+        },
+{
+    let b = ProdBounds::try_new(lo, hi)?;
+    let _r = b.as_inner();
+    Ok(b.into_inner())
+}
+
+/// Proves downstream split `vs::record!` matches `spec_batch_sum` and preserves
+/// error precedence.
+pub fn witness_prod_batch(weights: Vec<u16>, cap: u64) -> (res: Result<ProdBatch, ProdBatchError>)
+    ensures
+        weights@.len() > 512 ==> res == Err(
+            ProdBatchError::TooMany { count: weights@.len() as usize },
+        ),
+        (weights@.len() <= 512 && spec_batch_sum(weights.model()) > cap as int) ==> res == Err(
+            ProdBatchError::OverCap { total: spec_batch_sum(weights.model()) as u64, cap },
+        ),
+        (weights@.len() <= 512 && spec_batch_sum(weights.model()) <= cap as int) ==> res.is_ok(),
+{
+    ProdBatch::try_new(weights, cap)
+}
+
+/// Proves downstream `vs::closed_set!` round-trips `as_str` -> `parse`,
+/// exposes exact `schema()` denotation, and supports panic-free `TotalMap`.
+pub fn witness_prod_state_end_to_end(s: ProdState) -> (out: (
+    Result<ProdState, ClosedSetError<ProdState>>,
+    Schema,
+    u32,
+))
+    ensures
+        out.0 == Ok(s),
+        forall|sv: SpecSchemaValue| #[trigger]
+            out.1.model().denotes(sv) <==> match sv {
+                SpecSchemaValue::Str(chars) => spec_closed_set_parse::<ProdState>(chars) is Some,
+                _ => false,
+            },
+        out.2 == match s {
+            ProdState::Alpha => 1u32,
+            ProdState::Beta => 2u32,
+            ProdState::Gamma => 3u32,
+        },
+{
+    let wire = s.as_str();
+    let parsed = ProdState::parse(wire);
+    let schema = ProdState::schema();
+    let map = TotalMap::<ProdState, u32>::from_fn(
+        |st: ProdState| -> (v: u32)
+            ensures
+                v == match st {
+                    ProdState::Alpha => 1u32,
+                    ProdState::Beta => 2u32,
+                    ProdState::Gamma => 3u32,
+                },
+            {
+                match st {
+                    ProdState::Alpha => 1,
+                    ProdState::Beta => 2,
+                    ProdState::Gamma => 3,
+                }
+            },
+    );
+    let code = *map.get(s);
+    proof {
+        ProdState::lemma_table_wf();
+        ProdState::lemma_bijection(s);
+        let si = ProdState::spec_index(s);
+        assert(ProdState::spec_members()[si].0 == wire@);
+        assert(exists|i: int|
+            0 <= i < ProdState::spec_members().len() && (#[trigger] ProdState::spec_members()[i]).0
+                == wire@);
+        match parsed {
+            Ok(back) => {
+                ProdState::lemma_bijection(back);
+                let bi = ProdState::spec_index(back);
+                if bi != si {
+                    if bi < si {
+                        assert(ProdState::spec_members()[bi].0 != ProdState::spec_members()[si].0);
+                    } else {
+                        assert(ProdState::spec_members()[si].0 != ProdState::spec_members()[bi].0);
+                    }
+                    assert(false);
+                }
+                assert(back == s);
+            },
+            Err(_) => {
+                assert(false);
+            },
+        }
+    }
+    (parsed, schema, code)
+}
+
 } // verus!
 }
 
@@ -1586,5 +1844,28 @@ mod tests {
 
         let pos = l3_production::ProdPositive::try_new(7).expect("positive");
         assert_eq!(l3_production::witness_prod_positive(pos), 7);
+
+        // Downstream `vs::record!` pure + split forms.
+        assert_eq!(l3_production::witness_prod_bounds(2, 9), Ok((2, 9)));
+        assert_eq!(
+            l3_production::witness_prod_bounds(9, 2),
+            Err(l3_production::ProdBoundsError::Inverted),
+        );
+        let batch = l3_production::witness_prod_batch(vec![4, 6], 10).expect("sum 10 <= 10");
+        assert_eq!(batch.clone(), batch);
+        assert_eq!(
+            l3_production::witness_prod_batch(vec![6, 6], 10),
+            Err(l3_production::ProdBatchError::OverCap { total: 12, cap: 10 }),
+        );
+
+        // Downstream `vs::closed_set!` parse, format, schema, and TotalMap.
+        let (parsed, schema, code) =
+            l3_production::witness_prod_state_end_to_end(l3_production::ProdState::Beta);
+        assert_eq!(parsed, Ok(l3_production::ProdState::Beta));
+        assert_eq!(
+            schema,
+            vs::Schema::try_enumerated_strs(&["state_a", "state_b", "state_c"]).expect("non-empty"),
+        );
+        assert_eq!(code, 2);
     }
 }

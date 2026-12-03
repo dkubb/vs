@@ -318,6 +318,51 @@ and downstream Verus witnesses in `tests/verus_downstream/src/lib.rs` and
 - **TCB & coverage discipline:** zero new TCB bridges in `trusted_std.rs` and
   zero new `coverage(off)` annotations.
 
+### Layer 3 Dual-Target `record!`, `closed_set!`, and Codec Macros (`L3-02`)
+
+Implemented in `crates/vs-core/src/macros/record_closed_set.rs` (with proof and
+runtime witnesses in `crates/vs-core/src/macros/record_closed_set_witnesses.rs`,
+integration tests in `tests/{closed_set,total_map,record_macro}.rs`, and
+downstream Verus witnesses in `tests/verus_downstream/src/lib.rs`):
+
+- **Dual-target `record!` (`ARC-L3-02`, `VS-API-03`, `VS-VERUS-03`):** extends
+  Layer 1 `record_core!` (`Check` + `Filter<Error>` + `Model` + `StableModel`,
+  pure single-source `rule(...)` and split `exec_rule`/`spec_rule`/`proof_equiv`
+  escape hatch, optional `verified(Clone, Eq, Ord)`, all visibilities, and
+  arities `2..=8`) with `from_refined`, `as_inner`, and `into_inner` carrier
+  bridges plus feature-selected flat `serde` (`__vs_emit_serde!(record_fields ...)`)
+  and `proptest` (`__vs_emit_proptest!(record ...)`) dispatch. `macros_core.rs`
+  now relies directly on `Refined`'s type invariant via `self.0.lemma_carried()`
+  (matching `refinement!`), allowing `#[derive(Clone)]` on non-`Copy` records
+  (such as `Vec<T>` and `String` fields) to verify cleanly under Verus.
+  `feature_dispatch.rs`'s `record_fields` codec adds field-level `Serialize` /
+  `Deserialize<'de>` `where` bounds and hygienic `__vs_*` visitor locals.
+- **Dual-target `closed_set!` (`ARC-L3-02`, `VS-PRIM-06`, `VS-VERUS-04`):**
+  generates the closed unit-variant enum, `Model` / `StableModel` /
+  `VerifiedClone` / `VerifiedEq` / `VerifiedOrd`, `ClosedSet` (`members`,
+  `member_at`, O(1) `index_of` and `as_str`, plus Z3-discharged `lemma_table_wf`
+  via `vstd::string::axiom_new_strlit_view_id` and `lemma_bijection` with zero
+  `assume`/`admit`/`external_body`), declaration-time `const _: () = assert!(...)`
+  duplicate-wire rejection via structural `__closed_set_wires_unique` (without
+  any `Gate` axiom), inherent `COUNT`, verified `parse` returning Layer 2
+  `ClosedSetError<Self>`, verified `schema() -> Schema` proving exact denotation
+  against `spec_closed_set_parse`, `FromStr`, `TryFrom<&str>`, `Display`,
+  `AsRef<str>`, and feature-selected `serde` / `proptest` dispatch.
+- **`deserialize_rule!` and `serialize_flat!` (`ARC-L3-02`, `ARC-MIG-01`,
+  `VS-CORE-04`, `VS-CORE-06`):** feature-gated under `#[cfg(feature = "serde")]`;
+  `deserialize_rule!` stamps `parse_then_refine` `DeserializeRule<'de, Carrier>`
+  impls without requiring `Carrier: 'static` (supporting borrowed `&'de str`
+  carriers alongside owned carriers), and `serialize_flat!` is preserved
+  verbatim for hand-written wrapper types.
+- **Downstream verification (`VS-VERUS-04`):** `tests/verus_downstream`
+  verifies `vs::record!` (both pure single-source and split loop-based
+  `exec_rule`/`spec_rule`/`proof_equiv` with non-`Copy` `#[derive(Clone)]`) and
+  `vs::closed_set!` (shared-prefix wire strings, `parse`/`as_str` round-trip,
+  exact `schema()` denotation, and panic-free `TotalMap`) under both `default`
+  and `--all-features` via `scripts/verify`.
+- **TCB & coverage discipline:** zero new TCB bridges in `trusted_std.rs` and
+  zero new `coverage(off)` annotations.
+
 ## 3. Trusted Computing Base (TCB) Inventory
 
 The following components are outside direct Z3 discharge:

@@ -1082,6 +1082,7 @@ macro_rules! record_core {
 
         $crate::__vstd::prelude::verus! {
             $(#[$attr])*
+            #[verifier::allow(autoderive_clone_without_spec)]
             #[repr(transparent)]
             $($vis)* struct $name(
                 $crate::kernel::Refined<($($fty,)+), $crate::kernel::Filter<$error>>,
@@ -1116,18 +1117,12 @@ macro_rules! record_core {
                     }
                 }
 
-                /// Type invariant carrying the exact cross-field invariant.
-                #[verifier::type_invariant]
-                closed spec fn wf(self) -> bool {
-                    Self::spec_admits(self.0.model())
-                }
-
                 /// Expose the carried cross-field invariant in Verus proof mode.
                 $($vis)* proof fn lemma_wf(tracked &self)
                     ensures
                         Self::spec_admits(self.model()),
                 {
-                    $crate::__vstd::prelude::use_type_invariant(self);
+                    self.0.lemma_carried();
                 }
 
                 /// Validate the fields against the cross-field invariant and
@@ -1171,7 +1166,7 @@ macro_rules! record_core {
                         Self::spec_admits(ret.model()),
                 {
                     proof {
-                        $crate::__vstd::prelude::use_type_invariant(&self);
+                        self.0.lemma_carried();
                     }
                     self.0.into_inner()
                 }
@@ -1263,7 +1258,7 @@ macro_rules! record_core {
                         Self::spec_admits(self.model()),
                 {
                     proof {
-                        $crate::__vstd::prelude::use_type_invariant(self);
+                        self.0.lemma_carried();
                     }
                     &self.0.as_inner().$idx
                 }
@@ -1382,7 +1377,7 @@ macro_rules! record_core {
                 #[inline]
                 fn verified_clone(&self) -> (out: Self) {
                     proof {
-                        $crate::__vstd::prelude::use_type_invariant(self);
+                        self.0.lemma_carried();
                     }
                     Self(self.0.verified_clone())
                 }

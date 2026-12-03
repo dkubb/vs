@@ -123,7 +123,10 @@ macro_rules! __vs_emit_serde {
         [$($fty:ty),+ $(,)?],
         [$($field_variant:ident),+ $(,)?] $(,)?
     ) => {
-        impl $crate::__serde::Serialize for $name {
+        impl $crate::__serde::Serialize for $name
+        where
+            $($fty: $crate::__serde::Serialize,)+
+        {
             #[inline]
             fn serialize<S>(
                 &self,
@@ -133,21 +136,24 @@ macro_rules! __vs_emit_serde {
                 S: $crate::__serde::Serializer,
             {
                 const FIELDS: &[&str] = &[$(stringify!($field)),+];
-                let mut state = serializer.serialize_struct(stringify!($name), FIELDS.len())?;
+                let mut __vs_state = serializer.serialize_struct(stringify!($name), FIELDS.len())?;
 
                 $(
                     $crate::__serde::ser::SerializeStruct::serialize_field(
-                        &mut state,
+                        &mut __vs_state,
                         stringify!($field),
                         self.$field(),
                     )?;
                 )+
 
-                $crate::__serde::ser::SerializeStruct::end(state)
+                $crate::__serde::ser::SerializeStruct::end(__vs_state)
             }
         }
 
-        impl<'de> $crate::__serde::Deserialize<'de> for $name {
+        impl<'de> $crate::__serde::Deserialize<'de> for $name
+        where
+            $($fty: $crate::__serde::Deserialize<'de>,)+
+        {
             #[inline]
             fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
             where
@@ -193,7 +199,10 @@ macro_rules! __vs_emit_serde {
 
                 struct RecordVisitor;
 
-                impl<'de> $crate::__serde::de::Visitor<'de> for RecordVisitor {
+                impl<'de> $crate::__serde::de::Visitor<'de> for RecordVisitor
+                where
+                    $($fty: $crate::__serde::Deserialize<'de>,)+
+                {
                     type Value = $name;
 
                     fn expecting(
@@ -205,15 +214,15 @@ macro_rules! __vs_emit_serde {
 
                     fn visit_map<M>(
                         self,
-                        mut map: M,
+                        mut __vs_map: M,
                     ) -> ::core::result::Result<Self::Value, M::Error>
                     where
                         M: $crate::__serde::de::MapAccess<'de>,
                     {
                         $(let mut $field: ::core::option::Option<$fty> = ::core::option::Option::None;)+
 
-                        while let ::core::option::Option::Some(key) = map.next_key::<Field>()? {
-                            match key {
+                        while let ::core::option::Option::Some(__vs_key) = __vs_map.next_key::<Field>()? {
+                            match __vs_key {
                                 $(
                                     Field::$field_variant => {
                                         if $field.is_some() {
@@ -223,7 +232,8 @@ macro_rules! __vs_emit_serde {
                                                 ),
                                             );
                                         }
-                                        $field = ::core::option::Option::Some(map.next_value()?);
+                                        let __vs_val: $fty = __vs_map.next_value()?;
+                                        let _inserted = $field.insert(__vs_val);
                                     }
                                 )+
                             }
@@ -244,13 +254,13 @@ macro_rules! __vs_emit_serde {
 
                     fn visit_seq<A>(
                         self,
-                        mut seq: A,
+                        mut __vs_seq: A,
                     ) -> ::core::result::Result<Self::Value, A::Error>
                     where
                         A: $crate::__serde::de::SeqAccess<'de>,
                     {
                         $(
-                            let $field: $fty = seq.next_element()?.ok_or_else(|| {
+                            let $field: $fty = __vs_seq.next_element()?.ok_or_else(|| {
                                 $crate::__serde::de::Error::invalid_length($idx, &self)
                             })?;
                         )+
