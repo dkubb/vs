@@ -95,6 +95,14 @@ Non-interactive follow-up query:
 Always mutate `/Users/dkubb/workspace/dkubb/whittle/plan.yaml` through the
 `dag-chart` CLI rather than hand-editing YAML.
 
+- **Required skill (load in every task agent's instructions):**
+  `/Users/dkubb/workspace/dkubb/dag-chart/SKILL.md` (with modular references in
+  `/Users/dkubb/workspace/dkubb/dag-chart/references/cli-and-locking.md` and
+  `/Users/dkubb/workspace/dkubb/dag-chart/references/git-and-commits.md`).
+  Every newly spawned agent working on `plan.yaml` must load `SKILL.md` first
+  and follow its goal-driven, 1:1 dedicated task-worktree/branch convergence
+  loop (`git -C "$worktree"`, live re-observation via `dag-chart git inspect`,
+  atomic ownership via `claim`, and `overview`/`build-checkout` checks).
 - **Binary:** `/Users/dkubb/workspace/dkubb/dag-chart/target/debug/dag-chart`
 - **Verified version:** `dag-chart 0.1.0` (revision
   `12131bb3b6a1016e60184469c8c7c84072deeb61`)
