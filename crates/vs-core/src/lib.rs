@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod kernel;
+pub mod macros;
 pub mod trusted_std;
 
 pub use kernel::{
