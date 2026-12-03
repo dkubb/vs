@@ -291,11 +291,15 @@ tasks:
     IDs: VS-SELF-01, VS-SELF-04, VS-VERUS-04 | ARC-L2-01.
     Implement algebra/char_set.rs over Layer 1 Refined<Vec<CharRange>, ...> with Unicode scalar successor char_succ separation (Some(s) && s < next_lo merging U+D7FF/U+E000 and rejecting U+10FFFF overlap), proved exact/canonical/confluent union/intersection/difference, and panic-free complement_sample.
     Acceptance: verifies with 0 errors, passes surrogate-gap and char::MAX overlap tests, and passes Common DoD.
-  status: pending
+  status: active
   depends_on:
   - SPIKE-03
   - L1-03a
   - L2-01a
+  git_branch: dkubb/add/l2-01b-self-hosted-charset
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-01b
+  git_base_revision: efd2bc03126e3eee037289ecf81855d17123d46b
+  git_head_revision: efd2bc03126e3eee037289ecf81855d17123d46b
 - id: L2-02a
   title: Implement Layer 2 sealed regime-typed canonical Schema engine, BranchList, and LabelSet
   description: |-
