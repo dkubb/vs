@@ -167,6 +167,152 @@ pub const fn char_succ(c: char) -> (out: Option<char>)
     }
 }
 
+/// Mathematical predecessor on the Unicode scalar universe (`ARC-L2-01`).
+///
+/// Maps `'\u{E000}'` to `Some('\u{D7FF}')` (bridging the surrogate gap
+/// backwards), `'\0'` (`U+0000`) to `None`, and every other scalar `c` to
+/// `Some(((c as u32) - 1) as char)`.
+pub open spec fn spec_char_pred(c: char) -> Option<char> {
+    if c == '\u{E000}' {
+        Some('\u{D7FF}')
+    } else if c == '\0' {
+        None
+    } else {
+        Some((((c as u32) - 1) as u32) as char)
+    }
+}
+
+/// Proof that `spec_char_pred(c)` is the immediate predecessor of `c` in the
+/// Unicode scalar order (no `char` lies strictly between `p` and `c`, and
+/// `None` occurs iff `c == '\0'`).
+pub proof fn lemma_char_pred_exact(c: char)
+    ensures
+        match spec_char_pred(c) {
+            Some(p) => (p as u32) < (c as u32) && (forall|mid: char|
+                !((p as u32) < (#[trigger] (mid as u32)) && (mid as u32) < (c as u32))),
+            None => c == '\0' && (forall|other: char| (c as u32) <= (#[trigger] (other as u32))),
+        },
+{
+    vstd::utf8::char_is_scalar(c);
+    if c == '\u{E000}' {
+        assert forall|mid: char|
+            !((0xD7FFu32) < (#[trigger] (mid as u32)) && (mid as u32) < (c as u32)) by {
+            vstd::utf8::char_is_scalar(mid);
+        };
+    } else if c == '\0' {
+        assert forall|other: char| (c as u32) <= (#[trigger] (other as u32)) by {
+            vstd::utf8::char_is_scalar(other);
+        };
+    } else {
+        let prev_u32 = ((c as u32) - 1) as u32;
+        assert(vstd::utf8::is_scalar(prev_u32));
+        let p = prev_u32 as char;
+        assert((p as u32) == prev_u32);
+    }
+}
+
+/// Proves that `spec_char_succ` and `spec_char_pred` are exact partial inverses
+/// across the Unicode scalar universe (including across `U+D7FF` <-> `U+E000`).
+pub proof fn lemma_char_succ_pred_inverse(c: char)
+    ensures
+        match spec_char_succ(c) {
+            Some(s) => spec_char_pred(s) == Some(c),
+            None => true,
+        },
+        match spec_char_pred(c) {
+            Some(p) => spec_char_succ(p) == Some(c),
+            None => true,
+        },
+{
+    vstd::utf8::char_is_scalar(c);
+    lemma_char_succ_exact(c);
+    lemma_char_pred_exact(c);
+    match spec_char_succ(c) {
+        Some(s) => {
+            lemma_char_pred_exact(s);
+            if c == '\u{D7FF}' {
+                assert(s == '\u{E000}');
+            } else {
+                let next_u32 = ((c as u32) + 1) as u32;
+                assert(vstd::utf8::is_scalar(next_u32));
+                assert((s as u32) == next_u32);
+                assert(s != '\0');
+                assert(s != '\u{E000}');
+                let back_u32 = ((s as u32) - 1) as u32;
+                assert(back_u32 == c as u32);
+                assert((back_u32 as char) == c);
+            }
+        },
+        None => {},
+    }
+    match spec_char_pred(c) {
+        Some(p) => {
+            lemma_char_succ_exact(p);
+            if c == '\u{E000}' {
+                assert(p == '\u{D7FF}');
+            } else {
+                let prev_u32 = ((c as u32) - 1) as u32;
+                assert(vstd::utf8::is_scalar(prev_u32));
+                assert((p as u32) == prev_u32);
+                assert(p != '\u{10FFFF}');
+                assert(p != '\u{D7FF}');
+                let fwd_u32 = ((p as u32) + 1) as u32;
+                assert(fwd_u32 == c as u32);
+                assert((fwd_u32 as char) == c);
+            }
+        },
+        None => {},
+    }
+}
+
+/// Verified Unicode scalar predecessor (`ARC-L2-01`, `VS-SELF-01`).
+///
+/// Maps `'\u{E000}'` across the UTF-16 surrogate gap to `Some('\u{D7FF}')`,
+/// maps `'\0'` (`U+0000`) to `None`, and decrements every other scalar by `1`.
+#[inline]
+#[must_use]
+pub const fn char_pred(c: char) -> (out: Option<char>)
+    ensures
+        out == spec_char_pred(c),
+        match out {
+            Some(p) => (p as u32) < (c as u32) && (forall|mid: char|
+                !((p as u32) < (#[trigger] (mid as u32)) && (mid as u32) < (c as u32))),
+            None => c == '\0' && (forall|other: char| (c as u32) <= (#[trigger] (other as u32))),
+        },
+{
+    proof {
+        lemma_char_pred_exact(c);
+    }
+    if c == '\u{E000}' {
+        Some('\u{D7FF}')
+    } else if c == '\0' {
+        None
+    } else {
+        #[expect(
+            clippy::as_conversions,
+            reason = "every Rust char is a lossless Unicode scalar in 0..=0x10FFFF"
+        )]
+        let code = c as u32;
+        let prev_code = code.wrapping_sub(1);
+        proof {
+            vstd::utf8::char_is_scalar(c);
+            assert(code > 0u32);
+            assert(prev_code == (code - 1) as u32);
+            assert(vstd::utf8::is_scalar(prev_code));
+        }
+        let out = char_from_u32(prev_code);
+        proof {
+            match out {
+                Some(p) => {
+                    vstd::utf8::char_u32_cast(p, prev_code);
+                },
+                None => {},
+            }
+        }
+        out
+    }
+}
+
 /// True iff `hi` reaches or touches `target_lo` without leaving a Unicode
 /// scalar gap strictly between `hi` and `target_lo`.
 #[inline]
@@ -221,6 +367,18 @@ impl CharRange {
         })
     }
 
+    /// Crate-internal proof-carrying constructor for verified Layer 2 algebra
+    /// operations (`ARC-L2-01`).
+    #[inline]
+    pub(crate) const fn from_proven(lo: char, hi: char) -> (out: Self)
+        requires
+            lo <= hi,
+        ensures
+            out.model() == (lo, hi),
+    {
+        Self(Refined::from_proven((lo, hi)))
+    }
+
     /// Construct a singleton range admitting only `c` (`c..=c`).
     #[inline]
     #[must_use]
@@ -229,7 +387,23 @@ impl CharRange {
             out.model() == (c, c),
             forall|ch: char| Self::spec_contains(out.model(), ch) <==> ch == c,
     {
-        Self(Refined::from_proven((c, c)))
+        Self::from_proven(c, c)
+    }
+
+    /// Construct the full Unicode scalar range `'\0'..=char::MAX`.
+    #[inline]
+    #[must_use]
+    pub const fn full() -> (out: Self)
+        ensures
+            out.model() == ('\0', '\u{10FFFF}'),
+            forall|ch: char| Self::spec_contains(out.model(), ch),
+    {
+        proof {
+            assert forall|ch: char| Self::spec_contains(('\0', '\u{10FFFF}'), ch) by {
+                vstd::utf8::char_is_scalar(ch);
+            };
+        }
+        Self::from_proven('\0', '\u{10FFFF}')
     }
 
     /// Test whether `c` lies inside `self` (`*self.lo() <= c <= *self.hi()`).
@@ -417,14 +591,15 @@ mod tests {
     use core::mem::{align_of, size_of};
 
     use super::{
-        CharRange, CharRangeError, char_succ, witness_char_max_merge, witness_surrogate_gap_merge,
+        CharRange, CharRangeError, char_pred, char_succ, witness_char_max_merge,
+        witness_surrogate_gap_merge,
     };
     use crate::kernel::{Model, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd};
 
     fn assert_stable<T: Model + StableModel>() {}
 
     #[test]
-    fn char_succ_boundaries_surrogate_gap_and_max() {
+    fn char_succ_and_pred_boundaries_surrogate_gap_and_max() {
         assert_eq!(char_succ('\0'), Some('\u{1}'));
         assert_eq!(char_succ('a'), Some('b'));
         assert_eq!(char_succ('\u{D7FE}'), Some('\u{D7FF}'));
@@ -432,6 +607,21 @@ mod tests {
         assert_eq!(char_succ('\u{E000}'), Some('\u{E001}'));
         assert_eq!(char_succ('\u{10FFFE}'), Some(char::MAX));
         assert_eq!(char_succ(char::MAX), None);
+
+        assert_eq!(char_pred('\0'), None);
+        assert_eq!(char_pred('\u{1}'), Some('\0'));
+        assert_eq!(char_pred('b'), Some('a'));
+        assert_eq!(char_pred('\u{D7FF}'), Some('\u{D7FE}'));
+        assert_eq!(char_pred('\u{E000}'), Some('\u{D7FF}'));
+        assert_eq!(char_pred('\u{E001}'), Some('\u{E000}'));
+        assert_eq!(char_pred(char::MAX), Some('\u{10FFFE}'));
+
+        let all = CharRange::full();
+        assert_eq!((*all.lo(), *all.hi()), ('\0', char::MAX));
+        assert!(all.contains('\0'));
+        assert!(all.contains('\u{D7FF}'));
+        assert!(all.contains('\u{E000}'));
+        assert!(all.contains(char::MAX));
     }
 
     #[test]

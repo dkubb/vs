@@ -95,7 +95,11 @@ pub mod trusted_std;
 #[doc(hidden)]
 pub use vstd as __vstd;
 
-pub use algebra::{CharRange, CharRangeError, LenBound, LenBoundError, SizeProfile, char_succ};
+pub use algebra::{
+    CharRange, CharRangeError, CharSet, CharSetError, LenBound, LenBoundError, MAX_CHAR_SET_RANGES,
+    NotStrictlySeparatedError, SizeProfile, StrictlySeparatedRanges, char_pred, char_succ,
+    is_strictly_separated,
+};
 pub use composition::{
     All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Not, Or, OrCompatible,
     PipelineCompatible, Xor,

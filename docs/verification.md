@@ -183,7 +183,7 @@ superseded `spike02_witnesses.rs` prototype):
   idempotence witnesses now execute against the production `AllItems` and
   `Trim` rules directly.
 
-### Layer 2 Self-Hosted Algebra (`L2-01a`)
+### Layer 2 Self-Hosted Algebra (`L2-01a`, `L2-01b`)
 
 - `crates/vs-core/src/algebra/len_bound.rs`: `LenBound` and `LenBoundError`
   built via Layer 1 `record_core!` (`lo <= hi`, `VerifiedClone`, `VerifiedEq`,
@@ -192,8 +192,29 @@ superseded `spike02_witnesses.rs` prototype):
 - `crates/vs-core/src/algebra/char_range.rs`: `CharRange` and `CharRangeError`
   built via Layer 1 `record_core!` (`lo <= hi`, `VerifiedClone`, `VerifiedEq`,
   `VerifiedOrd`), verified surrogate-gap-aware `char_succ`
-  (`U+D7FF -> Some(U+E000)`, `U+10FFFF -> None`), `single`, `contains`,
-  exact `intersect`, `is_adjacent_or_overlapping`, and exact `merge_if_touching`.
+  (`U+D7FF -> Some(U+E000)`, `U+10FFFF -> None`) and `char_pred`
+  (`U+E000 -> Some(U+D7FF)`, `U+0000 -> None`) with partial-inverse proofs over
+  existing `trusted_std::char_from_u32` (zero new TCB bridges), `single`,
+  `full`, `contains`, exact `intersect`, `is_adjacent_or_overlapping`, and
+  exact `merge_if_touching`.
+- `crates/vs-core/src/algebra/char_set.rs`: self-hosted canonical non-empty
+  `CharSet` (`#[repr(transparent)]` over Layer 0
+  `Refined<Vec<CharRange>, CanonicalCharRanges>` combining
+  `StrictlySeparatedRanges` and `LenItems<1, 556_032>` via `AndLift`, with
+  zero new TCB bridges), proved sharp pigeonhole range bound
+  (`MAX_CHAR_SET_RANGES == 556_032` via `spec_scalar_ordinal`), pure filter
+  `StrictlySeparatedRanges` + `NotStrictlySeparatedError` enforcing
+  surrogate-gap-aware separation (`spec_strictly_separated` via `char_succ`)
+  and rejecting post-`char::MAX` ranges, canonical uniqueness
+  (`lemma_canonical_unique`, `lemma_charset_extensional`), `try_new`,
+  `from_range`, `single`, `full`, confluent `from_ranges`, `as_ranges`,
+  total `first_range`/`last_range`, `O(log n)` `contains`, exact confluent
+  `union`/`intersection`/`difference`/`complement`/`is_subset_of`, exact
+  `O(1)` least-non-member `complement_sample`, and
+  `Model`/`StableModel`/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd`.
+  `crates/vs-core/src/spike03_witnesses.rs` now retains only the `Schema` /
+  `BranchList` / `SchemaRule` witnesses wired to production `CharSet` until
+  `L2-02a` retires it.
 - `crates/vs-core/src/algebra/size_profile.rs`: `SizeProfile` wrapping
   `LenBound` (`#[repr(transparent)]`) so inverted sizing bands are statically
   unrepresentable, with `FULL_BOUNDARY`, `small_valid`, `from_bound`,
