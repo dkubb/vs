@@ -1,786 +1,812 @@
-# Whittle Idea Requirements
+# `vs` Idea Requirements
 
 Status of This Memo
 
 This document is an internal project specification written in an RFC-style
-Markdown form. The document borrows structure and editorial discipline from
-RFC 7322 and uses RFC 2026 as process vocabulary for maturity, review, and
-applicability.
+Markdown form. It borrows structure and editorial discipline from RFC 7322 and
+uses RFC 2026 as process vocabulary for maturity, review, and applicability.
 
-This document is authoritative for the Whittle project, a Rust library that
-narrows a value's state space at construction so the type system can carry
-invariants downstream without runtime re-checking. When this document
-conflicts with any other project artifact, this document takes precedence
-for goals, scope, non-goals, and invariants. The companion
-[ARCHITECTURE.md](ARCHITECTURE.md) document is authoritative for concrete
-architecture and technology choices only when those choices preserve this
-document's requirements.
+This document is authoritative for **`vs`** (short for **versus**), a
+Verus-first Rust refinement library that narrows untrusted inputs *versus*
+admissible domain invariants at construction and carries machine-checked
+invariants downstream. When this document conflicts with any other project
+artifact, this document takes precedence for goals, scope, non-goals, and
+normative requirements. The companion [ARCHITECTURE.md](ARCHITECTURE.md)
+document is authoritative for concrete architecture and implementation choices
+only when those choices preserve every requirement identified here.
 
 Abstract
 
-This document defines the goals, scope, product model, non-goals, and
-invariants for a Rust library that lets a single declaration drive runtime
-construction, runtime canonicalisation, deserialization, and downstream
-trust for a constrained type. The library implements the externally
-observable behaviour a refinement-type system would provide — predicate-
-and normalisation-bearing rules attached to values and propagated through
-explicit subtyping — without committing to a compile-time proof-discharge
-mechanism (no SMT solver, no rustc plugin). The result is a library that
-can stand at the boundary of any Rust system, accept untrusted input, and
-hand the rest of the program values whose invariants are guaranteed by
-construction.
+This document defines the goals, scope, domain model, normative requirements,
+formal invariants, trust boundaries, quality gates, and non-goals for `vs`
+(the successor to `whittle`). A single declaration drives runtime
+construction, runtime canonicalisation, wire deserialization gating,
+reflectable schema semantics, property-test generation, and tight Verus
+specifications from one executable Rust source of truth. Core algebraic laws,
+subtyping implications, error reachability, and self-hosted internal
+invariants are discharged by formal proof rather than unchecked marker
+conventions, while minimal language/stdlib specification bridges and
+non-SMT-friendly ecosystem integrations sit behind an explicit, auditable
+Trusted Computing Base (TCB).
 
 Table of Contents
 
 - [Section 1: Introduction](#1-introduction)
-- [Section 2: Requirements Language](#2-requirements-language)
-- [Section 3: Scope](#3-scope)
+- [Section 2: Requirements Language and Identifiers](#2-requirements-language-and-identifiers)
+- [Section 3: Scope and Identity](#3-scope-and-identity)
 - [Section 4: Product Model](#4-product-model)
 - [Section 5: Normative Requirements](#5-normative-requirements)
-  - [5.1 Type Narrowing](#51-type-narrowing-as-the-primary-operation)
-  - [5.2 Smart Constructor](#52-smart-constructor-as-the-only-construction-path)
-  - [5.3 Deserialization Gating](#53-deserialization-gating)
-  - [5.4 Zero-Cost Layout](#54-zero-cost-layout)
-  - [5.5 Per-Rule Typed Errors](#55-per-rule-typed-errors)
-  - [5.6 Library-Supplied Primitives](#56-library-supplied-primitive-rules)
-  - [5.7 Implication and Subtyping](#57-implication-and-subtyping)
-  - [5.8 Contextual Rules](#58-contextual-rules)
-  - [5.9 Reflectable Schema](#59-reflectable-schema)
-  - [5.10 Declarative Refinement Macro](#510-declarative-refinement-macro)
-  - [5.11 Derived Property Generators](#511-derived-property-generators)
-  - [5.12 Bidirectional Codecs](#512-bidirectional-codecs)
-  - [5.13 Bounded Inputs](#513-bounded-inputs)
-  - [5.14 Testability](#514-testability)
+  - [5.1 Core Narrowing and Carrier Model](#51-core-narrowing-and-carrier-model)
+  - [5.2 Verus-First Formal Verification](#52-verus-first-formal-verification)
+  - [5.3 Self-Hosted Stratified Invariants](#53-self-hosted-stratified-invariants)
+  - [5.4 Library-Supplied Primitives](#54-library-supplied-primitives)
+  - [5.5 Composition, Subtyping, and Declarative Declarations](#55-composition-subtyping-and-declarative-declarations)
+  - [5.6 Schema Reflection and Property Generation](#56-schema-reflection-and-property-generation)
+  - [5.7 Trust Boundary, Security, and Verification Policy](#57-trust-boundary-security-and-verification-policy)
 - [Section 6: Non-Goals](#6-non-goals)
-- [Section 7: Reliability and Security Considerations](#7-reliability-and-security-considerations)
-- [Section 8: References](#8-references)
+- [Section 7: References](#7-references)
 
 ## 1. Introduction
 
-A great deal of Rust code spends its first lines turning untrusted input
-into typed values that the rest of the code can trust. The conventions are
-familiar — newtype wrappers, `try_new` constructors, sealed fields,
-validation passes — but they are ad-hoc per type and the rules cannot be
-inspected, composed, or derived from. Existing crates address parts of the
-problem: `branded` gives nominal newtypes without validation; `refined`
-gives validation but not canonicalisation; `witnessed` adds contextual
-witnesses but no normalisation, no macro, no library primitives, and no
-property-test integration.
+Substantial Rust code exists solely to turn untrusted boundary inputs into
+typed domain values whose invariants downstream code can rely on. Conventional
+patterns — hand-written newtypes, ad-hoc `try_new` constructors, and scattered
+validation passes — duplicate work, drift across serialization and test
+surfaces, and leave invariants invisible to formal verification tools.
 
-Whittle is a library for the whole problem. A single declaration — through
-a derive or a declarative macro — defines:
+The original `whittle` design solved the runtime half of this problem: one
+declaration produced a zero-cost carrier, a smart constructor with optional
+canonicalisation, typed per-rule errors, gated deserialization, constructive
+closed sets, total maps, reflectable schemas, and admissible-by-construction
+property generators. Yet runtime-only refinement left critical gaps:
 
-- a refined type that wraps a raw inner type;
-- the smart constructor that narrows raw input into the refined type's
-  admissible state space, canonicalising as it goes;
-- the typed error variants the constructor returns on rejection;
-- the `Deserialize` impl that routes through the constructor so wire
-  payloads cannot bypass the invariant;
-- the reflectable schema describing the rule, which drives shipped
-  boundary matrices, schema cross-checks, residual-state reports,
-  human-readable descriptions, and equality/order; external exports
-  such as JSON Schema remain follow-ups when consumer demand appears.
+- algebraic obligations (filter purity, subtyping implications, transformer
+  stability, whitespace rejection, schema exactness, closed-set variant
+  coverage, and residual error unreachability) rested on unchecked human
+  discipline;
+- internal library data structures (schema bounds, character sets, intervals,
+  total maps, error snippets) relied on raw containers and panicking
+  constructors instead of dogfooding the library's own invariants;
+- downstream code verified with Verus could not observe the exact carried
+  invariant inside a refined type without re-stating and re-proving it.
 
-The kernel is parse-don't-validate with **type narrowing**: every rule is a
-morphism that maps a larger raw state space into a smaller admissible one,
-with the carrier's bytes unchanged after construction. The library is
-designed to be **dogfooded** against multiple Rust consumers from day one;
-its design pressure comes from real code, not from abstract elegance.
+**`vs`** (short for **versus**) unifies the original `whittle` boundary-parsing
+model with first-class **Verus** formal verification and self-hosted internal
+invariants. The name reflects both its pairing with Verus and its core role:
+narrowing raw inputs *versus* admissible domain invariants. Every verified
+rule carries an exact Verus specification directly alongside its executable
+Rust implementation, and `vs` uses its own lower-layer verified invariants to
+build its higher-layer algebra and schema engine with minimal, auditable trust
+boundaries.
 
-Whittle does not attempt to be a compiler-assisted refinement-type system
-in the Liquid Haskell sense. There is no SMT solver, no type-level proof
-discharge, no rustc extension required. What Whittle delivers is the
-externally observable behaviour such a system would provide, implemented
-with ordinary Rust constructors that run at the boundary.
+## 2. Requirements Language and Identifiers
 
-## 2. Requirements Language
-
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
-"SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
-"OPTIONAL" in this document are to be interpreted as described in BCP 14
-[RFC2119] [RFC8174] when, and only when, they appear in all capitals, as
-shown here.
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
+"SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this
+document are to be interpreted as described in BCP 14 [RFC2119] [RFC8174] when,
+and only when, they appear in all capitals, as shown here.
 
 Lowercase uses of these words have their ordinary English meanings.
 
-## 3. Scope
+Every normative requirement, formal invariant, quality policy, and non-goal in
+this document carries a short, unique, grep-able identifier of the form
+`VS-<GROUP>-<NN>`. Downstream artifacts (`ARCHITECTURE.md`, `plan.yaml`,
+source comments, and verification reports) MUST reference these identifiers
+verbatim so traceability and partial completion can be audited mechanically.
 
-Whittle is a Rust library, not a service or daemon. It does not own a
-network listener, does not retain persistent state, and does not require
-an async runtime in its core.
+## 3. Scope and Identity
 
-The library targets consumers that need parse-don't-validate at the
-boundary of their system: any Rust program that turns untrusted input
-(JSON, HTTP request bodies, environment variables, command-line arguments,
-file contents, third-party API responses) into typed values whose
-invariants the rest of the program relies on.
+### VS-ID-01: Project Identity and Rename
 
-The library is intended to be dogfooded against multiple existing Rust
-projects from day one, including projects whose smart-constructor
-conventions predate Whittle. Migration cost MUST be small enough that
-adopting Whittle in a single named domain type costs less than writing
-that type's bespoke smart constructor by hand.
+The project MUST be named **`vs`** (short for **versus**), replacing the
+legacy `whittle` identity across packages, documentation, and public surfaces.
+Its defining mission is narrowing raw inputs *versus* admissible domain
+invariants while serving as a first-class refinement foundation for both
+ordinary Rust and Verus-verified Rust codebases.
 
-Whittle is a single-purpose library: it narrows state spaces and carries
-proofs of narrowing. It does not provide HTTP frameworks, serialization
-formats, database adapters, or any other concern beyond the narrowing
-boundary itself. Optional Cargo features integrate Whittle with adjacent
-ecosystems without adding any of those as required dependencies.
-[Amended 2026-07-11: the shipped feature set is `serde`, `proptest`,
-`hex`, `unicode`, `decimal`, `chrono`, `url`, and `regex`. `quickcheck`,
-`schemars`, and `sqlx` — named as targets in the original text — remain
-deferred integrations with consumer-demand triggers (ARCHITECTURE
-§15.6); naming them here is not a conformance claim.]
+### VS-ID-02: Single-Purpose Synchronous Library Boundary
 
-The library makes no compile-time proof-discharge claims. Every invariant
-Whittle carries is enforced by runtime validation at construction.
-Downstream code that holds a refined value relies on Rust's ordinary
-trust-the-type discipline; the proof is "this type exists, therefore its
-constructor ran successfully," not a type-level theorem. [Amended
-2026-06-11: in the state-space-minimization formal vocabulary, this is
-a predicative encoding at rank 2 (constructor/parser) of the encoding
-order. Structurally `S(Refined<T, R>) ≅ S(T)` — the carrier is
-`#[repr(transparent)]` over `T` — while the admissible set is
-`C = { t ∈ T : R::refine(t) = Ok(…) }`. `try_new` is the boundary
-morphism: it restricts the reachable set to `C`, so `I_reach = ∅` even
-though `I_repr = S(T) \ C ≠ ∅`. `into_inner` is proof-erasing; `weaken`
-(Section 5.7) is the proof-preserving implication morphism. The claim
-is therefore boundary discharge, not structural discharge, which is why
-Section 5.2's single-construction-path requirement is load-bearing.]
+`vs` MUST remain a single-purpose, synchronous Rust library focused exclusively
+on the input-narrowing boundary and the invariants carried across it. It MUST
+NOT own a network listener, retain persistent global state for domain values,
+or require an async runtime. Its core MUST support `#![no_std]` with `alloc`
+and MUST NOT pull in optional ecosystem crates unless explicitly selected by
+feature flags.
 
-The library is single-developer in origin but is intended for ecosystem
-adoption. Public API decisions favour stability and consumer convenience
-over the author's preferences.
+### VS-ID-03: Adoption Ergonomics and Named Domain Surfaces
+
+`vs` MUST be practical to adopt incrementally in existing Rust projects
+(including projects with pre-existing smart-constructor conventions). Adopting
+`vs` for a single named domain type MUST cost less code and maintenance than
+hand-writing an equivalent smart constructor, typed error enum, and codec.
+Named domain types MUST present an ergonomic surface whose callers need not
+name the underlying rule type to construct, borrow, format, or deserialize the
+domain value.
 
 ## 4. Product Model
 
-The product model contains these concepts:
+The `vs` domain model consists of the following concepts:
 
-- raw input type;
-- admissible state space;
-- narrowing morphism;
-- rule;
-- refined value;
-- rule error;
-- canonicalisation step;
-- predicate step;
-- contextual rule;
-- contextual environment;
-- implication edge;
-- implication contract;
-- declarative refinement macro;
-- derive macro for refined newtypes [Amended 2026-07-11: the
-  declarative `refinement!` form is the shipped realisation of the
-  macro requirement; a separate derive-position form has no consumer
-  and is not planned unless attribute-position generation is forced
-  by one];
-- reflectable schema;
-- property strategy;
-- library-supplied rule (numeric, string-grammar, collection, decimal,
-  float-finiteness).
+- **Raw input type (`T`)**: an unconstrained carrier crossing a system
+  boundary, equipped with an abstract specification view of its logical state.
+- **Admissible state space (`adm(R)`)**: the subset of raw values that rule
+  `R` accepts.
+- **Canonical carried set (`carried(R)`)**: the image of admissible inputs
+  after any canonicalisation performed by `R`. For pure filters,
+  `carried(R) == adm(R)`. For canonicalisers, `carried(R)` is the subset of
+  fixed points under `R`, so `carried(R) ⊆ adm(R)`.
+- **Narrowing morphism**: a by-value total function mapping raw inputs either
+  to a canonical value in `carried(R)` or to a deterministic typed rejection.
+- **Refined carrier**: a zero-cost wrapper proving that its inner value lies
+  in `carried(R)` — enforced at runtime by boundary construction and at
+  verification time by a Verus type invariant.
+- **Rule specification**: a machine-checked mathematical denotation of `R`'s
+  well-formedness, admissibility predicate, canonicalisation function, carried
+  set, and deterministic rejection outcome.
+- **Named domain type**: a public newtype wrapping a refined carrier (or
+  product relation) with flat domain errors, delegating traits, and
+  solver-friendly Verus specifications.
+- **Constructive closed set and total map**: finite wire-string-to-enum
+  bijections and total functions over those finite key sets, where the
+  representation itself excludes invalid states (`I_repr = ∅`).
+- **Reflectable schema**: a canonical, runtime-introspectable value whose
+  denotation is proved equal to `carried(R)` for rules in the expressible
+  structural vocabulary.
+- **Trusted Computing Base (TCB)**: the explicitly quarantined set of minimal
+  stdlib/compiler bridges, external parsers, non-SMT-friendly arithmetic,
+  codecs, property runners, and toolchains whose contracts cannot be
+  discharged by Verus directly.
 
-The model intentionally distinguishes:
+In state-space-minimization terms:
 
-- the **rule**, which is a compile-time type that knows how to narrow;
-- the **refined value**, which is the runtime carrier of a successfully
-  narrowed value;
-- the **schema**, which is a reflectable runtime description of the rule
-  used by shipped introspection and test oracles (boundary matrices,
-  schema cross-checks, residual-state reports, descriptions, and
-  equality/order), with ecosystem exports kept as deferred integrations.
-
-[Amended 2026-06-11: the model's names map onto the
-state-space-minimization formal vocabulary — the admissible state space
-is `C`; the narrowing morphism, realised by the smart constructor, is
-the boundary morphism through which all trust increases (`I_reach = ∅`
-over the predicative carrier, whose `I_repr` stays non-empty); the
-implication edge is the proof-preserving morphism realised by `weaken`;
-`into_inner` is the proof-erasing projection back to the raw input
-type.]
-
-A consumer-facing **named domain type** is the public face — a Rust
-newtype that wraps a refined value and exposes a delegating surface
-(`AsRef`, `Display`, `Deserialize`, ...). The rule itself is the
-implementation substrate; the library MUST design the named-domain-
-type API so consumers need not name the rule type to use the domain
-type.
+- `Refined<T, R>` is a predicative carrier (`S(Refined<T, R>) ≅ S(T)`) whose
+  boundary morphism `try_new` enforces `I_reach = ∅` at runtime and whose
+  Verus type invariant elevates `carried(R)` into a machine-checked static
+  fact for verified callers.
+- Constructive carriers (closed sets, total maps, and sealed schema nodes)
+  eliminate invalid states structurally (`I_repr = ∅`).
+- Subtyping (`weaken`) is a proof-preserving morphism; `into_inner` is a
+  proof-erasing projection in ordinary Rust whose carried predicate remains
+  known to Verus callers via its postcondition.
 
 ## 5. Normative Requirements
 
-### 5.1. Type Narrowing as the Primary Operation
-
-The library MUST implement **type narrowing** as the core operation: a
-rule is a morphism from a raw input type's state space into a (typically
-smaller) admissible state space. The morphism MAY canonicalise inputs
-(map multiple raw inputs to one canonical form) but MUST NOT widen the
-state space.
-
-The trait method that defines a rule's narrowing morphism MUST consume
-its input by value, not by reference. Rules whose narrowing is purely
-a predicate (the input passes unchanged when admissible) are permitted;
-the consume-and-rebuild signature does not force allocation when none
-is needed.
-
-The narrowing morphism MAY canonicalise admissible inputs (its range
-MAY be a proper subset of its admissible inputs) but MUST NOT have a
-range outside the admissible set. Rule implementers MUST discharge a
-soundness obligation: for every `R: Rule<T>` and every raw input `x`,
-if `R::refine(x)` returns `Ok(y)` then `y` MUST be admissible under
-`R`. The library MUST verify this obligation by property test for
-every library-supplied rule; user-defined rules SHOULD discharge it
-by property test as well.
-
-Pure-predicate rules MAY be marked by an additional trait (named
-`PureFilter` in the architecture document) so derived integrations can
-exploit the information-preserving property; the shipped consumers are
-schema composition and the Section 5.11 conjunction-strategy gate.
-Future external consumers such as codec inversion or JSON Schema
-generation MAY use the same marker. The kernel does not require this
-marker.
-
-### 5.2. Smart Constructor as the Only Construction Path
-
-A refined value MUST be constructible only through `try_new` (or its
-named-newtype delegate). The inner field of the refined-value carrier
-MUST be private to the carrier's defining module. Public accessors
-MUST NOT return a mutable reference to the inner value. Public
-accessors MAY return an owned copy via `into_inner`, but `into_inner`
-is a proof-erasing morphism: downstream code cannot reconstruct a
-refined value from the copy without re-running the narrowing morphism
-through `try_new`.
-
-Constructors MUST come in this shape:
-
-- `Refined<T, R>::try_new(raw: T) -> Result<Self, R::Error>` — the
-  external surface that calls into the rule's narrowing morphism;
-- a corresponding `try_new` on every named domain newtype that delegates
-  to the underlying refined value's constructor.
-
-`try_new` and its named-newtype delegate MUST be the sole external
-construction surface for refined values; no other public path MAY
-produce a `Refined<T, R>`. Existence of a `Refined<T, R>` is itself
-the proof its rule was satisfied at construction; the library MUST
-NOT introduce a separate `Witness` or proof-token type carrying the
-proof alongside the value.
-
-Infallible constructors MUST NOT be exposed for rules whose narrowing
-can fail. If a rule's narrowing morphism is the identity on its input
-type (the raw input type and admissible state space coincide), no
-`try_new` is required, and ordinary Rust newtype construction is
-sufficient — but such types are not refined values and do not
-implement the rule trait.
-
-### 5.3. Deserialization Gating
-
-Implementations of `serde::Deserialize` (and any other deserialization
-path the library exposes) MUST route through `try_new`. There MUST NOT
-be any admissible code path that produces a refined value without
-running the narrowing morphism the constructor runs.
-
-Tests MUST include, for every constrained type, at least one
-deserialization fixture proving that an invariant-violating wire payload
-is rejected with a typed error, not silently accepted.
-
-### 5.4. Zero-Cost Layout
-
-The unconditional refined-value carrier's runtime layout MUST be
-identical to the layout of its raw inner type. The carrier MUST NOT
-add headers, tags, length prefixes, or other per-value bytes. Phantom-
-typed markers used to carry the rule identity MUST be zero-sized.
-
-Niche optimisations available on the raw type MUST be preserved by
-the carrier. Field access on a refined value MUST cost the same as
-field access on its raw inner type — there MUST NOT be hidden
-re-validation, bookkeeping, or indirection at access time.
-
-The borrowed contextual carrier (Section 5.8) MUST also satisfy this
-layout requirement: its proof carrier is a `PhantomData<&'a Env>`
-which is zero-sized. The owned contextual carrier (Section 5.8) is
-the only carrier where the requirement does not apply, because the
-owned carrier stores the environment value to preserve construction-
-time identity. Section 5.8 documents this trade-off as the intended
-behaviour for that carrier.
-
-This requirement constrains the carrier, not the constructor. The
-constructor pays the cost of running the narrowing morphism once at
-the boundary; that cost is the contract this library exists to
-enforce.
-
-### 5.5. Per-Rule Typed Errors
-
-Each rule MUST define its own error type as an associated type. Errors
-MUST distinguish the specific failure mode (length below minimum, length
-above maximum, character outside admissible class, value outside
-admissible range, non-finite float, etc.) with enough structured detail
-for a caller to construct a useful error message or branch on the cause.
-
-Stringified-error patterns (a single error variant carrying a formatted
-message) are NOT RECOMMENDED for library-provided rules. User-defined
-rules MAY use any error type that implements `core::error::Error`.
-
-Named domain newtypes MUST expose their error under a named alias so
-that call sites need not name the rule type. The exposed name MUST live
-in the same module as the newtype.
-
-### 5.6. Library-Supplied Primitive Rules
-
-The library MUST provide a set of rule primitives covering at least:
-
-- numeric range bounds for signed and unsigned integers
-  (`Within<MIN, MAX>`, `AtLeast<MIN>`, `AtMost<MAX>`);
-- non-zero, positive, negative markers for numeric types;
-- native finite indices (`IndexBelow<N>`) whose `usize` value is
-  constructively proven below the same const bound used by a sized
-  table, with proof-preserving checked arithmetic;
-- finiteness and non-NaN markers for floating-point types;
-- precision and scale bounds for fixed-point decimal types;
-- length bounds for collections and strings;
-- per-element character-class predicates for strings;
-- non-empty markers for collections and strings;
-- parsed HTTP URL carriers with fixed request-URL policy;
-- closed-set parses for enumerated types: a wire string admitted
-  against a single declared injective string ↔ variant table and
-  parsed into the enum itself, with the parse, the wire form, the
-  typed error's expected set, and the derived integrations all
-  determined by that one table. [Amended 2026-06-11: the original
-  bullet required subset-of-sum markers (accept only listed
-  variants of an enum). The requirement is split: (a) closed-set
-  parse into a full enum is MUST and is satisfied by the
-  `closed_set!` family; (b) enum-side subset markers over an
-  existing enum are deferred — a smaller local enum with a
-  `From<Local> for Foreign` impl strictly dominates in every
-  observed case, so (b) waits for the documented hard case:
-  overlapping subsets of one (typically foreign) enum where
-  per-subset local enums explode combinatorially.];
-- total maps over closed key sets: construction MUST admit exactly one
-  value for every `ClosedSet::MEMBERS` row and MUST reject missing or
-  duplicate keys. Lookup MUST be total, serde ingress MUST enforce the
-  same key-set invariant on the wire, and pointwise transformations MUST
-  preserve totality without revalidation;
-- binary composition operators (`And`, `Or`) and n-ary tuple-based
-  composition (`All`, `Any`, arities 2..=8), so a single domain type
-  can layer length, character class, and additional predicates without
-  bespoke code.
-
-Library-supplied rules MUST themselves satisfy every applicable
-requirement in this document, including typed errors. Reflectable schema
-follows §5.9: an intentionally frozen schema integration MUST be
-documented as absent rather than inferred from the executable rule.
-
-### 5.7. Implication and Subtyping
-
-When one rule is logically stronger than another (every value the
-stronger rule admits also satisfies the weaker rule), the library MUST
-make the implication expressible through an explicit trait.
-
-Implementations of the implication trait MUST be either library-supplied
-for documented common cases (numeric range narrowing, collection-length
-narrowing) or explicitly written by the user. The library MUST NOT
-attempt to infer arbitrary implications from const expressions or
-generic constraints; the trade-off between completeness and predictable
-compile times falls on the side of predictability.
-
-An explicit upcast from the stronger `Refined` to the weaker
-`Refined` MUST be provided whenever the implication trait holds. The
-upcast MUST NOT re-run either rule's narrowing morphism. The
-architecture document specifies the concrete shape of this upcast: a
-blanket `From` impl overlaps with the reflexive `From<X> for X` in
-`core::convert` and is rejected by Rust's coherence checker, so the
-upcast is exposed as an explicit `Refined<T, S>::weaken::<W>()`
-method rather than a `From` impl.
-
-The implication contract MUST satisfy three properties. Let `adm(R)`
-denote the admissible state space of a rule `R` and let `R::refine`'s
-range denote the set of values `R::refine` produces on admissible
-inputs. For `S: Implies<W>`, implementations MUST establish:
-
-1. `adm(S) ⊆ adm(W)` — every value the stronger rule admits also
-   satisfies the weaker rule;
-2. when `W` canonicalises, every value in the range of `S::refine`
-   MUST already be in `W::refine`'s range — the stronger rule's
-   canonical form is canonical-enough for the weaker rule;
-3. the weaker rule has no observable behaviour that depends on
-   re-running its narrowing morphism on the upcast value.
-
-Implementers MUST document compliance with this contract; users MUST
-NOT add implication impls that violate it. The implication trait
-MUST be irreflexive at the user level (no implementer declares a
-self-edge such as `MyRule: Implies<MyRule>`); the library MAY derive
-transitive edges from declared direct edges, but doing so is OPTIONAL.
-
-### 5.8. Contextual Rules
-
-The library MUST provide a contextual companion to the unconditional
-rule trait so invariants that depend on a runtime environment (a
-container, a configuration value, a precomputed state, an external
-authority) are expressible without escaping into ad-hoc code.
-
-[Conformance note 2026-07-11: not yet built. The design and its
-evidence trigger — the first dogfooding adoption reaching a genuine
-environment-dependent invariant, with one candidate site identified —
-are recorded in ARCHITECTURE §15.2. This section stays normative for
-the eventual shape; the deferral is deliberate, not an omission.]
-
-Contextual rules MUST distinguish two carrier shapes:
-
-- a **borrowed** carrier whose proof is tied to a specific borrowed
-  environment's lifetime; the carrier holds a `PhantomData<&'a Env>`
-  (zero-sized) and the proof remains valid only for that lifetime.
-  The borrowed carrier preserves a lifetime proof, not a value-
-  identity proof: if the environment is internally mutable through
-  shared references, the proof's identity claim weakens accordingly,
-  and rules whose validity depends on a specific environment instance
-  MUST use the owned carrier;
-- an **owned** carrier whose proof is tied to construction against a
-  specific environment value; the carrier stores the owned
-  environment so that proof identity ties to the constructed-against
-  instance. The proof is a **construction-time snapshot**: if the
-  stored environment is internally mutable, subsequent mutations MAY
-  invalidate the proof against the *current* state even though it
-  remained valid against the *original* state.
-
-Documentation MUST warn callers that owned contextual refinement is
-a construction-time snapshot; consumers needing live-environment
-guarantees MUST use the borrowed carrier *and* an environment type
-whose relevant state cannot mutate through shared references.
-
-Contextual rules MUST satisfy the other requirements of this
-document (typed errors, deserialization gating where applicable,
-schema reflection where applicable). The unconditional zero-cost
-layout requirement of Section 5.4 applies to the borrowed carrier
-but not to the owned carrier, whose env-storage is intentional.
-
-### 5.9. Reflectable Schema
-
-Every library-supplied rule with an expressible structural vocabulary
-MUST emit a runtime-introspectable schema description unless its
-architecture section explicitly freezes schema integration for that
-family. Macro-generated
-refinements inherit schema reflection when their composed rule provides
-it; opaque custom `refine` bodies express schema absence by omitting the
-schema trait. The schema MUST be sufficient to drive:
-
-[Amended 2026-06-13: the original text required every rule to emit a
-schema. The shipped contract distinguishes expressible structural
-vocabularies from opaque hand-written `refine` bodies: library rules
-with structural vocabularies emit schemas, while opaque bodies signal
-absence by omitting the schema trait.]
-
-[Amended 2026-07-20: schema reflection remains an opt-in subsystem and
-may be frozen for a newly required carrier/rule family when no schema
-consumer pulls it. `IndexBelow<N>` is the first explicit case: its
-executable predicate and boundary properties ship now, while a
-`SchemaRule<usize>` impl stays absent rather than growing a subsystem
-the active consumer does not use.]
-
-- boundary matrices and schema cross-checks that compare the structural
-  description with the executable rule;
-- residual-state reporting for rules whose admitted set is absent or
-  only partially explainable by the structural vocabulary;
-- generation of a human-readable rule description for error messages,
-  documentation, and debugging output;
-- equality and ordering on schemas, so two refined types whose schemas
-  are equal can be detected as such.
-
-The schema SHOULD preserve enough structure for future property-strategy
-derivation and JSON Schema export when those integrations have a real
-consumer.
-
-The schema's representation is normative only in its required surface;
-the concrete enum and helper types live in the architecture document
-and are revisable so long as the surface above is preserved.
-
-User-defined rules SHOULD provide a schema. Rules that do not provide
-one MUST still satisfy the construction-time narrowing contract but MAY
-forgo the derived integrations.
-
-### 5.10. Declarative Refinement Macro
-
-The library MUST provide a declarative macro that generates, from a
-single source of truth, every artifact a refined named type needs:
-
-- the public newtype with private inner field;
-- the rule type or composed rule;
-- the typed error enum with the variants the rule's failure modes
-  require;
-- the `Deserialize` impl routed through `try_new`;
-- the read-only delegating surface (`AsRef`, `Display`, `Debug`, ...);
-- the schema reflection when the composed rule provides it;
-- the implication edges declared in the macro input.
-
-[Conformance note 2026-06-11: the `refinement!` error-block form
-generates the first five artifacts from one declaration — the
-newtype, the typed error enum (with `Display` / `core::error::Error`
-impls and a single `ErrorMapper` impl as the one mapping
-determinant), the `Deserialize` impl routed through the rule (so
-ingress rejections carry the domain diagnostics), and the read-only
-delegating surface (`AsRef`, opt-in `Display`, derive passthrough).
-Schema reflection itself ships through `SchemaRule` on the composed rule
-rather than through macro generation (ARCHITECTURE §15.1);
-macro-declared implication edges remain planned (ARCHITECTURE §15.3), so
-this section is not yet fully satisfied.]
-
-[Conformance note 2026-06-14: the `record!` macro covers the
-product-relation case that a bare composed rule type cannot make
-ergonomic: it generates an opaque named record over a refined tuple, the
-validate-only joint rule, a typed error enum, read-only field accessors,
-`Deserialize` routed through `try_new`, flat `Serialize`, and
-feature-gated `Arbitrary`. Schema reflection remains absent for
-opaque cross-field rule bodies unless a rule author supplies a
-sound structural `SchemaRule` implementation.]
-
-The narrowing morphism MUST be expressed as named, ordered steps.
-Type-level composition satisfies this requirement: transformer rules
-(`Trim<R>`, `AsciiLowercase<R>`, ...) and validation rules
-(`LenChars<MIN, MAX>`, `EachChar<P>`, ...) compose in declaration
-order, and the composed rule type IS the pipeline. A macro-level step
-vocabulary is NOT required; the macro accepts a composed rule type as
-its single source of truth for the morphism. [Amended 2026-06-10: the
-original text required a macro-input step DSL (`trim`, `min_chars`,
-...); the type-level form expresses the same ordered, named, auditable
-pipeline without a second language, so the DSL form is no longer
-required.]
-
-An escape hatch MUST be supported for cases the structured vocabulary
-cannot express: a hand-written `Rule` implementation. This is visibly
-distinct from library compositions by construction — audit and tooling
-can distinguish a composed rule type (which can produce schema
-metadata) from a hand-written `refine` body (which cannot) without
-macro-level marking.
-
-The library MUST NOT present a hand-written rule as equivalent to a
-named composition. Silent business-policy normalisation inside an
-opaque `refine` body is the failure mode the structured vocabulary
-exists to prevent; users who write a custom rule are accepting
-responsibility for canonicalisation's correctness.
-
-### 5.11. Derived Property Generators
-
-When the property-test integration feature is enabled, every refined
-named type whose rule provides a schema MUST implement the integration's
-`Arbitrary` trait (or equivalent strategy provider). The implementation
-MUST generate only admissible values; the rejection-sampling approach
-("generate any value, then filter through `refine`") is NOT RECOMMENDED
-as the default and MUST NOT be the only available implementation.
-
-Strategies MUST generate only admissible values. Direct per-rule
-strategies (an `ArbitraryRule` trait implemented alongside each rule)
-are the sanctioned mechanism; the carrier's `Arbitrary` implementation
-MUST surface a strategy that emits an inadmissible value as a test-time
-defect, not silently filter it. Once a rule carries a structural schema,
-its direct generator SHOULD be cross-checked against that schema; direct
-implementations remain sanctioned for rules whose admissible state space
-exceeds the schema vocabulary. [Amended 2026-06-10: the original text
-required derivation from the reflectable schema; per-rule direct
-strategies are the shipped mechanism. Schema-derived generation remains
-the destination once boundary-biased derivation proves equal-or-better
-per family; a schema constructor landing does not by itself require
-replacing that family with derived generation.]
-
-A derived strategy for a conjunction (`And`, `All`) MUST exist only
-when every operand is a pure filter, mirroring the schema-composition
-gate: a conjunction strategy validates candidates against individual
-operands, and a canonicalising operand can rewrite a validated
-candidate out of another operand's set, making the derived strategy
-emit inadmissible values. Absence of the impl is the required
-behaviour — the unsound derivation MUST be unrepresentable, not
-guarded at runtime. Disjunction strategies (`Or`, `Any`) carry no such
-restriction: their samples are re-narrowed by the composed rule at
-construction, so acceptance, not fixpoint stability, is the
-obligation. [Amended 2026-07-11: codified from an adversarial-review
-finding — the conjunction strategies originally lacked the purity
-bound their schema counterparts carried, and shipped canonicalising
-operands made them emit rejected values.]
-
-For rules with no structural description (opaque custom `refine`,
-contextual opacity), the library MUST NOT emit a default `Arbitrary`
-impl that uses rejection sampling. Users MAY provide a hand-written
-strategy; in its absence, the corresponding refined type does NOT
-implement `Arbitrary`. The library MUST NOT block manual
-implementations.
-
-[Amended 2026-06-14: `record!` product relations are the explicit
-exception. A generated record strategy MAY generate the field product
-from the fields' own `Arbitrary` implementations and filter through the
-joint rule, because Rust cannot derive an admissible-by-construction
-strategy for an arbitrary relation over multiple fields. This filtering
-MUST remain visible in the macro documentation and is confined to the
-generated record strategy; downstream tests still receive only
-admissible records and do not use `prop_assume!`.]
-
-### 5.12. Bidirectional Codecs
-
-When a rule is a pure predicate (it does not canonicalise), the
-library's encode direction MUST be the identity on the inner value.
-When a rule canonicalises, the encode direction MUST return the
-canonical inner value unchanged.
-
-The round-trip law is: for every refined value `x`,
-`decode(encode(x)) = Ok(x)`. This holds because the canonical form is
-stable under re-narrowing: `R::refine(x.inner) = Ok(x.inner)` for
-every refined value `x`, by the soundness obligation and the
-canonicalisation idempotence required by Section 5.14.
-
-For raw inputs whose canonicalisation is non-trivial, the dual
-direction `decode(raw)` and `decode(encode(decode(raw)))` MUST agree
-— i.e. canonicalisation is idempotent on raw inputs that admit
-canonical forms.
-
-The bidirectional codec story is REQUIRED for the `serde` integration
-(`Serialize` MUST be derivable transparently from the inner value's
-`Serialize`) and OPTIONAL for ad-hoc encode/decode pairs.
-
-When a serialization format cannot represent part of a rule's admitted
-set (JSON has no non-finite floats, so `NotNan`'s admitted infinities
-serialize as `null`), the round-trip law is scoped to the
-format-representable subset, and the rule's documentation MUST name
-the formats for which the law fails and the narrower rule whose
-admitted set the format can carry (`Finite` for JSON). [Amended
-2026-07-11: codified from an adversarial-review finding.]
-
-### 5.13. Bounded Inputs
-
-Inputs that flow through the narrowing morphism MUST be subject to the
-bounds declared by the rule's schema. The library MUST NOT accept an
-input whose size or shape exceeds the rule's declared bound; doing so
-MUST result in a typed rejection, not silent truncation.
-
-This requirement applies recursively: a rule that narrows a collection
-MUST enforce both the collection's length bound and the per-element
-rule's bound.
-
-When construction canonicalises, a declared size bound applies to the
-**canonical carried form** on every construction path — not only to
-the raw ingress form. A canonicalisation that expands its input
-(percent-encoding, punycode) can otherwise carry a value over the
-declared bound, and the serialized canonical form would be rejected by
-the type's own deserializer, breaking the Section 5.12 round-trip law.
-A pre-parse cap on raw ingress MAY additionally exist as a
-resource-exhaustion guard (Section 7), but it does not discharge this
-requirement. [Amended 2026-07-11: codified from an adversarial-review
-finding — the HTTP URL cap originally ran only on raw ingress.]
-
-### 5.14. Testability
-
-The library MUST be testable without contacting any external service,
-network, or live database. Library-supplied rules MUST have property
-tests proving:
-
-- the narrowing morphism rejects inputs outside the admissible state
-  space and accepts inputs inside it;
-- the morphism is idempotent on admissible inputs (re-running narrows
-  to the same canonical form);
-- canonicalisation, where present, is deterministic (the same raw
-  input always produces the same canonical output);
-- implication edges, where declared, preserve admissibility.
-
-The macro MUST have trybuild-style tests for successful expansion over a
-representative set of refinement shapes, plus compile-failure tests for
-documented misuse cases (malformed pipeline, contradictory steps,
-references to undefined named steps).
-
-Production code MUST NOT contain test-only branches, test-only
-environment variables, or behaviour switches whose only purpose is to
-make tests pass.
+### 5.1. Core Narrowing and Carrier Model
+
+#### VS-CORE-01: Type Narrowing as Primary By-Value Morphism
+
+Every rule MUST define a narrowing morphism consuming its raw input by value
+and returning either an admissible (possibly canonicalised) value or a typed
+error. A rule MAY canonicalise multiple raw inputs onto a single canonical
+representative, MUST NOT widen the state space, and MUST satisfy:
+
+1. **Soundness**: whenever narrowing succeeds with `y`, `y ∈ carried(R)` and
+   `y ∈ adm(R)`.
+2. **Idempotence on carried values**: for every `y ∈ carried(R)`, re-running
+   narrowing on `y` MUST succeed and return a value with the same logical view
+   as `y`. Compositions that could break whole-pipeline idempotence (such as a
+   length predicate followed by a length-changing canonicaliser) MUST be
+   rejected statically unless a cross-operand fixed-point law is proved.
+3. **Determinism**: identical raw inputs MUST yield identical logical
+   canonical outputs or identical logical rejection outcomes.
+
+Pure-predicate rules (whose narrowing leaves the input unchanged on every
+admissible input) MUST be distinguished from canonicalising rules so derived
+algebra, composition, and generators can rely on value preservation.
+
+#### VS-CORE-02: Single Construction Path, Sealing, and Persistence
+
+A refined carrier MUST be constructible externally ONLY through `try_new` (or
+its named domain delegate) and through sound proof-preserving operations
+(verified upcasting, checked in-place mutation that preserves the invariant,
+or compile-time constructors whose checks match `try_new`).
+
+- The inner value MUST be encapsulated privately; public APIs MUST NOT expose
+  an unchecked mutable reference to it.
+- `into_inner` MUST be proof-erasing in the ordinary Rust type system:
+  reconstructing a refined carrier from an extracted raw value requires
+  re-running `try_new`.
+- Existence of a refined value IS the proof; the library MUST NOT introduce a
+  separate `Witness` token paired alongside raw values.
+- Infallible public constructors MUST NOT exist for rules whose narrowing can
+  fail, and proof-only preconditions erased under ordinary `cargo` MUST NOT
+  be exposed as public unchecked construction or upcast shortcuts.
+- Persistent invariants hold unconditionally for immutable-through-`&self`
+  built-in carriers (integers, floats, strings, containers of stable carriers,
+  and refined types). Consumer-defined carriers and transparent wrappers over
+  foreign types (`VS-CORE-04`) carry an explicit **conditional persistence
+  contract**: callers MUST NOT wrap interior-mutability types (such as `Cell`
+  or `RefCell`) or implement lawless `Clone` if they rely on post-construction
+  invariant persistence.
+
+#### VS-CORE-03: Zero-Cost Transparent Layout
+
+The unconditional refined carrier MUST have identical memory layout,
+alignment, and niche optimisations to its raw inner type `T`. Rule identity
+markers MUST be zero-sized and MUST NOT impose drop-check or auto-trait
+obligations on the carrier. Accessing the inner value MUST incur zero runtime
+re-validation, bookkeeping, or indirection, and `const` read access MUST be
+preserved. The borrowed contextual carrier (`VS-API-05`) MUST likewise be
+zero-sized over its environment reference; only the owned contextual carrier
+MAY store the environment value explicitly.
+
+#### VS-CORE-04: Non-`'static` Carrier Generality
+
+The core rule abstraction, refined carrier, proof-preserving transformations
+(`try_map`), and string/collection rules (including uniqueness and ordering
+rules over borrowed elements) MUST NOT require `T: 'static` unless a specific
+downstream integration (such as owned deserialization, schema storage, or
+property generation) inherently requires it. Borrowed carriers such as
+`Refined<&str, R>` and `Refined<Vec<&str>, R>` MUST be first-class. For
+third-party foreign carrier types that the core crate cannot directly cover
+with local persistence traits, the library MUST provide a zero-cost
+transparent opt-in wrapper so consumers can still refine foreign carriers and
+collections of foreign elements cleanly.
+
+#### VS-CORE-05: Per-Rule Structured Typed Errors
+
+Every rule MUST declare a structured associated error type distinguishing each
+specific failure mode (bounds violation, bad character offset, bad element
+index, bad key, non-finite float, etc.) with enough data for callers to branch
+or format actionable diagnostics. Stringified single-variant errors are NOT
+RECOMMENDED for library-supplied rules. Named domain types MUST expose their
+domain error type in the same module so callers never need to name the inner
+rule type.
+
+#### VS-CORE-06: Bidirectional Codecs and Deserialization Gating
+
+Every deserialization path exposed by `vs` MUST enforce the exact admissible
+set of `try_new`; no wire input MAY construct a refined value without obeying
+the rule. Serialization MUST emit the canonical inner value directly so
+refined values are wire-transparent.
+
+For every format capable of representing the rule's carried set, under the
+carrier's defined round-trip equivalence (structural `==` for `Eq` carriers,
+and IEEE-754 total bit/class equivalence for float rules admitting `NaN` such
+as `NotInfinite`):
+
+1. **Round-trip law**: for every refined value `x`, `decode(encode(x))` MUST
+   succeed and yield a value equivalent to `x`.
+2. **Ingress canonicalisation stability**: for every admissible raw input `r`,
+   `decode(encode(decode(r)))` MUST agree with `decode(r)`.
+
+Where an external wire format cannot represent part of a rule's carried set
+(for example, JSON cannot represent `NaN` or `±inf`), documentation MUST state
+the representable subset, identify the stricter rule (`Finite`) that
+round-trips unconditionally, and note any codec configuration required for
+exact numeric recovery (such as `serde_json`'s `float_roundtrip` feature for
+exact `f64` recovery).
+
+#### VS-CORE-07: Bounded Inputs and Carried-Form Enforcement
+
+Inputs crossing a bounded rule MUST be rejected with a typed error when they
+exceed declared bounds; the library MUST NOT silently truncate domain values
+to fit a bound. Bounds MUST apply recursively to collections and maps (both
+container cardinality and element/entry rules).
+
+When a rule canonicalises in a way that can expand representation size (such
+as URL percent-encoding or punycode), declared size bounds MUST be enforced on
+the **canonical carried form** on every construction path, not merely on raw
+ingress, so carried values always satisfy the round-trip law (`VS-CORE-06`). A
+separate pre-parse cap on raw ingress MAY additionally guard against resource
+exhaustion (`VS-TCB-02`).
+
+### 5.2. Verus-First Formal Verification
+
+#### VS-VERUS-01: Single-Source-of-Truth Dual Compilation
+
+The exact same executable Rust codebase MUST compile cleanly under ordinary
+`cargo` (with zero runtime verification overhead) AND verify under Verus on
+the pinned stable Rust toolchain without nightly compiler features. The
+library MUST NOT maintain separate unlinked "model" or "shadow" copies of
+executable rule logic for proof purposes. Verification tooling MUST isolate
+verification artifacts from ordinary build outputs and MUST fail if zero
+project-owned bodies are verified.
+
+#### VS-VERUS-02: Machine-Checked Algebraic Rule Laws
+
+Every rule in the verified fragment MUST carry a formal Verus specification
+defining its well-formedness, admissibility predicate, canonicalisation
+function over abstract views, exact carried set, and deterministic rejection
+outcome.
+
+Algebraic properties that were previously unchecked human marker traits MUST
+be discharged as machine-checked proofs in the verified fragment:
+
+- **Pure filter law**: admissible inputs pass unchanged and
+  `carried(R) == adm(R)`.
+- **Implication law**: every valid implication edge proves the three-part
+  subtyping contract (`adm(S) ⊆ adm(W)`, `carried(S) ⊆ carried(W)`, and no
+  observable divergence from skipping `W`'s narrowing) under an explicit
+  edge-validity precondition.
+- **Transformer stability and preservation**: stability under trimming, ASCII
+  case folding, and element mapping, plus preservation of canonical output
+  under inner rules, are proved rather than assumed.
+- **Whitespace rejection**: predicates claiming to reject trim whitespace
+  prove that every Unicode whitespace scalar is rejected.
+- **Closed-set bijection**: wire strings and enum variants are proved to form
+  a non-empty total bijection linked pointwise to the executable lookup table.
+- **Error mapping soundness**: partial error mappers prove every reachable
+  source error maps deterministically and no excluded branch is reachable.
+- **Schema exactness**: verified structural schema providers prove that their
+  schema denotation equals `carried(R)`.
+
+#### VS-VERUS-03: Maximally Tight Generated Domain Invariants
+
+Generated named domain types and constructors MUST deliver four tightness
+guarantees to Verus callers:
+
+1. **Exact carried-set invariant**: the generated type invariant MUST
+   characterize the exact carried set `carried(R)` — including fixed-point
+   canonicality for canonicalisers — never a weakened over-approximation.
+2. **Biconditional deterministic constructor contracts**: `try_new` MUST prove
+   zero slack on both outcomes: `Ok(v)` holds if and only if the input is
+   admissible and `v` equals its exact canonical output; each `Err(variant)`
+   holds if and only if its exact failure condition triggered according to the
+   rule's deterministic short-circuit order, including exact offending offsets
+   or indices where carried.
+3. **Derived secondary facts and subtyping ergonomics**: generated
+   specifications MUST expose tight derived facts (such as byte-length
+   equality with character length for ASCII strings), emit coherent executable
+   and specification predicates from a single product-record declaration, and
+   support zero-check subtyping bridges between domain types within the
+   supported implication fragment without bypassing ordinary Rust sealing.
+4. **Solver-friendly specifications**: for declarations written in the
+   supported structured rule grammar, macros MUST emit flat, directly usable
+   Verus specifications without deep nested generic trait unfolding; for
+   opaque aliases or user-defined custom rules, macros MUST emit sound
+   projected specifications with explicit reveal/helper lemmas.
+
+#### VS-VERUS-04: Strict Proof Hygiene for Verified Code
+
+Across all verified library code and macro-generated domain code outside the
+explicitly audited TCB (`VS-TCB-01`), the implementation MUST enforce:
+
+- zero `admit()`, zero `assume()`, zero unverified `axiom` declarations, and
+  zero `assume_specification` or `external*` bypasses;
+- zero `unsafe` code anywhere in the workspace;
+- zero reachable panics and zero unproved `unreachable!()` invocations;
+- zero unchecked narrowing integer casts;
+- zero unchecked algebraic marker traits;
+- zero carrier construction outside verified blocks.
+
+Hygiene enforcement MUST audit syntax structurally (not merely substring
+matching) and MUST cover all claimed verified features and representative
+consumer macro expansions.
+
+#### VS-VERUS-05: Proof-Verified Dead-Arm Elimination
+
+Domain error mapping in declarative refinement declarations MUST eliminate the
+silent-panic footgun of hand-asserted unreachable arms for verified builds.
+When a consumer runs Verus verification, every arm declared unreachable MUST
+be proved genuinely dead code from the rule's exact error specification (or
+avoided via minimal error types). Catch-all wildcards (`_`) in explicit
+residual lists MUST remain rejected at compile time in both ordinary and
+verified builds, and partial mappers MUST NOT expose a public ordinary-Rust
+entry point that lets callers pass forged source errors into an unreachable
+branch. Documentation MUST explicitly state that static panic absence for
+residual arms is discharged by Verus verification of the consumer crate.
+
+### 5.3. Self-Hosted Stratified Invariants
+
+#### VS-SELF-01: Self-Hosted Internal Bounds and Character Sets
+
+Internal length bounds (`lo <= hi`), character ranges (`lo <= hi`), and
+character sets MUST be built using `vs`'s own verified carriers so invalid or
+non-canonical states cannot exist. Character sets MUST enforce non-empty,
+sorted, strictly separated canonical ranges across the Unicode scalar universe
+(correctly merging across the surrogate gap `U+D7FF`/`U+E000`), with proved
+exact, confluent set operations and panic-free complement sampling.
+
+#### VS-SELF-02: Self-Hosted Regime-Typed Canonical Schema
+
+Internal schema representations MUST enforce structural validity (`I_repr = ∅`)
+for scalar intervals (making cross-regime float/integer mixing and inverted
+endpoints unrepresentable via sealed regime-typed payloads), canonical branch
+lists for unions and intersections (cardinality `>= 2`, strictly sorted,
+distinct, flat with respect to branch kind), and non-empty distinct enumerated
+label sets. Algebraic schema operations MUST be total and panic-free,
+representing empty intersections explicitly rather than panicking.
+
+#### VS-SELF-03: Self-Hosted Constructive Maps, Diagnostics, and Profiles
+
+`TotalMap` MUST enforce exact key-set cardinality and total lookup backed by
+the verified `ClosedSet` bijection rather than linear search, with panic-free
+infallible lookup proved for Verus-verified closed sets (including
+macro-generated enums) alongside a checked fallible lookup for unverified
+hand-written closed sets. `ClosedSetError` MUST carry its bounded
+offending-input snippet in a verified length-bounded string carrier rather
+than an unconstrained string guarded only by comments. Property-test sizing
+profiles (`SizeProfile`) and non-empty collection accessors (`first`, `last`,
+`split_first`) MUST derive their totality from verified invariants rather than
+unchecked indexing.
+
+#### VS-SELF-04: Acyclic Stratification of Core and Self-Hosted Code
+
+Self-hosting MUST maintain a strictly acyclic module-dependency graph from
+verified foundations through primitives, self-hosted algebra, macro codegen,
+and external boundary adapters. No lower module layer MAY import a higher
+module layer. Where macros emit optional feature-gated glue referencing
+higher-layer traits, the architecture MUST clearly separate static crate/
+module dependencies from macro-expansion target dependencies.
+
+### 5.4. Library-Supplied Primitives
+
+#### VS-PRIM-01: Numeric Primitives and Finite Indices
+
+The library MUST supply numeric bound rules over signed and unsigned integer
+carriers (`Within`, `AtLeast`, `AtMost`, `GreaterThan`, `LessThan`, `EqualTo`,
+plus aliases `NotEqualTo`, `NonZero`, `Positive`, `Negative`) with
+compile-time rejection of empty ranges and carrier-width violations (such as
+bounds outside `u8`'s representable range or impossible strict bounds) plus
+`const`-capable construction where applicable.
+
+The library MUST also supply `usize`-native finite indices (`IndexBelow<N>`,
+rejecting `N == 0` at compile time) with proof-preserving `checked_add` and
+`checked_sub` and direct Fin-like indexing (`get_from` and `get_mut_from`) on
+fixed-size arrays `[T; N]` whose bounds safety is proved statically by Verus
+with zero panics.
+
+#### VS-PRIM-02: Floating-Point and Fixed-Point Decimal Primitives
+
+The library MUST supply floating-point rules (`NotNan`, `NotInfinite`,
+`Finite`, and rational-encoded closed range rules) over `f32`/`f64`, rejecting
+non-positive denominators or inverted ranges at compile time.
+
+Behind an optional feature, the library MUST supply fixed-point decimal rules
+(`DecimalPositive`, `DecimalScale`, `DecimalPrecision`, `DecimalInRange`) with
+compile-time bound validation.
+
+#### VS-PRIM-03: String Grammar and Canonicalising Transformers
+
+The library MUST supply carrier-generic string validation rules (`LenChars`,
+`LenBytes`, `NonEmpty`, `EachChar`, `FirstChar`) supporting owned and borrowed
+string carriers, a composable `CharPredicate` suite (ASCII classes, identifier
+classes, non-control, character combinators, dep-free printable line/multiline
+classes, plus optional hex and full Unicode printable classes), fixed-length
+hex rules, bounded text aliases (`BoundedLine`, `BoundedText`), and explicit
+canonicalising transformers (`Trim`, `AsciiLowercase`, `AsciiUppercase`).
+
+Transformers MUST normalize before delegating to their inner rule, MUST
+preserve whole-pipeline idempotence (`VS-CORE-01`), and MUST require proved
+stability laws (`VS-VERUS-02`) whenever derived strategies or algebraic
+rewrites rely on invariance.
+
+#### VS-PRIM-04: Collection and Map Primitives
+
+The library MUST supply rules over `Vec<T>` (`LenItems`, `AllItems`,
+`UniqueByKey`, `Distinct`, `Sorted`, `NoneOf`, `AnyOf`) together with
+proof-preserving operations (`map_items` for length-preserving rules, in-place
+`&mut self` `try_push` and all-or-nothing `try_extend` returning the full
+rejected payload on capacity overflow while preserving the original receiver
+and separating allocation failure from domain-bound overflow, and total
+`first`/`last`/`split_first` when `MIN >= 1`).
+
+The library MUST supply rules over `BTreeMap<K, V>` (`LenEntries`, `AllKeys`
+restricted to pure filters to prevent key-collision data loss, and
+`AllValues` permitting value canonicalisation).
+
+Documentation MUST clearly contrast `AllItems<R>` (flat `Vec<T>` storage where
+iteration yields `&T`) against `Vec<Refined<T, R>>` (which preserves
+per-element proofs across iteration and extraction).
+
+#### VS-PRIM-05: Temporal, Network, Path, URL, and Pattern Primitives
+
+The library MUST supply:
+
+- `Duration` range rules (`DurationAtLeast`, `DurationAtMost`,
+  `DurationInRange`) over `core::time::Duration` without external
+  dependencies;
+- network address rules (`NonLoopback`, `NonUnspecified`, `NonMulticast`,
+  `HostPort`) over `core::net::{IpAddr, SocketAddr}` without external
+  dependencies;
+- portable forward-slash sandbox-relative path validation (`RelativePath`,
+  checking empty input, then embedded backslashes and control characters
+  including NUL with exact byte offsets, then absolute/drive/UNC roots, then
+  left-to-right `/` segments rejecting `..` traversal and empty segments while
+  preserving `.` acceptance);
+- behind optional features: calendar `Date*` and UTC `DateTime*` range rules
+  (preserving full sub-second instant ordering including leap seconds against
+  whole-second bounds), parsed `HttpUrl` carrier with fixed request-URL policy
+  and carried-form length cap, and whole-string regular-expression `Pattern`
+  matching with compile-time pattern validation on stable Rust.
+
+#### VS-PRIM-06: Constructive Closed Sets and Total Maps
+
+The library MUST supply constructive closed-set parsing driven by a single
+declared injective wire-string-to-variant table, providing lossless
+parse/format, bounded diagnostic errors, table verification helpers for
+hand-written impls, wire codecs, and admissible/reject property generators.
+
+The library MUST supply `TotalMap<K, V>` for total functions from a closed key
+set to `V`: construction MUST accept exactly one entry per member and reject
+missing or duplicate keys; infallible lookup and indexing MUST be total and
+proved panic-free for verified closed sets (with checked lookup available for
+unverified hand-written closed sets); `map`, `zip`, and pointwise `PartialOrd`
+MUST preserve totality without revalidation; wire ingress MUST enforce the
+same bijection.
+
+Enum-side subset markers over an existing foreign enum remain deferred until a
+consumer hits overlapping subsets whose per-subset local enums explode
+combinatorially.
+
+### 5.5. Composition, Subtyping, and Declarative Declarations
+
+#### VS-API-01: Homogeneous and Heterogeneous Composition Operators
+
+The library MUST provide binary (`And`, `Or`, `Not`, `Xor`, `MapErr`) and
+n-ary tuple (`All`, `Any`, arities 2..=8) composition operators keeping error
+surfaces flat where operands share an error type, subject to whole-pipeline
+idempotence constraints (`VS-CORE-01`).
+
+The library MUST also provide **heterogeneous-error composition** so rules
+with distinct error types or distinct error type parameters — notably
+collection cardinality rules composed with element rules, and map entry-count
+rules composed with key and value rules — compose cleanly without manual
+boilerplate or Rust trait-coherence conflicts.
+
+#### VS-API-02: Implication, Single-Sided Weakening, and Verified Subtyping
+
+The library MUST support zero-cost, proof-preserving upcasting (`weaken`) for
+library-proved implication edges without re-running either rule's narrowing
+morphism and without permitting unsound upcasts in ordinary non-Verus Rust
+builds.
+
+- Library-supplied implication edges MUST cover standard range, length,
+  element, and cross-shape numeric narrowings (`GreaterThan<A>` to
+  `AtLeast<B>` where `B <= A + 1` and the target bound lies within the
+  carrier's representable range) with compile-time side-condition enforcement.
+- Conjunctions MUST support **single-sided weakening and projection**
+  (`weaken_left`, `weaken_right`, `project_left`, `project_right`) under
+  proved minimal preconditions.
+- Zero-check `weaken` MUST be restricted to library-proved edges sealed across
+  the full `(source, carrier, target)` triple so ordinary non-Verus crates
+  cannot forge invalid upcasts. User-defined implications between custom rules
+  MUST route through a sound `try_weaken` bridge that re-validates in ordinary
+  Rust while Verus callers can prove it always returns `Ok` from their
+  implication proof.
+- Domain types generated from macros MUST expose sound cross-module subtyping
+  bridges built over proof-carrying refined carriers for library-proved edges
+  (and `try_weaken` bridges for custom user rules).
+
+#### VS-API-03: Declarative Domain Type and Record Macros
+
+From a single declaration, macros MUST generate every artifact a named domain
+type needs:
+
+- a refinement declaration macro generating the sealed newtype, typed error
+  enum with `Display`/`Error` and single-determinant error mapper, `try_new`
+  (plus `const` constructor forwarding where supported), `as_inner`,
+  `into_inner`, `AsRef<Inner>`, concrete `TryFrom<Inner>`, opt-in `Display`,
+  `serde` and `proptest` forwarding, declared implication bridges, and
+  tight Verus specifications (`VS-VERUS-03`);
+- a product-record macro generating a sealed cross-field carrier over named
+  fields, joint exec + Verus spec rule, flat `serde` codec rejecting
+  unknown/duplicate/missing fields, and documented filtered `Arbitrary`
+  strategy;
+- a closed-set declaration macro generating the enum, injective table,
+  bijection proof, parse/format, and codec from one declaration list;
+- codec helper macros (`deserialize_rule!`, `serialize_flat!`) for
+  hand-written rules and newtypes.
+
+Type-level rule composition IS the ordered narrowing pipeline; no secondary
+macro step DSL is required. Hand-written `Rule` implementations MUST remain
+supported as an explicit escape hatch visibly distinguishable at compile time
+from schema-bearing compositions.
+
+#### VS-API-04: Compile-Time Literal Helper Macros
+
+The library MUST provide compile-time validated literal helper macros for
+encoded const-generic and pattern rules (`duration!`, `date!`, `float_range!`,
+`decimal!`, and `define_pattern!`) so consumers never hand-compute nanosecond
+counts, CE day offsets, scaled mantissas, or unvalidated regex strings, while
+remaining 100% compatible with pinned stable Rust and Verus. Open-ended range
+syntax MUST be offered only for rule families that provide one-sided bound
+rules.
+
+#### VS-API-05: Contextual Rules (Deferred Normative Contract)
+
+When an active consumer requires an invariant dependent on a runtime
+environment, `vs` MUST provide a contextual rule companion distinguishing:
+
+- a **borrowed** carrier carrying a zero-sized lifetime tie to `&'a Env`
+  (honouring `VS-CORE-03`, valid while the relevant environment state cannot
+  mutate through shared references); and
+- an **owned** carrier storing the environment value as an explicit
+  construction-time snapshot.
+
+Contextual rules remain deliberately deferred until a real consumer adoption
+triggers them, avoiding speculative API surface.
+
+### 5.6. Schema Reflection and Property Generation
+
+#### VS-SCH-01: Reflectable Canonical Schema with Proved Exactness
+
+Every library-supplied rule with an expressible structural vocabulary MUST
+expose a runtime-introspectable canonical `Schema` value unless a rule
+family's schema integration is explicitly documented as absent/frozen (for
+example, non-expressible network classifiers, opaque WHATWG URL parsing, or
+frozen `IndexBelow`).
+
+The schema surface MUST support:
+
+- boundary matrices and executable-vs-schema cross-checks;
+- residual-state reporting that visibly distinguishes opaque hand-written
+  rules from structured rules;
+- human-readable rule descriptions;
+- sound structural equality and ordering on canonical forms;
+- explicit representation of empty intersections.
+
+In the verified fragment, `SchemaRule` MUST carry a formal proof of
+denotational exactness (`⟦schema()⟧ = carried(R)`) over a well-typed value
+denotation, eliminating the need for an external Lean export pipeline to
+validate schema fusion or rule-to-schema correspondence. Any TCB regex schema
+node MUST be explicitly documented as uninterpreted rather than SMT-proved.
+
+#### VS-SCH-02: Property Generation and Future Schema Exports
+
+When property-testing integration is enabled, every refined type whose rule
+supports generation MUST expose an `ArbitraryRule` strategy; any strategy
+emitting an inadmissible value MUST surface as an immediate test-time defect
+rather than silent discard.
+
+- Inhabited primitive rules MUST provide constructive
+  admissible-by-construction generators (with optional sizing profiles such as
+  `profiled_refined`). Primitive rules whose runtime parameter admits an empty
+  set (such as an unsatisfiable regex `\b\B` or an always-false `AnyOf<P>`
+  predicate) cannot emit an inhabitant and MUST either omit constructive
+  generation or surface failure loudly rather than looping silently.
+- Conjunction strategies MUST be statically restricted to pure-filter operands
+  so canonicalising operands cannot produce unsound generators; bounded
+  cross-filtering is permitted for pure conjunctions and MUST fail loudly on
+  empty/uninhabitable intersections.
+- Opaque custom rules MUST NOT receive a default rejection-sampling
+  `Arbitrary` impl, and manual user impls MUST NOT be blocked.
+- Product-record relations are the single documented cross-field exception
+  where independent field generation filtered through the joint rule is
+  permitted.
+
+Schema-driven property generation (replacing per-rule hand-written generators
+once boundary bias proves equal-or-better per family) and external schema
+exports (SQL `CHECK` constraints, JSON Schema / `schemars`, `sqlx`,
+`quickcheck`) MUST be derivable from `Schema` when consumer demand triggers
+them.
+
+### 5.7. Trust Boundary, Security, and Verification Policy
+
+#### VS-TCB-01: Honest, Minimal, Auditable Trusted Computing Base
+
+Every component Verus cannot discharge directly MUST sit behind an explicit,
+minimal, audited TCB inventory documented in the project's verification guide:
+
+- minimal language/stdlib specification bridges (such as zero-sized variance
+  markers, unwind-safe stdlib wrappers, compile-time const-validation hooks,
+  and stdlib types lacking `vstd` contracts);
+- external domain parsers and non-SMT-friendly libraries (`url`, `regex`,
+  `chrono`, `rust_decimal`, `unicode-general-category`, IEEE-754 float
+  arithmetic beyond bit-level classification, `serde`, `proptest`);
+- the Rust compiler, Verus verifier, Z3 solver, and `vstd` standard library.
+
+Within any TCB-adjacent rule, every check that *is* SMT-amenable (such as byte
+length caps on raw and canonical URL strings, distinct-key streaming state
+machines, and integer range comparisons) MUST be verified outside the TCB.
+Verification reports MUST never claim proofs for TCB bodies or unverified
+feature configurations.
+
+#### VS-TCB-02: Security and Resource-Exhaustion Boundary
+
+`vs` sits at its consumers' security boundary: untrusted bytes enter `try_new`
+and `Deserialize`; trusted values flow everywhere else.
+
+- Pathological inputs (huge strings, over-long sequences and maps, duplicate
+  keys under duplicate-forbidding rules, malformed syntax) MUST yield typed
+  rejections — never panics, hangs, or aborts (subject to Rust's global
+  allocator contract, under which an allocator may abort on exhaustion before
+  reporting an allocation error); unbounded pre-allocation is avoided for
+  cardinality-bounded rules directly and for compositions placing the
+  cardinality bound as the leading operand.
+- Bounded collection and map deserialization MUST enforce upper bounds while
+  streaming from the wire (for cardinality-bounded rules directly and for
+  compositions placing the cardinality bound as the leading operand;
+  compositions placing an unbounded element rule first are documented as
+  non-streaming), preserving exact map duplicate-key semantics (last-wins
+  distinct-key count for `LenEntries`, where repeated keys within the
+  distinct-key bound succeed while exceeding `MAX` distinct keys rejects;
+  hard duplicate rejection for `TotalMap`) while clearly documenting
+  transport-level byte and nesting limits that remain the caller's
+  responsibility.
+- Deserialization MUST NEVER interpret or execute rules supplied dynamically
+  from untrusted runtime input.
+- Rules MUST NOT silently apply meaning-altering canonicalisation unless the
+  caller explicitly includes a canonicalising transformer in the rule pipeline.
+
+#### VS-TEST-01: Offline Testability and Zero Test-Only Production Code
+
+All unit tests, property tests, doctests, compile-fail tests, Verus proofs,
+coverage checks, and mutation tests MUST execute completely offline once
+pinned dependencies and toolchains are provisioned, without contacting any
+external service, network, or live database. Every library-supplied rule MUST
+be backed by boundary tests, property tests (or stronger Verus proofs covering
+admissibility, idempotence, determinism, and implication soundness),
+admit/reject doctests, and compile-fail tests for every compile-time gate.
+Production code MUST NOT contain test-only branches, test-only environment
+variables, or test-only behavioural switches.
+
+#### VS-GATE-01: Project Quality, Coverage, Lint, and Documentation Policy
+
+As a project-wide engineering policy enforced by local and CI gates:
+
+- Workspace lints MUST forbid `unsafe` code, deny compiler/rustdoc warnings,
+  and enforce strict Clippy groups with explicit per-site `#[expect]`
+  rationales for any verified exception.
+- Automated verification gates MUST run Verus across every feature claiming
+  proofs, plus downstream consumer macro fixtures and negative fail-to-verify
+  tests.
+- Automated coverage gates MUST enforce 100% region, function, line, and
+  branch coverage over non-proc-macro library code using a toolchain
+  compatible with the package MSRV, complemented by scheduled mutation testing.
+- User-facing documentation (`README.md`, `IDEA.md`, `ARCHITECTURE.md`,
+  verification inventory, and practitioner skill guides) MUST remain
+  synchronized with every shipped rule family and feature.
 
 ## 6. Non-Goals
 
-Whittle is not:
+- **VS-NG-01**: `vs` is NOT a runtime symbolic constraint solver or theorem
+  prover executing inside consumer binaries (Verus verification runs purely at
+  development/CI time).
+- **VS-NG-02**: `vs` is NOT a replacement for nominal-only newtypes that
+  enforce no invariant (such as `branded`).
+- **VS-NG-03**: `vs` is NOT a wrapper around invariants the Rust standard
+  library already enforces via constructive smart-constructor types (such as
+  `NonZeroU16`, though numeric rules MAY still narrow such carriers further
+  where a tighter bound adds genuine state-space reduction).
+- **VS-NG-04**: `vs` is NOT an HTTP framework, wire format, ORM, or database
+  adapter beyond narrow opt-in boundary codecs and schema exports.
+- **VS-NG-05**: `vs` is NOT a general-purpose effect system (contextual rules
+  cover one bounded case).
+- **VS-NG-06**: `vs` is NOT an unbounded derive macro for arbitrary user trait
+  synthesis.
+- **VS-NG-07**: `vs` is NOT a standalone benchmarking framework (though
+  zero-cost layout remains an enforced requirement under `VS-CORE-03`).
 
-- a compiler-assisted refinement-type system in the Liquid Haskell,
-  F\*, or Dafny sense;
-- a runtime symbolic theorem prover or constraint solver;
-- a replacement for every Rust newtype (newtypes whose only purpose
-  is nominal distinction without validation, like `branded`'s use
-  case, are explicitly out of scope);
-- a wrapper for invariants the standard library already proves with
-  a smart-constructor type (`NonZeroU16` and kin): `Refined` is for
-  invariants the standard library cannot express [Amended
-  2026-06-11: added from dogfooding evidence — wrapping a stdlib
-  smart-constructor type in `Refined<_, Within<…>>` added proof
-  surface and unreachable bridges without shrinking the state
-  space];
-- a serialization format, an HTTP framework, a database adapter, or
-  any other ecosystem layer above the narrowing boundary;
-- a context-passing effect system (the contextual-rule story handles
-  one narrow case; full effect tracking is not in scope);
-- a derive macro for unbounded user-supplied trait derivations;
-- a benchmarking harness for refined-value performance, even though
-  the zero-cost layout claim implies benchmark obligations on the
-  implementation.
+## 7. References
 
-Future extensions MAY include some of these capabilities only when the
-architecture document explicitly admits them in a later milestone.
+### 7.1. Normative References
 
-## 7. Reliability and Security Considerations
-
-The primary reliability concerns are: silent acceptance of an
-invariant-violating value through a deserialization path that bypassed
-the rule; silent canonicalisation that changes a value's meaning
-("trim a leading space" applied to a case-sensitive identifier); a
-broken implication edge that converts a stronger refinement to a weaker
-one whose narrowing has not actually been satisfied; a contextual rule
-whose environment is not the environment the refined value will later
-be used against.
-
-The requirements in Section 5 are reliability requirements.
-Implementations that weaken them are not conformant with this document.
-
-Whittle sits at the security boundary of its consumers. Untrusted input
-crosses the constructor surface; trusted values cross every other
-surface. The constructor MUST therefore be robust against pathological
-inputs that exhaust resources (very long strings, deeply nested
-collections, unbounded enumeration). The library MUST surface
-resource-bound failures as typed rejection, not as panic, hang, or
-abort.
-
-Deserialization MUST NOT execute arbitrary user-supplied code as part
-of narrowing. The closure escape hatch admitted by Section 5.10 is a
-build-time concern, not a runtime one; the closure is part of the
-binary and is subject to ordinary Rust safety. Whittle MUST NOT provide
-a mechanism for evaluating rules supplied at runtime from untrusted
-sources.
-
-## 8. References
-
-### 8.1. Normative References
-
-[RFC2119] Bradner, S., "Key words for use in RFCs to Indicate
-Requirement Levels", BCP 14, RFC 2119, March 1997,
+[RFC2119] Bradner, S., "Key words for use in RFCs to Indicate Requirement
+Levels", BCP 14, RFC 2119, March 1997,
 <https://www.rfc-editor.org/rfc/rfc2119.html>.
 
-[RFC8174] Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC 2119
-Key Words", BCP 14, RFC 8174, May 2017,
+[RFC8174] Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key
+Words", BCP 14, RFC 8174, May 2017,
 <https://www.rfc-editor.org/rfc/rfc8174.html>.
 
-### 8.2. Informative References
+### 7.2. Informative References
 
-[RFC2026] Bradner, S., "The Internet Standards Process -- Revision 3",
-BCP 9, RFC 2026, October 1996,
-<https://www.rfc-editor.org/rfc/rfc2026.html>.
+[RFC2026] Bradner, S., "The Internet Standards Process -- Revision 3", BCP 9,
+RFC 2026, October 1996, <https://www.rfc-editor.org/rfc/rfc2026.html>.
 
-[RFC7322] Flanagan, H. and S. Ginoza, "RFC Style Guide", RFC 7322,
-September 2014, <https://www.rfc-editor.org/rfc/rfc7322.html>.
+[RFC7322] Flanagan, H. and S. Ginoza, "RFC Style Guide", RFC 7322, September
+2014, <https://www.rfc-editor.org/rfc/rfc7322.html>.
 
 [KING2019] King, A., "Parse, don't validate", November 2019,
 <https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/>.
 
+[VERUS] Lattuada, A. et al., "Verus: Verifying Rust Programs using Linear
+Ghost Types", OOPSLA 2023, <https://github.com/verus-lang/verus>.
+
 [REFINED] "refined: Rust refinement types",
 <https://crates.io/crates/refined>.
 
-[WITNESSED] "witnessed: Type-level witness wrapper for carrying
-validated invariants", <https://crates.io/crates/witnessed>.
+[WITNESSED] "witnessed: Type-level witness wrapper for carrying validated
+invariants", <https://crates.io/crates/witnessed>.
 
 [BRANDED] "branded: Branded types for Rust",
 <https://crates.io/crates/branded>.
 
-[EFFECT-SCHEMA] "Effect Schema: a TypeScript schema library with
-derived codecs, property generators, and JSON Schema",
+[EFFECT-SCHEMA] "Effect Schema: a TypeScript schema library with derived codecs,
+property generators, and JSON Schema",
 <https://effect.website/docs/schema/introduction/>.
 
-[LIQUID] Vazou, N. et al., "Liquid Haskell: refinement types for Haskell",
-<https://ucsd-progsys.github.io/liquidhaskell/>.
-
-[NUTYPE] "nutype: A proc-macro for creating newtypes with sanitization
-and validation",
-<https://crates.io/crates/nutype>.
+[NUTYPE] "nutype: A proc-macro for creating newtypes with sanitization and
+validation", <https://crates.io/crates/nutype>.
