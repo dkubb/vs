@@ -171,7 +171,7 @@ fn verify() -> Result<(), ScriptError> {
 
     // 5. Verify active verbatim Rust blocks from `docs/ARCHITECTURE.md` (staged
     //    as layers land: Layer 0 blocks `ARC-L0-01` and `ARC-L0-02` plus Layer 1
-    //    `ClosedSet` block `ARC-L1-04` active as of `L1-04a`).
+    //    `IndexBelow` (`ARC-L1-01`) and `ClosedSet` (`ARC-L1-04`) active as of `L1-01`).
     verify_architecture_blocks(&root, &verus, &target_dir)?;
 
     // 6. Verify separate downstream consumer fixture crate when present.
@@ -716,7 +716,7 @@ fn is_refined_type(ty: &verus_syn::Type) -> bool {
 
 /// Active `docs/ARCHITECTURE.md` sections whose verbatim Rust blocks are
 /// verified on every `scripts/verify` run (expanded as later layers land).
-const ACTIVE_ARCH_SECTIONS: &[&str] = &["ARC-L0-01", "ARC-L0-02", "ARC-L1-04"];
+const ACTIVE_ARCH_SECTIONS: &[&str] = &["ARC-L0-01", "ARC-L0-02", "ARC-L1-01", "ARC-L1-04"];
 
 /// Extract and Verus-verify the active verbatim Rust blocks in `docs/ARCHITECTURE.md`.
 fn verify_architecture_blocks(
@@ -729,9 +729,9 @@ fn verify_architecture_blocks(
         .into_iter()
         .filter(|b| ACTIVE_ARCH_SECTIONS.contains(&b.section.as_str()))
         .collect();
-    if active_blocks.len() < 5 {
+    if active_blocks.len() < 6 {
         return Err(io::Error::other(format!(
-            "expected at least 5 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-04) in docs/ARCHITECTURE.md, found {}",
+            "expected at least 6 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-01, ARC-L1-04) in docs/ARCHITECTURE.md, found {}",
             active_blocks.len()
         ))
         .into());
@@ -760,6 +760,63 @@ impl<R> RuleMarker<R> {
     pub(crate) const fn new() -> Self {
         Self(PhantomData)
     }
+}
+
+impl Model for usize {
+    type M = int;
+
+    open spec fn model(&self) -> int {
+        *self as int
+    }
+}
+
+impl StableModel for usize {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexError {
+    OutOfRange { value: usize },
+}
+
+impl Model for IndexError {
+    type M = Self;
+
+    open spec fn model(&self) -> Self {
+        *self
+    }
+}
+
+pub struct IndexBelow<const N: usize>;
+
+impl<const N: usize> SpecRule<usize> for IndexBelow<N> {
+    type Error = IndexError;
+
+    open spec fn rule_wf() -> bool {
+        N > 0
+    }
+
+    open spec fn is_pure_filter() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: int) -> bool {
+        0 <= raw && raw < N as int
+    }
+
+    open spec fn spec_canon(raw: int) -> int {
+        raw
+    }
+
+    open spec fn spec_carried(val: int) -> bool {
+        0 <= val && val < N as int
+    }
+
+    open spec fn spec_error(raw: int) -> IndexError {
+        IndexError::OutOfRange { value: raw as usize }
+    }
+
+    proof fn lemma_canon_carried(_raw: int) {}
+    proof fn lemma_carried_admits(_val: int) {}
+    proof fn lemma_carried_idempotent(_val: int) {}
 }
 
 } // verus!
@@ -949,6 +1006,7 @@ impl<T, R> Refined<T, R> {
         assert_eq!(blocks[1].section, "ARC-L1-04");
         assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L0-01"));
         assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L0-02"));
+        assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L1-01"));
         assert!(ACTIVE_ARCH_SECTIONS.contains(&"ARC-L1-04"));
     }
 }

@@ -34,14 +34,17 @@ pub use vstd as __vstd;
 
 pub use algebra::{CharRange, CharRangeError, LenBound, LenBoundError, SizeProfile, char_succ};
 pub use composition::{
-    All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Or, OrCompatible,
-    PipelineCompatible,
+    All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Not, Or, OrCompatible,
+    PipelineCompatible, Xor,
 };
 pub use kernel::{
     Check, Filter, Implies, Model, Opaque, PureFilter, Refined, Rejected, Rule, SpecRule,
     StableModel, VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd, unwrap_proved_some,
 };
-pub use primitive::{ClosedSet, ClosedSetTableError, verify_table};
+pub use primitive::{
+    AtLeast, AtMost, ClosedSet, ClosedSetTableError, EqualTo, GreaterThan, IndexBelow, IndexError,
+    LessThan, Negative, NonZero, NotEqualTo, Numeric, NumericError, Positive, Within, verify_table,
+};
 pub use trusted_std::Gate;
 
 /// Placeholder kernel crate name constant.

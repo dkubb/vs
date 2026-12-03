@@ -20,6 +20,7 @@
 use crate::kernel::laws::{PureFilter, Rejected, VerifiedErrorMapper};
 use crate::kernel::sealed::PureSealed;
 use crate::kernel::traits::{Model, Rule, SpecRule, StableModel, VerifiedClone};
+pub use crate::primitive::numeric::{Not, Xor};
 use crate::trusted_std::RuleMarker;
 use core::convert::Infallible;
 use vstd::prelude::*;
