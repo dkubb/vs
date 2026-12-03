@@ -189,6 +189,13 @@ tasks:
   git_branch: dkubb/add/spike-01-downstream-and-tt-matcher
   git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-01
   evidence: commit c5943b4ee451f166d5fe99f0bcf5fe6674bb32d4; just ci green (vs-core 210 verified/0 errors across 9 profiles + 7 verified Layer-0 arch blocks + tests/verus_downstream 85 verified/0 errors); just coverage 100% 4-axis (1041/1041 regions, 113/113 functions, 664/664 lines, 24/24 branches); standalone downstream build/clippy/test (3/3) pass; test_verify_gate.py 16/16 pass (5 type-protected seal/ctor controls, 3 two-stage proof-protected Verus controls, 1 policy-protected AST control).
+- id: BOOT-03
+  title: Port verify-gate and downstream negative controls from Python to Rust + nextest
+  description: 'IDs: VS-VERUS-04, VS-TEST-01, VS-GATE-01 | ARC-TC-01.\nReplace tests/test_verify_gate.py (and untracked tests/__pycache__) with a pure Rust integration test tests/verify_gate.rs (zero new dependencies, RAII temp dir helper, checked by cargo fmt and cargo clippy --all-targets) running all 16 verify-gate and downstream negative controls in parallel via cargo nextest. Mark subprocess fixture tests #[ignore = "verify-gate harness"] and add a just verify-gate recipe (cargo nextest run --test verify_gate --run-ignored only) plus update docs/verification.md and .github/workflows/ci.yml references.\nAcceptance: tests/test_verify_gate.py removed, just verify-gate passes all 16 tests via cargo nextest, just ci passes, and just coverage stays 100.00% on all 4 axes.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - SPIKE-01
 - id: SPIKE-02
   title: 'Spike: End-to-end Trim<String> and AllItems<Trim<_>> deep-model verification'
   description: |-
