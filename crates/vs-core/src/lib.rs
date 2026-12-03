@@ -96,9 +96,10 @@ pub mod trusted_std;
 pub use vstd as __vstd;
 
 pub use algebra::{
-    CharRange, CharRangeError, CharSet, CharSetError, LenBound, LenBoundError, MAX_CHAR_SET_RANGES,
-    NotStrictlySeparatedError, SizeProfile, StrictlySeparatedRanges, char_pred, char_succ,
-    is_strictly_separated,
+    CLOSED_SET_ERROR_MAX_CHARS, CharRange, CharRangeError, CharSet, CharSetError, ClosedSetError,
+    LenBound, LenBoundError, MAX_CHAR_SET_RANGES, NotStrictlySeparatedError, SizeProfile,
+    StrictlySeparatedRanges, TotalMap, TotalMapError, TotalMapIter, char_pred, char_succ,
+    is_strictly_separated, parse_closed_set, truncate_char_prefix,
 };
 pub use composition::{
     All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Not, Or, OrCompatible,

@@ -3,7 +3,7 @@
 
 pub mod closed_set_core;
 #[cfg(any(test, verus_only))]
-mod closed_set_witnesses;
+pub(crate) mod closed_set_witnesses;
 pub mod collection;
 #[cfg(any(test, verus_only))]
 mod collection_witnesses;

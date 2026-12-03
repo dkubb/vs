@@ -183,7 +183,7 @@ superseded `spike02_witnesses.rs` prototype):
   idempotence witnesses now execute against the production `AllItems` and
   `Trim` rules directly.
 
-### Layer 2 Self-Hosted Algebra (`L2-01a`, `L2-01b`)
+### Layer 2 Self-Hosted Algebra (`L2-01a`, `L2-01b`, `L2-03`)
 
 - `crates/vs-core/src/algebra/len_bound.rs`: `LenBound` and `LenBoundError`
   built via Layer 1 `record_core!` (`lo <= hi`, `VerifiedClone`, `VerifiedEq`,
@@ -220,6 +220,29 @@ superseded `spike02_witnesses.rs` prototype):
   unrepresentable, with `FULL_BOUNDARY`, `small_valid`, `from_bound`,
   `try_bounded`, `band`/`min_len`/`max_len`, verified subset-preserving
   `clamp_bound`, and `Model`/`StableModel`/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd`.
+- `crates/vs-core/src/algebra/closed_set_error.rs`: self-hosted
+  `ClosedSetError<E: ClosedSet>` (`#[repr(transparent)]` over
+  `Refined<String, LenChars<0, 64>>` + zero-sized `RuleMarker<E>`, zero
+  redundant slice state), verified UTF-8-safe scalar-prefix truncation
+  `truncate_char_prefix` (zero TCB bridges, exact prefix preservation),
+  verified `parse_closed_set` with exact `as_str` round-trip proof,
+  `Model`/`StableModel`/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd`, and
+  bounded monomorphic `Display` formatting (`<= 8` listed members + overflow
+  count).
+- `crates/vs-core/src/algebra/total_map.rs`: self-hosted
+  `TotalMap<K: ClosedSet, V>` and `TotalMapError<K>` with
+  `#[verifier::type_invariant]` enforcing `values@.len() == K::spec_members().len()`,
+  zero new TCB bridges, `O(1)` verified `get` and `Index<K>` (via `IndexSpecImpl`
+  with `index_req == true`), `members()`-scanning `try_get` defending
+  specifically against faulty hand-written `index_of` callbacks (proved
+  `Some(self.get(key))` under `obeys_concrete_eq::<K>()`), single-pass bounded
+  `try_new` (terminating in `<= |K| + 1` steps even on infinite iterators,
+  rejecting duplicates immediately and first missing key in declaration order),
+  `from_fn`, `map`, `zip` (routing the proved-non-empty second iterator step
+  through Layer 0's `unwrap_proved_some`), `values`, `into_values`, `iter` /
+  `TotalMapIter`, verified pointwise product `PartialOrd` + `pointwise_cmp`,
+  and `Model`/`StableModel`/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd`
+  (lexicographical total order in declaration order).
 
 ## 3. Trusted Computing Base (TCB) Inventory
 
