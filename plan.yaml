@@ -462,7 +462,7 @@ tasks:
     IDs: VS-ID-03, VS-CORE-06, VS-API-03, VS-SCH-02 | ARC-L3-01, ARC-L3-02, ARC-L4-01, ARC-TEST-01.
     Verify combined end-to-end macro expansions with serde and proptest enabled in workspace integration suites: refinement! DomainType embedded inside record!, external named domain type constructed/borrowed/formatted/deserialized without naming its rule, flat record serde rejecting unknown/duplicate/missing fields, record! filtered Arbitrary, and closed_set! serde/proptest (porting tests/serde_roundtrip.rs, tests/index_below_proptest.rs, tests/closed_set_serde.rs, tests/total_map_serde.rs, tests/total_map_proptest.rs, tests/serialize_flat.rs; all-family tests/proptest_arbitrary.rs ports in GATE-01a).
     Acceptance: all ported macro+serde/proptest integration suites pass cargo test --workspace --all-features and Common DoD passes.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - BOOT-04
@@ -471,9 +471,9 @@ tasks:
   - L4-01
   - L4-02
   git_branch: dkubb/add/l4-03a-macro-serde-proptest-tests
-  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-03a
-  git_base_revision: c265a99c1cfe3bd1cb2ddf078b445b6723bb2ec3
-  git_head_revision: c265a99c1cfe3bd1cb2ddf078b445b6723bb2ec3
+  git_base_revision: 4b0a3ecfcfefd2b54dbcb5ce498babcd9450ff65
+  git_head_revision: 1498ad02d405507ff05094d207e7f0a65153e44a
+  evidence: "Post-rebase head gate green on main (1498ad02d405507ff05094d207e7f0a65153e44a): just coverage + just ci (13/13 parallel Verus profiles, 0 errors; 545 nextest tests across 39 binaries; coverage TOTAL 26989 0 100.00% 1817 0 100.00% 19871 0 100.00% 1174 0 100.00%\r); ported 64 macro+serde/proptest integration tests across serde_roundtrip, index_below_proptest, closed_set_serde, total_map_serde, total_map_proptest, and serialize_flat."
 - id: L4-03b
   title: Verify tests/verus_downstream with vs/serde and vs/proptest and zero mirrored features
   description: |-
