@@ -751,9 +751,11 @@ tasks:
 - id: VERUS-MUT-01
   title: Download, investigate, and test Verus-aware cargo-mutants tool
   description: Identify the Verus-aware cargo-mutants port/tool (checking local cargo/workspace history and upstream Verus ecosystem repos), download/install it, investigate its compatibility with vs's pinned Verus 0.2026.11.02.8bf68ee and Rust 1.99.1 toolchain (including verus! { ... } block mutation and spec/proof/exec operators), run a bounded pilot against crates/vs-core, and report feasibility, signal-to-noise, and integration recommendations.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - GATE-03
   git_branch: dkubb/exp/verus-mut-01-pilot
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/VERUS-MUT-01
+  git_base_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
+  git_head_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
