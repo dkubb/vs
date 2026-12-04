@@ -1281,6 +1281,44 @@ where
     }
 }
 
+fn first_char_string_strategy(
+    head: Option<BoxedStrategy<char>>,
+    profile: SizeProfile,
+) -> BoxedStrategy<String> {
+    let (lo, hi) = effective_len_range(
+        0,
+        usize::MAX,
+        profile,
+        DEFAULT_STR_LEN_CAP,
+        EXACT_STR_LEN_CAP,
+    );
+    let Some(head) = head else {
+        return Just(String::new()).boxed();
+    };
+    edge_biased_usize(lo, hi)
+        .prop_flat_map(move |n| {
+            if n == 0 {
+                Just(String::new()).boxed()
+            } else {
+                let tail_len = n
+                    .checked_sub(1)
+                    .expect("n >= 1 in non-empty FirstChar branch");
+                (
+                    head.clone(),
+                    proptest::collection::vec(any::<char>(), tail_len),
+                )
+                    .prop_map(move |(h, tail)| {
+                        let mut out = String::with_capacity(n);
+                        out.push(h);
+                        out.extend(tail);
+                        out
+                    })
+                    .boxed()
+            }
+        })
+        .boxed()
+}
+
 impl<S, P> ArbitraryRule<S> for FirstChar<P>
 where
     S: StrCarrier + From<String> + fmt::Debug + 'static,
@@ -1293,41 +1331,24 @@ where
     }
 
     fn strategy_with_profile(profile: SizeProfile) -> BoxedStrategy<S> {
-        let head = P::char_strategy();
-        let (lo, hi) = effective_len_range(
-            1,
-            usize::MAX,
-            profile,
-            DEFAULT_STR_LEN_CAP,
-            EXACT_STR_LEN_CAP,
-        );
-        edge_biased_usize(lo, hi)
-            .prop_flat_map(move |n| {
-                let tail_len = n.checked_sub(1).expect("FirstChar length >= 1");
-                (
-                    head.clone(),
-                    proptest::collection::vec(any::<char>(), tail_len),
-                )
-                    .prop_map(move |(h, tail)| {
-                        let mut out = String::with_capacity(n);
-                        out.push(h);
-                        out.extend(tail);
-                        S::from(out)
-                    })
-            })
+        first_char_string_strategy(P::try_char_strategy(), profile)
+            .prop_map(S::from)
             .boxed()
     }
 
     fn schema_hint() -> Option<Schema> {
         P::char_set_hint().map(|opt_cs| {
-            opt_cs.map_or_else(Schema::empty, |first_cs| {
-                Schema::string(
-                    LenBound::try_new(1, usize::MAX).expect("1 <= usize::MAX"),
-                    LenUnit::Chars,
-                    CharSet::full(),
-                    Some(first_cs),
-                )
-            })
+            opt_cs.map_or_else(
+                || Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None),
+                |first_cs| {
+                    Schema::string(
+                        LenBound::unbounded(),
+                        LenUnit::Chars,
+                        CharSet::full(),
+                        Some(first_cs),
+                    )
+                },
+            )
         })
     }
 

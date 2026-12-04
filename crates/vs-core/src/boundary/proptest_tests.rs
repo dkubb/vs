@@ -213,12 +213,22 @@ fn char_predicates_and_string_rules() {
     );
     assert_all_refine::<String, And<LenBytes<2, 6>, EachChar<CharLiteral<'é'>>>>(16);
 
-    // Empty-predicate EachChar schema_hint + FirstChar schema_hint.
+    // Empty-predicate EachChar and FirstChar schema_hint both admit only `""`,
+    // matching `SchemaRule` exactness (`VS-SCH-01`, `VS-SCH-02`).
     assert!(EmptyPred::try_char_strategy().is_none());
+    let empty_str_schema =
+        Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None);
     let each_empty_hint = <EachChar<EmptyPred> as ArbitraryRule<String>>::schema_hint();
-    assert!(each_empty_hint.is_some());
+    assert_eq!(each_empty_hint, Some(empty_str_schema.clone()));
     let first_empty_hint = <FirstChar<EmptyPred> as ArbitraryRule<String>>::schema_hint();
-    assert!(first_empty_hint.is_some_and(|s| s.is_empty()));
+    assert_eq!(first_empty_hint, Some(empty_str_schema));
+    assert_all_refine::<String, FirstChar<EmptyPred>>(8);
+    assert_all_refine::<String, And<LenChars<0, 0>, FirstChar<IdentStart>>>(8);
+    let zero_first = sample_many(
+        &profiled_refined::<String, FirstChar<IdentStart>>(SizeProfile::small_valid(0)),
+        8,
+    );
+    assert!(zero_first.iter().all(|v| v.as_inner().is_empty()));
 }
 
 #[test]
