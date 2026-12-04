@@ -674,3 +674,55 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-03
   git_base_revision: 2897309c2e35fa022b39ae9a930c649f62b0c07d
   git_head_revision: aaaaf7263577c8cadb269061fc7679d32390ca8d
+- id: DM-01
+  title: 'Apply data-modelling refinements #1 & #2: lint-capped mutation triage, macro-blind proof negative controls, and TCB ledger cardinality'
+  description: 'Update skills/data-modelling/references/verification-and-mutation.md (§4–§5) and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: require capping compiler warnings during mutation runs (cap_lints = true / --cap-lints warn) so lint errors do not misclassify real mutants as unviable, treat ''No mutants were viable'' as an incidental-failure red flag, pair syntactic mutators skipped by proof macros with formal negative-control proof suites, and require 1:1 TCB ledger cardinality reconciliation between live source sites and documentation.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+- id: DM-02
+  title: 'Apply data-modelling refinement #3: dual-mode macro consumer verification and post-monomorphisation gate testing'
+  description: 'Update skills/data-modelling/references/construction-and-evidence.md (§3.2), verification-and-mutation.md (§4.1), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exercising every code-generating macro (declarative and proc-macro) inside an external verifier-enabled consumer crate with zero mirrored features, and testing post-monomorphisation compile-time const gates with full build/codegen rather than check-only passes.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+- id: DM-03
+  title: 'Apply data-modelling refinement #4: shadow-denotation equivalence and generator-diversity / fallback-hint mutation checks'
+  description: 'Update skills/data-modelling/references/verification-and-mutation.md (§4–§5) in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exact equivalence checks between formal denotations and TCB auxiliary hints on vacuous/empty/boundary cases, interior (non-edge) value assertions on edge-biased generators, and direct assertions on fast-path hints behind fallbacks.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+- id: DM-04
+  title: 'Apply data-modelling refinement #5: foreign-carrier bounds, quotient vs. representation models, fail-closed allowlists, and decidable-subdomain TCB splits'
+  description: 'Update skills/data-modelling/references/representation-and-collections.md (§2), construction-and-evidence.md (§3–§4), verification-and-mutation.md (§4), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: audit actual smart-constructor infimum/supremum with endpoint ± 1 checks instead of trusting named MIN/MAX constants, separate quotient Eq/Ord from representation-sensitive models before deriving injective order traits, prefer positive allowlists over denylists on non-exhaustive foreign enums, and split finite decidable subdomains out of TCB bridges for axiom-free algebraic closure proofs.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+- id: DM-05
+  title: Consolidate remaining vs project learnings into data-modelling (2026-12-v3), validate, and commit
+  description: Fold remaining cross-project lessons from the 47-task vs redesign into skills/data-modelling (feature-gated generic impl coverage/mutation visibility under unified features, target carrier-width well-formedness on subtyping edges, non-generic helper extraction for branch-coverage hygiene, non-coincident boundary witnesses for arithmetic mutants), bump metadata.version to 2026-12-v3, and verify mado check and just validate-skills in /Users/dkubb/workspace/dkubb/skills-data-modelling.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-01
+  - DM-02
+  - DM-03
+  - DM-04
+- id: DM-06
+  title: Subagent re-audit of vs using updated data-modelling (2026-12-v3)
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md to re-audit /Users/dkubb/workspace/dkubb/vs at current main across contracts, state-space minimization opportunities, TCB boundaries, exclusivity, coverage, and mutation/negative-control gates.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-05
+- id: DM-07
+  title: Owner review of DM-06 re-audit findings and next refinement cycle decision
+  description: Present prioritized evidence-backed DM-06 audit findings to owner for review; for any agreed improvements, plan and execute vs refinements, fold new lessons back into data-modelling, and repeat from DM-06.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-06
