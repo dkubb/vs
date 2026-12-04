@@ -177,3 +177,15 @@ required-features = ["proptest"]
 [[test]]
 name              = "closed_set_total_map_proptest"
 required-features = ["proptest"]
+
+[[test]]
+name              = "http_url"
+required-features = ["url"]
+
+[[test]]
+name              = "http_url_serde"
+required-features = ["url", "serde"]
+
+[[test]]
+name              = "http_url_proptest"
+required-features = ["url", "proptest"]

@@ -122,6 +122,14 @@ pub use boundary::proptest::{
 #[cfg(feature = "proptest")]
 pub use boundary::testing;
 
+#[cfg(feature = "url")]
+pub use boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError};
+#[cfg(all(feature = "url", verus_only))]
+pub use boundary::url::{
+    spec_http_url_admits, spec_http_url_error, spec_map_len_error, spec_url_canonical_bytes,
+    spec_url_has_fragment, spec_url_has_host, spec_url_has_userinfo, spec_url_is_http_scheme,
+};
+
 pub use algebra::{
     AdmittedSet, BranchKind, BranchList, CLOSED_SET_ERROR_MAX_CHARS, CharRange, CharRangeError,
     CharSet, CharSetError, ClosedSetError, DATETIME_TICKS_PER_SECOND, DescribeAdmitted,

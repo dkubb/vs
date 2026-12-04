@@ -595,8 +595,41 @@ The following components are outside direct Z3 discharge:
      oracles (`prop_schema_cross_check`, `prop_rule_schema_cross_check`,
      `prop_string_schema_cross_check`). Zero `Refined::from_proven` calls;
      all oracle checks route through `Refined::try_new` / `Rule::refine`.
-   - Remaining Layer 4 external domain adapters (`float`, `url`, `pattern`,
-     `date`, `datetime`, `decimal`, `unicode`) land in `L4-03`..`L4-09`.
+   - **`HttpUrl` TCB** (`crates/vs-core/src/boundary/url.rs`, `L4-05`,
+     `#[cfg(feature = "url")]`, `ARC-L4-02`, `VS-CORE-06`, `VS-CORE-07`,
+     `VS-PRIM-05`, `VS-SCH-02`, `VS-TCB-01`, `VS-TCB-02`): quarantined
+     `url::Url` carrier (`Model`, `StableModel`, `VerifiedClone`) and pure
+     filter rule `HttpUrl` (`HTTP_URL_MAX_LEN == HttpUrlLenGuard::MAX_LEN == 2_048`,
+     `HttpUrlError`).
+     - **Verified outside the TCB:** both pre-parse raw-ingress length guarding
+       in `HttpUrl::parse` and post-parse canonical carried length guarding in
+       `HttpUrl::refine` delegate directly to Layer 1's verified
+       `HttpUrlLenGuard::check_str` (so raw strings `<= 2048` whose WHATWG
+       percent-encoding or IDN punycode expansion exceeds `2048` bytes are
+       rejected identically on `parse`, `try_new`, and `serde` ingress), and
+       Verus discharges `HttpUrl::refine`'s deterministic 5-stage precedence
+       (`HttpUrlLenGuard` -> `MissingHost` -> `UnsupportedScheme` ->
+       `HasUserinfo` -> `HasFragment`) and `PureFilter<Url>` identity law
+       (`out == raw`).
+     - **Explicitly quarantined TCB items (`boundary/url.rs` only; zero additions
+       to `trusted_std.rs`):** `#[verifier::external_type_specification]`
+       wrappers `ExUrl(url::Url)` and `ExParseError(url::ParseError)`;
+       uninterpreted projections `spec_url_canonical_bytes`, `spec_url_has_host`,
+       `spec_url_is_http_scheme`, `spec_url_has_userinfo`, and
+       `spec_url_has_fragment`; thin `#[verifier::external_body]` wrappers
+       `url_as_str`, `url_has_host`, `url_is_http_scheme`, `url_has_userinfo`,
+       `url_has_fragment`, `parse_raw_url` (mapping `ParseError::EmptyHost` to
+       `HttpUrlError::MissingHost`), and `Url::verified_clone`; plus the
+       `#[cfg(feature = "serde")]` `DeserializeRule<'de, Url>` visitor and
+       `#[cfg(feature = "proptest")]` constructive `ArbitraryRule<Url>`
+       strategy.
+     - **Opaque schema & single construction point:** `HttpUrl` deliberately
+       omits `SchemaRule` (`admitted_set!(Url, HttpUrl)` falls back to
+       `"opaque (hand-written refine)"`), contains zero `Refined::from_proven`
+       calls (converging `parse`, `DeserializeRule`, and `ArbitraryRule` on
+       `Refined::try_new`), and adds zero `#[coverage(off)]` annotations.
+   - Remaining Layer 4 external domain adapters (`float`, `pattern`, `date`,
+     `datetime`, `decimal`, `unicode`) land in sibling `L4-*` tasks.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`
