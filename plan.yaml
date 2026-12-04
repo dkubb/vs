@@ -529,16 +529,16 @@ tasks:
     IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01, VS-TCB-02 | ARC-L4-02, ARC-MIG-01.
     Implement boundary/pattern.rs (feature regex): Pattern<P: RegexPattern> on 100% stable 1.99.1, whole-string \A(?:RE)\z semantics, keyed OnceLock cache, fallible PatternError::InvalidPattern (never panicking on malformed handwritten RegexPattern), TCB SchemaView::Regex documented as uninterpreted in dedicated Pattern TCB section of docs/verification.md, uninhabited-regex (\b\B) generation handling, and end-to-end define_pattern! tests (both vs and vs-core paths, (?x)x #tail compile-fail with positive control, plus runtime malformed handwritten RegexPattern test). Port tests/pattern_macro.rs.
     Acceptance: passes scripts/verify --features regex,serde,proptest and Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L3-03
   - L4-01
   - L4-02
   - BOOT-04
   git_branch: dkubb/add/l4-06-pattern-boundary
-  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-06
-  git_base_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
-  git_head_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
+  git_base_revision: b53ea27c7c1e5f7fa29c5b652abb71caadc37d0a
+  git_head_revision: d3118e676dc134f4cc312de24b0c2d8f6e419a48
+  evidence: "Post-rebase head gate green on main (d3118e676dc134f4cc312de24b0c2d8f6e419a48): just coverage + just ci (13/13 parallel Verus profiles: 3139 verified on regex,literals, 3202 on all-features, 14 arch-blocks, 241 verus_downstream, 0 errors; coverage TOTAL 26979 0 100.00% 1816 0 100.00% 19855 0 100.00% 1174 0 100.00%\r); boundary/pattern.rs Pattern<P>, dual standalone+anchored fallible compilation, keyed OnceLock cache, SchemaView::Regex TCB section, define_pattern! end-to-end, cargo-mutants 9 caught/9 type-unviable/0 missed under --cap-lints warn."
 - id: L4-07a
   title: Implement Layer 4 Date rules, schema, codecs, proptest, and date! end-to-end
   description: |-
