@@ -699,10 +699,14 @@ tasks:
 - id: DM-03
   title: 'Apply data-modelling refinement #4: shadow-denotation equivalence and generator-diversity / fallback-hint mutation checks'
   description: 'Update skills/data-modelling/references/verification-and-mutation.md (§4–§5) in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exact equivalence checks between formal denotations and TCB auxiliary hints on vacuous/empty/boundary cases, interior (non-edge) value assertions on edge-biased generators, and direct assertions on fast-path hints behind fallbacks.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 1f8935b9442dd301f0a8d5521731d7b76e33ac66
+  git_head_revision: 0baad3d78ddd6f0dd235cb1df61b4af658de4b5f
 - id: DM-04
   title: 'Apply data-modelling refinement #5: foreign-carrier bounds, quotient vs. representation models, fail-closed allowlists, and decidable-subdomain TCB splits'
   description: 'Update skills/data-modelling/references/representation-and-collections.md (§2), construction-and-evidence.md (§3–§4), verification-and-mutation.md (§4), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: audit actual smart-constructor infimum/supremum with endpoint ± 1 checks instead of trusting named MIN/MAX constants, separate quotient Eq/Ord from representation-sensitive models before deriving injective order traits, prefer positive allowlists over denylists on non-exhaustive foreign enums, and split finite decidable subdomains out of TCB bridges for axiom-free algebraic closure proofs.'
