@@ -5,6 +5,8 @@
 //! and enumerated in `docs/verification.md` §3. Lower layers (Layers 0–3) never
 //! import `boundary`.
 
+#[cfg(feature = "chrono")]
+pub mod date;
 pub mod float;
 #[cfg(feature = "regex")]
 pub mod pattern;

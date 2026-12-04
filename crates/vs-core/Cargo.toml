@@ -19,7 +19,7 @@ hex      = []
 literals = ["dep:vs-macros"]
 proptest = ["dep:proptest"]
 regex    = ["dep:regex", "dep:vs-macros", "vs-macros/regex"]
-serde    = ["dep:serde", "serde/alloc", "url?/serde"]
+serde    = ["dep:serde", "serde/alloc", "chrono?/serde", "url?/serde"]
 unicode  = ["dep:unicode-general-category"]
 url      = ["dep:url"]
 
@@ -42,3 +42,7 @@ serde_test = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name              = "date_macro"
+required-features = ["chrono", "literals"]

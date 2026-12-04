@@ -183,6 +183,72 @@ assert_eq!(
 ```
 "
 )]
+#![cfg_attr(
+    all(feature = "chrono", feature = "literals"),
+    doc = "
+
+Direct `vs_core` consumers resolve [`date!`] directly through `::vs_core`:
+
+```
+use chrono::{Datelike as _, NaiveDate};
+use vs_core::{DateError, Refined, date};
+
+type ReleaseWindow = date!(2020-01-01..=2030-12-31);
+type SinceY2K = date!(2000-01-01..);
+type ThisCentury = date!(..=2100-12-31);
+
+let ok = Refined::<NaiveDate, ReleaseWindow>::try_new(
+    NaiveDate::from_ymd_opt(2024, 2, 29).unwrap(),
+)
+.unwrap();
+assert_eq!(ok.as_inner().year(), 2024);
+
+let too_early = NaiveDate::from_ymd_opt(2019, 12, 31).unwrap();
+assert_eq!(
+    Refined::<NaiveDate, ReleaseWindow>::try_new(too_early),
+    Err(DateError::OutOfRange { value: too_early }),
+);
+
+assert!(
+    Refined::<NaiveDate, SinceY2K>::try_new(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap()).is_ok()
+);
+assert!(
+    Refined::<NaiveDate, ThisCentury>::try_new(NaiveDate::from_ymd_opt(2100, 12, 31).unwrap())
+        .is_ok()
+);
+```
+
+Inverted date bounds fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use chrono::NaiveDate;
+use vs_core::{Refined, date};
+
+type Inverted = date!(2030-12-31..=2020-01-01);
+let _ = Refined::<NaiveDate, Inverted>::try_new(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
+```
+
+Non-leap-year Feb 29 fails at compile time on the direct `vs_core` path:
+
+```compile_fail
+use chrono::NaiveDate;
+use vs_core::{Refined, date};
+
+type BadLeap = date!(2023-02-29..=2023-03-01);
+let _ = Refined::<NaiveDate, BadLeap>::try_new(NaiveDate::from_ymd_opt(2023, 3, 1).unwrap());
+```
+
+Half-open date ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use chrono::NaiveDate;
+use vs_core::{Refined, date};
+
+type HalfOpen = date!(2020-01-01..2030-12-31);
+let _ = Refined::<NaiveDate, HalfOpen>::try_new(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
+```
+"
+)]
 #![no_std]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // Verus's `verus!` macro synthesizes undocumented `pub spec fn is_<Variant>`
@@ -231,6 +297,11 @@ pub use serde as __serde;
 #[doc(hidden)]
 pub use proptest as __proptest;
 
+#[cfg(feature = "chrono")]
+pub use boundary::date::{
+    DateAtLeast, DateAtMost, DateError, DateInRange, NAIVE_DATE_MAX_DAYS, NAIVE_DATE_MIN_DAYS,
+};
+
 pub use boundary::float::{
     Finite, Float, FloatError, FloatErrorModel, FloatRangeGate, FloatRangeNarrowGate,
     InClosedRange, NotInfinite, NotNan,
@@ -238,7 +309,6 @@ pub use boundary::float::{
 
 #[cfg(feature = "proptest")]
 pub use boundary::float::ArbitraryFloat;
-
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
     DeserializeRule, deserialize_closed_set, parse_then_refine, serialize_closed_set,

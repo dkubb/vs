@@ -179,6 +179,10 @@ name              = "closed_set_total_map_proptest"
 required-features = ["proptest"]
 
 [[test]]
+name              = "date_macro"
+required-features = ["chrono", "literals"]
+
+[[test]]
 name              = "http_url"
 required-features = ["url"]
 

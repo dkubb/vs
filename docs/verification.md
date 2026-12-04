@@ -595,6 +595,40 @@ The following components are outside direct Z3 discharge:
      oracles (`prop_schema_cross_check`, `prop_rule_schema_cross_check`,
      `prop_string_schema_cross_check`). Zero `Refined::from_proven` calls;
      all oracle checks route through `Refined::try_new` / `Rule::refine`.
+   - `crates/vs-core/src/boundary/date.rs` (`L4-07a`,
+     `#[cfg(feature = "chrono")]`, `ARC-L4-02`, `ARC-MIG-01`, `VS-CORE-06`,
+     `VS-PRIM-05`, `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`): quarantined
+     `chrono::NaiveDate` adapter implementing `Model`/`StableModel`/
+     `VerifiedClone`/`VerifiedEq`/`VerifiedOrd` for `NaiveDate`, flat
+     `DateError`, pure-filter rules `DateAtLeast<MIN_DAYS_FROM_CE>`,
+     `DateAtMost<MAX_DAYS_FROM_CE>`, and
+     `DateInRange<MIN_DAYS_FROM_CE, MAX_DAYS_FROM_CE>` (matching `date!`),
+     sealed `Implies` widening edges, `SchemaValue`/`SchemaEqValue`/
+     `SchemaOrdValue` + `SchemaRule<NaiveDate>` (`IntScalarKind::Date` with
+     Z3-discharged `lemma_schema_exact`), `DeserializeRule` (`serde`), and
+     edge-biased schema-fusing `ArbitraryRule` (`proptest`).
+     - **Minimal `chrono` TCB seam:** `ExNaiveDate`
+       (`#[verifier::external_type_specification]` + `#[verifier::external_body]`),
+       `spec_naive_date_days` (`uninterp`), and 1-line
+       `#[verifier::external_body]` `naive_date_days_from_ce` delegating to
+       `chrono::Datelike::num_days_from_ce` and ensuring membership in
+       `[NAIVE_DATE_MIN_DAYS, NAIVE_DATE_MAX_DAYS]` (pinned at compile time via
+       `const _: () = assert!(...)` against `NaiveDate::MIN`, `NaiveDate::MAX`,
+       and `from_num_days_from_ce_opt` ±1 out-of-range checks), plus sealed
+       compile-time `Gate::VALID` assertions (`DateBoundGate`,
+       `DateRangeGate`, `DateRangeNarrowGate`, `DateLowerNarrowGate`,
+       `DateUpperNarrowGate`). All range comparisons delegate to Layer 1's
+       Verus-verified `DateDaysBound` engine.
+     - **Codec & generator boundary:** `DeserializeRule` (via
+       `deserialize_rule!`, with `vs-core`'s `serde` feature forwarding
+       `chrono?/serde` so `Refined<NaiveDate, R>` and `refinement!` date
+       newtypes round-trip transparently whenever both `chrono` and `serde` are
+       enabled) and `ArbitraryRule`
+       (via `date_from_ce_days`, `edge_biased_date`, and
+       `strategy_from_date_schema`) sit outside Z3 with zero
+       `Refined::from_proven` calls — every constructed `Refined<NaiveDate, R>`
+       converges on `Refined::try_new`. Zero new `trusted_std.rs` bridges and
+       zero new `coverage(off)` annotations.
    - **Float TCB (`crates/vs-core/src/boundary/float.rs`, `L4-04`, unconditional
      Layer 4 module, `ARC-L4-02`, `ARC-MIG-01`, `VS-CORE-06`, `VS-PRIM-02`,
      `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`):** quarantined IEEE-754
@@ -687,8 +721,8 @@ The following components are outside direct Z3 discharge:
      quarantined stable-Rust regular-expression boundary (`Pattern<P>`,
      `RegexPattern`, `PatternError`, `SchemaRule`, `DeserializeRule`,
      `ArbitraryRule`); detailed in **Pattern TCB** below.
-   - Remaining Layer 4 external domain adapters (`date`, `datetime`,
-     `decimal`, `unicode`) land in sibling `L4-*` tasks.
+   - Remaining Layer 4 external domain adapters (`datetime`, `decimal`,
+     `unicode`) land in sibling `L4-*` tasks.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`

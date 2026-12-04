@@ -180,6 +180,73 @@ define_pattern!(pub Unclosed = r\"[unclosed\");
 ```
 "
 )]
+#![cfg_attr(
+    all(feature = "chrono", feature = "literals"),
+    doc = "
+
+With `chrono` and `literals` enabled, [`date!`] validates proleptic Gregorian
+ISO 8601 bounds at compile time and expands directly through the `vs` facade:
+
+```
+use chrono::{Datelike as _, NaiveDate};
+use vs::{DateError, Refined, date};
+
+type ReleaseWindow = date!(2020-01-01..=2030-12-31);
+type SinceY2K = date!(2000-01-01..);
+type ThisCentury = date!(..=2100-12-31);
+
+let ok = Refined::<NaiveDate, ReleaseWindow>::try_new(
+    NaiveDate::from_ymd_opt(2024, 5, 28).unwrap(),
+)
+.unwrap();
+assert_eq!(ok.as_inner().year(), 2024);
+
+let too_late = NaiveDate::from_ymd_opt(2031, 1, 1).unwrap();
+assert_eq!(
+    Refined::<NaiveDate, ReleaseWindow>::try_new(too_late),
+    Err(DateError::OutOfRange { value: too_late }),
+);
+
+assert!(
+    Refined::<NaiveDate, SinceY2K>::try_new(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap()).is_ok()
+);
+assert!(
+    Refined::<NaiveDate, ThisCentury>::try_new(NaiveDate::from_ymd_opt(2100, 12, 31).unwrap())
+        .is_ok()
+);
+```
+
+Inverted date bounds fail at compile time:
+
+```compile_fail
+use chrono::NaiveDate;
+use vs::{Refined, date};
+
+type Inverted = date!(2030-01-01..=2020-01-01);
+let _ = Refined::<NaiveDate, Inverted>::try_new(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
+```
+
+Invalid calendar dates (such as century non-leap Feb 29) fail at compile time:
+
+```compile_fail
+use chrono::NaiveDate;
+use vs::{Refined, date};
+
+type BadCenturyLeap = date!(1900-02-29..);
+let _ = Refined::<NaiveDate, BadCenturyLeap>::try_new(NaiveDate::from_ymd_opt(2000, 1, 1).unwrap());
+```
+
+Half-open date ranges fail at compile time:
+
+```compile_fail
+use chrono::NaiveDate;
+use vs::{Refined, date};
+
+type HalfOpen = date!(2020-01-01..2030-12-31);
+let _ = Refined::<NaiveDate, HalfOpen>::try_new(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap());
+```
+"
+)]
 #![no_std]
 
 pub use vs_core::*;
