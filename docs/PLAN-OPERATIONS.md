@@ -122,6 +122,9 @@ Always mutate `/Users/dkubb/workspace/dkubb/vs/plan.yaml` through the
 - **Binary:** `/Users/dkubb/workspace/dkubb/dag-chart/target/debug/dag-chart`
 - **Verified version:** `dag-chart 0.1.0` (revision
   `12131bb3b6a1016e60184469c8c7c84072deeb61`)
+- **Coordinator repo:** `/Users/dkubb/workspace/dkubb/vs`
+- **Task worktree root:** `/Users/dkubb/workspace/dkubb/vs-wt` (1:1 per-task
+  worktrees under `/Users/dkubb/workspace/dkubb/vs-wt/<TASK-ID>`)
 - **Plan file:** `/Users/dkubb/workspace/dkubb/vs/plan.yaml`
 
 Rebuild `dag-chart` if its repository advances:
@@ -188,10 +191,12 @@ The redesign artifacts maintain 100% bidirectional traceability:
   `ARC-TC-01`, `ARC-STRAT-01`, `ARC-L0-01..02`, `ARC-L1-01..06`,
   `ARC-L2-01..03`, `ARC-L3-01..03`, `ARC-L4-01..02`, `ARC-TEST-01`, and
   `ARC-MIG-01`) mapped many-to-many to all 43 `VS-*` IDs in Section 13.
-- **`plan.yaml`:** 42 transitively-reduced atomic tasks covering 43/43 `VS-*`
-  IDs and 21/21 `ARC-*` sections with zero missing IDs, zero extra IDs, and
-  zero redundant edges:
-  - Bootstrap & Toolchain: `BOOT-01`, `BOOT-02`
+- **`plan.yaml`:** Initial baseline defined 42 transitively-reduced atomic
+  tasks covering 43/43 `VS-*` IDs and 21/21 `ARC-*` sections with zero missing
+  IDs, zero extra IDs, and zero redundant edges (subsequent execution
+  refinements added/split `BOOT-03`/`BOOT-04`, `L4-03a/b`, `L4-07a/b`, and
+  `GATE-01a/b` directly in `plan.yaml`):
+  - Bootstrap & Toolchain: `BOOT-01`..`BOOT-04`
   - Qualification Spikes: `SPIKE-01`..`SPIKE-05` (`SPIKE-05` gates `L0-01`)
   - Layer 0 Microkernel: `L0-01`..`L0-04`
   - Layer 1 Primitives & Combinators: `L1-00`, `L1-01`, `L1-02`, `L1-03a`,
@@ -200,7 +205,7 @@ The redesign artifacts maintain 100% bidirectional traceability:
     `L2-03`
   - Layer 3 Dual-Target Macros: `L3-00`, `L3-01`, `L3-02`, `L3-03`
   - Layer 4 Facade, Exports & Boundary: `L4-01`..`L4-09`
-  - Final Gates & Documentation: `GATE-01`..`GATE-03`
+  - Final Gates & Documentation: `GATE-01a`, `GATE-01b`, `GATE-02`, `GATE-03`
 
 ## 5. Key Verified Nuances & Gotchas
 
@@ -255,5 +260,24 @@ be respected throughout implementation:
    in scripted or non-interactive shells so it never hangs waiting on stdin:
 
 ```bash
-mado check docs/IDEA.md docs/ARCHITECTURE.md docs/PLAN-OPERATIONS.md </dev/null
+mado check $(git ls-files '*.md') </dev/null
 ```
+
+## 6. Verification, Worktree, and Mutation Operations
+
+- **Parallel `scripts/verify` execution (`BOOT-04`):** `just verify` runs all
+  13 isolated Verus jobs (`10` `vs-core` profiles + `1` `arch-blocks` verifying
+  `7/7` verbatim `docs/ARCHITECTURE.md` blocks + `2` `tests/verus_downstream`
+  profiles) concurrently across a bounded worker pool (`VS_VERIFY_JOBS`,
+  default `4`, clamped to `1..=13`) with disjoint `target/verus/<job>`
+  directories and deterministic job-ordered output. Run `just verify-gate` to
+  execute all 23 negative-control and hygiene tests in `tests/verify_gate.rs`
+  in parallel via `cargo nextest`.
+- **Isolated mutation testing (`just mutants`):** `just mutants` unsets
+  `CARGO_TARGET_DIR` and sets `TMPDIR="$PWD/target/mutants-tmp"` before
+  invoking `cargo mutants --workspace --no-shuffle -j 2` so parallel workers
+  never collide on Cargo's 1-second mtime freshness window even from worktrees
+  exporting `CARGO_TARGET_DIR`. Always remove `mutants.out*` before committing.
+- **Worktree build isolation:** Always run `cargo` / `just` commands inside the
+  task worktree with `export CARGO_TARGET_DIR="$PWD/target"` so build artifacts
+  stay isolated per worktree.

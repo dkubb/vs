@@ -1,38 +1,36 @@
-# whittle
+# `vs` (versus)
 
-Parse-don't-validate types in Rust. Narrow values at the boundary,
-trust them downstream.
+Verus-verified, self-hosted parse-don't-validate refinement types in Rust.
+Narrow untrusted inputs *versus* admissible domain invariants at construction,
+and carry machine-checked invariants downstream.
 
-`Refined<T, R>` is a `T` whose construction goes through a `Rule<T>`
-marker. If `Refined::try_new` returns `Ok`, the carrier's existence
-is the proof that the rule held — every function that takes
-`Refined<T, R>` already knows the invariant and never re-checks.
+`Refined<T, R>` is a zero-cost `#[repr(transparent)]` wrapper around `T` whose
+sole public construction path (`Refined::try_new`) enforces `R: Rule<T>`. Under
+ordinary `cargo`, Verus ghosts erase to zero runtime overhead; under Verus,
+every refined value carries a machine-checked `#[verifier::type_invariant]`
+exposing the exact carried set `carried(R)` to verified callers.
 
 ## Why
 
-Primitive types remember nothing. The `String` came from a parsed
-HTTP header. The `i32` was supposed to be a percentage. Every callee
-either re-validates "just in case" or trusts and breaks at runtime.
+Primitive types remember nothing. Every callee either re-validates "just in
+case" or trusts and panics at runtime:
 
 ```rust
-// Conventional Rust: every layer either re-validates, or trusts and
-// hopes. The signature does not tell you which.
 fn apply_discount(percent: u8, price: u64) -> u64 {
     assert!(percent <= 100, "invalid percent");
     price - (price * u64::from(percent) / 100)
 }
 ```
 
-With whittle the type rules out the bad inputs at the boundary, so
-the body of the function is total:
+With `vs`, the boundary narrows the raw value once, and downstream code is
+total:
 
 ```rust
-use whittle::Refined;
-use whittle::primitive::Within;
+use vs::Refined;
+use vs::primitive::Within;
 
 type Percent = Refined<u8, Within<0, 100>>;
 
-// No assert. The type witnesses `0 <= percent <= 100`.
 fn apply_discount(percent: Percent, price: u64) -> u64 {
     let p = u64::from(*percent.as_inner());
     price - (price * p / 100)
@@ -42,220 +40,242 @@ let p: Percent = Refined::try_new(15_u8).unwrap();
 assert_eq!(apply_discount(p, 100), 85);
 ```
 
-The only place a `Percent` can be constructed is through `try_new`,
-which runs the rule. Past that gate, the value is trusted.
+## Workspace and Install
 
-## Install
+The `dkubb/vs` workspace ships three crates (`edition = "2024"`,
+`rust-version = "1.99.1"`, zero `unsafe`, zero nightly features):
+
+- **`vs`** — thin `#![no_std]` facade re-exporting `vs-core` and forwarding
+  optional features.
+- **`vs-core`** — `#![no_std]` + `alloc` Verus-verified kernel, primitives,
+  self-hosted algebra, dual-target macros, and quarantined Layer 4 adapters.
+- **`vs-macros`** — stable proc-macro crate providing compile-time validated
+  literal and pattern helpers (`duration!`, `date!`, `float_range!`,
+  `decimal!`, `define_pattern!`).
 
 ```toml
 [dependencies]
-whittle = "0.0"
+vs = "0.0"
 ```
 
-`whittle` is `#![no_std]` with `extern crate alloc`. Default features
-are empty; opt in to `serde`, `proptest`, `hex`, `unicode`,
-`decimal`, `chrono`, `url`, or `regex` as needed. The `regex` feature
-is the only feature that pulls in `std`.
+Default features are empty (`default = []`). `vs` is `#![no_std]` with
+`extern crate alloc`; only `regex` and `proptest` pull in `std`.
 
-## A minute of code
+## Quick Start
 
-```rust
-use whittle::Refined;
-use whittle::primitive::{NonEmpty, StringError};
+### Named Domain Newtype (`refinement!`)
 
-// Admit.
-let name: Refined<String, NonEmpty> =
-    Refined::try_new("Alice".to_string()).unwrap();
-assert_eq!(name.as_inner(), "Alice");
-
-// Reject. The rule's typed error names the failure mode.
-let err = Refined::<String, NonEmpty>::try_new(String::new()).unwrap_err();
-assert_eq!(err, StringError::Empty);
-```
-
-That is the kernel: a marker rule, a carrier, `try_new`, and
-`as_inner` / `into_inner`. The rest of the surface is deliberately
-small: shipped rule families, composition operators, closed-set enums,
-schema reflection, macros, and optional `serde` / `proptest` glue.
-
-## The pattern that scales
-
-Real applications wrap `Refined<T, R>` in a hand-written newtype so
-the rule composition stays an implementation detail. The newtype
-exposes a flat domain error that names the *outcome* a caller cares
-about, not the rule machinery underneath.
+Applications wrap `Refined<T, R>` in a nominal newtype with a flat domain error
+enum. One `refinement!` declaration generates the sealed struct, typed error
+enum with `Display`/`Error`, `try_new`, `as_inner`, `into_inner`, `AsRef`,
+`TryFrom`, opt-in `Display`, Verus specs, and feature-gated `serde` / `proptest`
+impls:
 
 ```rust
-use whittle::{And, Refined};
-use whittle::primitive::{AsciiAlphanumeric, EachChar, LenChars, StringError};
+use vs::primitive::{AsciiAlphanumeric, EachChar, LenChars, StringError};
+use vs::{And, refinement};
 
-// Public: the nominal type. The inner `Refined` is private; the
-// composition (3..=8 ASCII alphanumeric chars) is anonymous.
-pub struct FlightCode(
-    Refined<String, And<LenChars<3, 8>, EachChar<AsciiAlphanumeric>>>,
-);
+refinement! {
+    /// 3..=8 ASCII alphanumeric flight code.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub FlightCode: String, And<LenChars<3, 8>, EachChar<AsciiAlphanumeric>>;
+    impl Display;
+    impl TryFrom<&str>;
+    impl AsRef<str>;
 
-// Public: one variant per failure mode the caller can act on. No
-// `And`, `Or`, or `StringError` leakage.
-#[derive(Debug, PartialEq, Eq)]
-pub enum FlightCodeError {
-    Length { actual: usize },
-    BadChar { offset: usize },
-}
-
-impl FlightCode {
-    pub fn try_new(raw: String) -> Result<Self, FlightCodeError> {
-        Refined::try_new(raw).map(Self).map_err(|e: StringError| match e {
-            StringError::CharCountOutOfRange { actual } =>
-                FlightCodeError::Length { actual },
-            StringError::BadChar { offset } =>
-                FlightCodeError::BadChar { offset },
-            // The composition only emits the two variants above.
-            // The remaining variants are matched together so the
-            // compiler tells us if a new variant ever lands.
-            StringError::ByteLenOutOfRange { .. }
+    /// Flat domain error returned by [`FlightCode::try_new`].
+    #[derive(Clone, Copy)]
+    error StringError => pub FlightCodeError {
+        /// Length outside `3..=8`.
+        StringError::CharCountOutOfRange { actual } => Length {
+            /// Observed character count.
+            actual: usize,
+        }: "flight code length {actual} not in 3..=8",
+        /// Non-alphanumeric character.
+        StringError::BadChar { offset } => BadChar {
+            /// Offending UTF-8 byte offset.
+            offset: usize,
+        }: "flight code char at byte offset {offset} is not ASCII alphanumeric",
+        unreachable StringError::ByteLenOutOfRange { .. }
             | StringError::Empty
             | StringError::BadFirstChar
-            | StringError::BadHexLength { .. } => unreachable!(
-                "composition emits only CharCountOutOfRange and BadChar"
-            ),
-        })
+            | StringError::BadHexLength { .. },
     }
-
-    pub fn as_str(&self) -> &str { self.0.as_inner() }
 }
+
+let code = FlightCode::try_from("BA2490").unwrap();
+assert_eq!(code.as_inner(), "BA2490");
+assert_eq!(FlightCode::try_from("AB").unwrap_err(), FlightCodeError::Length { actual: 2 });
 ```
 
-The newtype is the domain. The `Refined<...>` is implementation. The
-rest of the library is a catalogue of rules to plug into that slot.
-A runnable version lives in
-[`tests/flat_domain_error.rs`](tests/flat_domain_error.rs).
+Under Verus, every listed `unreachable` variant is proved dead by Z3; in both
+ordinary and verified builds, `_` catch-alls are rejected at compile time.
 
-## What ships
+### Cross-Field Records (`record!`)
 
-Rules group by carrier type. Each family returns one flat error
-enum, so an `And<A, B>` composition surfaces a flat enum the newtype
-can map 1:1 into its domain variants.
+Use `record!` for static product invariants across owned fields:
 
-- **Numeric** (signed and unsigned integers, `usize`, `isize`) —
-  `Within<MIN, MAX>`, `AtLeast`, `AtMost`, `GreaterThan`, `LessThan`
-  (closed and open bounds compose to all four PostgreSQL range
-  shapes), `EqualTo<N>` and `NotEqualTo<N>` (singleton and
-  exclusion), and the sign aliases `NonZero`, `Positive`, `Negative`.
-- **Float** (`f32`, `f64`) — `NotNan`, `NotInfinite`, `Finite`,
-  plus `InClosedRange` with four `i64` const generics
-  (`MIN_NUMERATOR`, `MIN_DENOMINATOR`, `MAX_NUMERATOR`,
-  `MAX_DENOMINATOR`) — numerator / denominator pairs since Rust
-  2024 lacks `f64` const generics.
-- **String** — `LenChars`, `LenBytes`, `NonEmpty`, `EachChar<P>`,
-  `FirstChar<P>`, built-in `CharPredicate` markers, and the
-  `SchemaChar` opt-in for predicates with reflectable character sets.
-- **Collection** (`Vec<T>`) — `LenItems`, `AllItems<R>`,
-  `UniqueByKey`, `Distinct`, `Sorted`, `NoneOf<P>`, `AnyOf<P>`.
-- **Path** (`String`) — `RelativePath`.
-- **Composition** — `And<A, B>`, `Or<A, B>`, plus `Not<R>` and
-  `Xor<A, B>` (numeric-only for now). N-ary tuple-based
-  `All<(R1, ..., RN)>` and `Any<(R1, ..., RN)>` (arities 2..=8) for
-  flat composition without binary nesting.
-- **Transformers** (`Rule<String>`) — `Trim<R>`, `AsciiLowercase<R>`,
-  `AsciiUppercase<R>`. Normalise input before delegating, so the
-  stored carrier is the canonical form.
-- **Schema reflection** — `SchemaRule<T>` opt-in descriptions for
-  expressible rules; `Schema` values drive boundary matrices, schema
-  cross-checks, residual-state reports, human-readable descriptions,
-  and schema equality / ordering.
-- **Closed sets** — `ClosedSet` plus `closed_set!` for provider wire
-  tokens where the enum itself is the constructive target, not a
-  `Refined<String, _>` wrapper.
-- **Total maps** — `TotalMap<K, V>` for one value per `ClosedSet`
-  member, with total lookup, pointwise map/zip/order, validated map
-  serde, and constructive `Arbitrary` support.
-- **Bounded indices** — `IndexBelow<N>` for a native `usize` known to
-  be below the same const bound that sizes its table, with const
-  construction, proof-preserving checked arithmetic, serde, and
-  constructive `Arbitrary` support.
-- **Records** — `record!` for static product relations such as
-  `from <= to`, preserving an opaque tuple-carrier proof while exposing
-  named fields and flat serde.
-- **Macros** — `refinement!` for nominal newtypes,
-  `deserialize_rule!` for default serde gating, `closed_set!`, and
-  `record!`, plus feature-gated `pattern!` for compile-time-validated
-  regex rules.
+```rust
+use vs::record;
 
-Behind Cargo features:
+record! {
+    /// Inclusive integer range (`from <= to`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct IntRange {
+        /// Lower endpoint.
+        from: i32,
+        /// Upper endpoint.
+        to: i32,
+    }
 
-- `hex` — `HexChar`, `HexFixedLower`, `HexFixedAny`, and
-  `HexFixedNormalized` (no extra deps).
-- `unicode` — `PrintableLine`, `PrintableMultiline`,
-  `PrintableChar`, plus `BoundedLine` / `BoundedText`.
-- `decimal` — `DecimalPositive`, `DecimalScale<S>`,
-  `DecimalPrecision<P>`, `DecimalInRange<...>`.
-- `chrono` — `DateAtLeast`, `DateAtMost`, `DateInRange`, plus the
-  `DateTime<Utc>` analogues.
-- `url` — `HttpUrl`, a parsed `url::Url` carrier for HTTP/HTTPS URLs
-  with host required, userinfo and fragments rejected, and a pre-parse
-  byte cap on string ingress.
-- `regex` — `Pattern<const RE: &'static str>` and `pattern!`.
-  `Pattern` is a whole-string rule for positional grammars that the
-  character-class primitives cannot express ergonomically.
-- `serde` — `Serialize` / `Deserialize` for `Refined<T, R>`.
-  Deserialisation routes through `try_new`, so bad payloads are
-  rejected with the rule's own error.
-- `proptest` — `Arbitrary` for `Refined<T, R>` and `refinement!`
-  newtypes. Every generated value satisfies the rule by construction;
-  no `prop_assume!` filtering needed downstream. `record!` is the
-  cross-field exception: it filters the independently generated field
-  product through the joint rule inside the generated strategy. Its
-  acceptance rate is the relation's density over that product, so very
-  sparse relations can still exhaust Proptest's filter budget. The
-  `whittle::testing` helpers add property harnesses and schema-derived
-  boundary matrices.
+    rule(from, to) {
+        if *from > *to {
+            return Err(IntRangeError::Reversed);
+        }
+        Ok(())
+    }
 
-[`SKILL.md`](SKILL.md) has the full primitive catalogue, predicate
-list, and the process for adding a new domain type.
+    /// Range construction error.
+    error IntRangeError {
+        /// Lower endpoint exceeds upper endpoint.
+        Reversed => "from must be on or before to",
+    }
+}
 
-## Reach for whittle when
+let range = IntRange::try_new(1, 3).unwrap();
+assert_eq!((*range.from(), *range.to()), (1, 3));
+assert_eq!(range.into_parts(), (1, 3));
+```
 
-- You'd reach for a domain newtype around a primitive (identifier,
-  percentage, bounded length, hex hash, relative path, HTTP URL,
-  non-empty list).
-- You're hand-rolling `try_new` / `from_str` validators that return
-  ad-hoc errors and scattering the same predicate across modules.
-- You want serde to refuse invalid input instead of accepting it and
-  panicking later.
-- You want `proptest::Arbitrary` strategies that emit valid domain
-  values without `prop_assume!` filtering downstream.
-- You have a static cross-field relation over owned fields and want an
-  opaque product carrier with named accessors and flat serde; use
-  `record!` instead of an open struct plus ad-hoc `try_new`.
+### Closed Sets, Total Maps, Weakening, and Schema Reflection
 
-## Skip whittle when
+```rust
+use vs::primitive::{Within};
+use vs::{Refined, TotalMap, admitted_set, closed_set};
 
-- The invariant is dynamic — depends on a runtime config, another
-  aggregate, or a database row. Whittle rules are pure functions on a
-  single carried value; relations that cannot be owned by a refined
-  value still belong in a parent smart constructor.
-- The carrier should mutate in place after construction. Whittle
-  exposes only `into_inner` → mutate → `try_new`; there is no
-  `as_mut`.
-- You want serde or proptest glue on a borrowed carrier. String
-  validation rules refine `&str`, `Box<str>`, and `Cow<'_, str>` as
-  well as `String` (the sealed `StrCarrier` set), but the derived
-  integrations (`serde`, `proptest`, schema) stay on the owned
-  `String` carrier; borrowed carriers construct through `try_new`
-  only.
+closed_set! {
+    /// Cabin fare class.
+    pub enum CabinClass {
+        /// Economy cabin.
+        Economy = "economy",
+        /// Business cabin.
+        Business = "business",
+    }
+}
 
-## Learn more
+let fares = TotalMap::try_new([
+    (CabinClass::Economy, 199_u32),
+    (CabinClass::Business, 899_u32),
+]).unwrap();
+assert_eq!(fares[CabinClass::Business], 899);
 
-- [`tests/`](tests/) — every public pattern as a runnable
-  integration test, indexed in [`tests/README.md`](tests/README.md).
-- [`docs/IDEA.md`](docs/IDEA.md) — authoritative project
-  specification.
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — concrete
-  architecture derived from `IDEA.md`.
-- [`SKILL.md`](SKILL.md) — patterns, anti-patterns, primitive
-  catalogue, and the process for adding a new domain type. Written
-  for both humans and LLMs.
+// Zero-cost proof-preserving weakening over library-proved Implies edges.
+let tight: Refined<u16, Within<10, 20>> = Refined::try_new(15).unwrap();
+let wide: Refined<u16, Within<0, 100>> = tight.weaken();
+assert_eq!(*wide.as_inner(), 15);
+
+// Runtime schema reflection (`admitted_set!` falls back to "opaque" for
+// hand-written rules without `SchemaRule`).
+let desc = admitted_set!(u16, Within<0, 100>);
+assert!(desc.contains("0..=100"));
+```
+
+### Compile-Time Literal and Pattern Macros
+
+With `literals` (and `chrono` / `decimal`) or `regex` enabled, compile-time
+validated macros expand on 100% stable Rust:
+
+```rust
+// `literals` feature (+ `chrono` for `date!`, `decimal` for `decimal!`):
+type Backoff   = vs::duration!(250ms..=30s);
+type Prob      = vs::float_range!(0.0..=1.0);
+type Release   = vs::date!(2020-01-01..=2030-12-31);
+type UnitPrice = vs::decimal!(0.01..=999.99);
+
+// `regex` feature (anchored whole-string `\A(?:RE)\z`, zero nightly):
+vs::define_pattern!(pub FlightPattern = r"^[A-Z]{2}[0-9]{1,4}$");
+```
+
+## Feature Flags
+
+All optional features are off by default (`default = []`) and strictly
+additive:
+
+| Feature | Dependency | Layer | Surface |
+| --- | --- | --- | --- |
+| `serde` | `serde` (`alloc`) | L4 | Gated codecs, streaming bounds |
+| `proptest` | `proptest` (`std`) | L4 | `ArbitraryRule`, `testing` |
+| `literals` | `vs-macros` | L3 | `duration!`, `date!`, `decimal!` |
+| `hex` | (none) | L1 | `HexChar`, `HexFixed*` |
+| `url` | `url` | L4 | `HttpUrl` (`<= 2_048` byte cap) |
+| `regex` | `regex`, `vs-macros` | L4 | `Pattern<P>`, `define_pattern!` |
+| `chrono` | `chrono` | L4 | `Date*`, `DateTime*` (`Utc`) |
+| `decimal` | `rust_decimal` | L4 | `Decimal{Positive,Scale,...}` |
+| `unicode` | `unicode-general-category` | L4 | `PrintableChar` allowlist |
+
+(`literals` also enables `float_range!`; `date!` additionally requires `chrono`
+and `decimal!` additionally requires `decimal`.)
+
+`PrintableLine`, `PrintableMultiline`, `BoundedLine`, and `BoundedText` live in
+unconditional Layer 1 (zero external dependencies) and are also re-exported
+under `unicode`.
+
+## `AllItems<R>` vs `Vec<Refined<T, R>>`
+
+Choose based on how downstream code consumes collection elements:
+
+- **`Refined<Vec<T>, AllItems<R>>`** stores a flat `Vec<T>` whose
+  `as_inner().iter()` yields `&T` — ideal when passing `&[T]` directly to
+  slice-based APIs while Verus callers still retain
+  `forall|i| R::spec_carried(v.model()[i])`.
+- **`Vec<Refined<T, R>>`** preserves each element's proof in its element type
+  with identical memory layout (`#[repr(transparent)]`), so indexing,
+  iteration, and extraction keep the refinement proof in ordinary non-Verus
+  Rust.
+
+See [`SKILL.md`](SKILL.md) and [`docs/DESIGN.md`](docs/DESIGN.md) for the full
+decision guide.
+
+## Stratified 5-Layer Architecture and TCB
+
+`vs-core` enforces a strictly acyclic module stack checked by `verus_syn` AST
+hygiene on every `just verify` run:
+
+- **Foundation TCB (`trusted_std`)** — minimal audited Verus/stdlib bridges
+  (`RuleMarker`, sealed `Gate`/`force_gate`, unwind-safe `Vec` reserve/push,
+  `Duration`/`IpAddr`/`f64`-bits/`Box<str>`/`char`/`BTreeMap::pop_first`).
+- **Layer 0 (`kernel`)** — verified microkernel (`Model`, `StableModel`,
+  `Opaque<T>`, `VerifiedClone`/`VerifiedEq`/`VerifiedOrd`, `SpecRule`, `Rule`,
+  `Check`, `Filter`, sealed `PureFilter`/`Implies`, `Rejected`, `Refined`).
+- **Layer 1 (`primitive`, `transform`, `composition`, `implies`,
+  `macros_core`)** — verified numeric, `IndexBelow`, string, transformer,
+  collection, `BTreeMap`, duration, network, path, core `ClosedSet`,
+  `NonNanCanonicalF64`, pure streaming/range engines, and `record_core!`.
+- **Layer 2 (`algebra`)** — self-hosted "vs-on-vs" `LenBound`, `CharRange`,
+  surrogate-aware `CharSet`, sealed regime-typed `Schema` with `Schema::Empty`
+  and Z3-proved `SchemaRule`, `ClosedSetError`, `TotalMap`, and `SizeProfile`.
+- **Layer 3 (`macros`, `vs-macros`)** — dual-target `refinement!`, `record!`,
+  `closed_set!`, `deserialize_rule!`, `serialize_flat!`, and compile-time
+  literal proc-macros.
+- **Layer 4 (`boundary`, TCB)** — quarantined external adapters (`serde`,
+  `proptest`, `testing`, `float`, `url`, `pattern`, `date`, `datetime`,
+  `decimal`, `unicode`) with zero `Refined::from_proven` calls.
+
+See [`docs/verification.md`](docs/verification.md) for the complete proved
+contracts, TCB inventory, non-goals audit (`VS-NG-01`..`VS-NG-07`), and CI gate
+evidence.
+
+## Documentation and Examples
+
+- [`docs/README.md`](docs/README.md) — index of authoritative specifications
+  and live engineering references.
+- [`docs/verification.md`](docs/verification.md) — proved contracts, complete
+  TCB inventory, non-goals audit, and deferred milestones.
+- [`docs/DESIGN.md`](docs/DESIGN.md) — one-sitting narrative design overview.
+- [`SKILL.md`](SKILL.md) — practitioner and AI-agent guide covering every rule
+  family, macro, pitfall, and pattern.
+- [`tests/`](tests/) — runnable integration test corpus covering every public
+  family, macro, foreign carrier, and negative verification control.
 
 ## License
 

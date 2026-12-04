@@ -13,24 +13,32 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
 - **`vstd`:** `=0.0.0-2026-11-01-0251` (`default-features = false`,
   `features = ["alloc"]`).
 - **`verusfmt`:** `0.7.4` (installed under `.tools/bin/verusfmt`).
-- **Crate opt-in:** `crates/vs-core/Cargo.toml` sets
-  `[package.metadata.verus] verify = true`.
+- **Crate opt-in:** `crates/vs-core/Cargo.toml` and
+  `tests/verus_downstream/Cargo.toml` set
+  `[package.metadata.verus] verify = true`. `tests/verus_downstream` declares
+  zero mirrored upstream feature names (using `downstream_codecs`,
+  `downstream_props`, `downstream_all` with `unexpected_cfgs = "deny"`).
 - **Gate command:** `scripts/verify` (invoked by `just verify` and `just ci`)
   enforces crate opt-in, runs `verus_syn` AST proof hygiene and lower-to-higher
-  layer-import acyclicity, and then executes all isolated Verus jobs
+  layer-import acyclicity, and then executes all **13** isolated Verus jobs
   concurrently across a bounded worker pool (default `4` workers, configurable
   via `VS_VERIFY_JOBS`, clamped to `1..=jobs`): all 10 `vs-core` feature
   profiles (`default`, `hex`, `serde`, `proptest`, `url`, `chrono`, `decimal`,
   `unicode`, `regex,literals`, `all-features`) in dedicated
   `target/verus/profile-<sanitized-label>` directories (each running a fresh
   `cargo clean --package vs-core` before `cargo verus verify --locked --offline`),
-  the 7 active verbatim `docs/ARCHITECTURE.md` blocks in
-  `target/verus/arch-blocks`, and the standalone `tests/verus_downstream`
-  fixture crate (`default` and `all-features`) in
+  the **7/7** active verbatim `docs/ARCHITECTURE.md` blocks in
+  `target/verus/arch-blocks`, and the 2 standalone `tests/verus_downstream`
+  fixture profiles (`default` and `all-features`) in
   `target/verus/downstream-default` and `target/verus/downstream-all-features`
   (each running a fresh `cargo clean --package verus_downstream`). Each job's
   stdout/stderr is buffered and flushed deterministically in job order, and any
   failure or zero verified project library bodies fails the gate.
+- **Verify-gate negative controls (`just verify-gate`):** runs all **23/23**
+  control tests in `tests/verify_gate.rs` via `cargo nextest` covering AST
+  hygiene rejections, layer-import violation rejections, zero-body count
+  detection, Verus negative fail-to-verify fixtures (including dead-arm
+  unsoundness), and downstream proof-bypass controls.
 - **Isolated mutation testing (`just mutants`):** runs
   `cargo mutants --workspace --no-shuffle -j 2` (accepting extra CLI flags via
   positional arguments) with `env -u CARGO_TARGET_DIR` and
@@ -39,20 +47,24 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   even when invoked from a worktree with `CARGO_TARGET_DIR` exported.
 - **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
   `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
-  (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100%
+  (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100.00%
   thresholds on regions, functions, lines, and branches). `vs-core` enables
   `#![cfg_attr(coverage_nightly, feature(coverage_attribute))]` exclusively
   under `cfg(coverage_nightly)` (inactive under stable `1.99.1` and Verus).
-  Verus-proved dead `unreachable!()` arms route through a single Layer-0
-  `#[cfg_attr(coverage_nightly, coverage(off))]` helper (`unwrap_proved_some`)
-  whose `None` branch carries `requires opt.is_some()` and `assert(false)`,
-  keeping all reachable classification and mapping logic 100% instrumented and
-  covered.
+  Zero `#[coverage(off)]` annotations exist outside Layer 0's single audited
+  `unwrap_proved_some` helper (`crates/vs-core/src/kernel/laws.rs`), whose
+  `None` branch carries `requires opt.is_some()` and `assert(false)`.
+- **Layer 4 construction discipline:** zero `Refined::from_proven` calls exist
+  anywhere under `crates/vs-core/src/boundary/`; every Layer 4 adapter
+  converges on Verus-verified Layer 0–2 entry points.
 
 ## 2. Verified Executable Code
 
-### Layer 0 Microkernel (`L0-02`, `L0-03`)
+### Layer 0 Microkernel (`L0-02`, `L0-03`, `L0-04`)
 
+- `crates/vs-core/src/kernel/sealed.rs`: sealed Layer 0 supertraits
+  `PureSealed<T>` and `EdgeSealed<T, W>` preventing downstream crates from
+  forging `PureFilter` or `Implies` edges in ordinary non-Verus builds.
 - `crates/vs-core/src/kernel/traits.rs`: `Model`, `StableModel`,
   `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Opaque<T>` (`Copy`-only
   `VerifiedClone`), `SpecRule<T>`, `Rule<T>` (authoritative `refine` and
@@ -62,11 +74,18 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `VerifiedErrorMapper<T, R>`, and the single Layer-0 proved-dead helper
   `unwrap_proved_some<T>`.
 - `crates/vs-core/src/kernel/carrier.rs`: `Refined<T, R>` (`wf`,
-  `from_proven`, `try_new`, `as_inner`, `into_inner`, `weaken` forcing
-  `EdgeGate`, `try_weaken`, `try_map` with explicit `#[trigger]` and no
-  `T: 'static`, `try_reserve_vec`, `push_vec_within_capacity`,
-  `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Clone`, `Copy`, `AsRef<T>`,
-  and manual pass-through formatting/hashing/comparison impls).
+  `from_proven`, `try_new`, `as_inner`, `into_inner`, `lemma_carried`,
+  `weaken` forcing `EdgeGate`, `try_weaken`, `try_map` with explicit
+  `#[trigger]` and no `T: 'static`, `try_reserve_vec`,
+  `push_vec_within_capacity`, `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`,
+  `PartialEqSpecImpl`/`PartialOrdSpecImpl`/`OrdSpecImpl`, `Clone`, `Copy`,
+  `AsRef<T>`, and manual pass-through formatting/hashing/comparison impls).
+- `crates/vs-core/src/kernel/carriers.rs`: `Model`, `StableModel`,
+  `VerifiedClone`, and scalar `VerifiedEq`/`VerifiedOrd` impls for built-in
+  carriers (integers, `NonZeroUsize`, `bool`, `char`, `f32`/`f64` omitting
+  `VerifiedEq`/`VerifiedOrd`, `String`/`&str`/`Box<str>`/`Cow<'_, str>`,
+  `Duration`, `IpAddr`/`SocketAddr`, `Vec<T>`, `BTreeMap<K, V>`, `Option<T>`,
+  and tuples `2..=8`).
 - **Verbatim `docs/ARCHITECTURE.md` blocks:** `scripts/verify` extracts and
   Verus-verifies all 7 verbatim Rust blocks across `ARC-L0-01` (3 blocks),
   `ARC-L0-02` (1 block), `ARC-L1-01` (1 block), `ARC-L1-04` (1 block), and
@@ -77,6 +96,51 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   live inside `verus!`. Non-macro modules remain covered by `cargo-mutants`,
   while Verus-verified bodies rely on Z3 contract discharge plus 100% 4-axis
   branch coverage (`just coverage`).
+
+### Layer 1 Composition and Heterogeneous Error Lifts (`L1-00`)
+
+- `crates/vs-core/src/composition.rs`: homogeneous `And`, `Or`, n-ary `All`
+  and `Any` (`2..=8`), sealed `PipelineCompatible` (blanket proved impl for
+  right-hand `PureFilter`, statically rejecting non-idempotent
+  `And<LenChars<3, 3>, Trim<NonEmpty>>`), sealed `OrCompatible`, proof-carrying
+  `MapErr` (`try_new_refined` constructing `Rejected<T, R>` solely on `Err`),
+  and coherence-safe zero-sized `ErrorLift` markers (`IdLift`, `LiftErr`,
+  `AndLift`, n-ary `AllLift` `2..=8`).
+
+### Layer 1 Numeric and Finite-Index Primitives (`L1-01`)
+
+- `crates/vs-core/src/primitive/numeric.rs`: verified `Numeric` trait over
+  `i8..=i128`, `u8..=u64`, `isize`, `usize`, and `NonZeroUsize` (excluding
+  `u128`), `NumericError`, sealed carrier-width gates (`PointerWidthFitsI128Gate`,
+  `WithinGate`, `AtLeastGate`, `AtMostGate`, `GreaterThanGate`, `LessThanGate`,
+  `EqualToGate`), pure-filter rules `Within`, `AtLeast`, `AtMost`,
+  `GreaterThan`, `LessThan`, `EqualTo`, boolean numeric combinators `Not` and
+  `Xor`, aliases `NotEqualTo`, `NonZero`, `Positive`, `Negative`, and `const`
+  constructors (`try_new_i8`..`try_new_usize`).
+- `crates/vs-core/src/primitive/index.rs`: `usize`-native `IndexBelow<N>`
+  (sealed `IndexBelowGate<N>` rejecting `N == 0`), `IndexError`,
+  `const try_new`, proof-preserving `checked_add` and `checked_sub`, and
+  Z3-proved panic-free array indexing `get_from` / `get_mut_from` on `[T; N]`.
+
+### Layer 1 Core `ClosedSet`, Bit Floats, Pure Engines, and `macros_core`
+
+- `crates/vs-core/src/primitive/closed_set_core.rs`: `ClosedSet` trait with
+  single authoritative `members()` table linked pointwise to `spec_members()`,
+  total `member_at`, `lemma_table_wf`, `lemma_bijection`, `index_of`,
+  `as_str`, `ClosedSetTableError`, and `verify_table` for hand-written
+  non-Verus implementations.
+- `crates/vs-core/src/primitive/float_bits.rs`: `NonNanCanonicalF64` bit-level
+  IEEE-754 `f64` non-NaN check, `-0.0 -> +0.0` canonicalisation, and total
+  order over `u64` bits feeding Layer 2 `Schema` with zero Layer 4 dependency.
+- `crates/vs-core/src/primitive/pure_engines.rs`: unconditional default-feature
+  verified engines `BoundOrderGate`, `StreamingSeqBound`, `StreamingMapBound`,
+  `HttpUrlLenGuard`, `DateDaysBound`, `DateTimeTicksBound` (`2_000_000_000`
+  ticks/sec order isomorphism), and `DecimalRangeBound` / `ScaledDecimal` /
+  `mantissa_digits`.
+- `crates/vs-core/src/macros_core.rs`: Layer 1 declarative `record_core!`
+  expanding strictly to Layer 0 (`Refined`, `Check`, `Filter`, `Model`,
+  `StableModel`, optional `verified(Clone, Eq, Ord)`), enabling Layer 2
+  `LenBound` and `CharRange` acyclically.
 
 ### Layer 1 String Grammar and Canonicalising Transformers (`L1-02`)
 
@@ -359,8 +423,9 @@ and downstream Verus witnesses in `tests/verus_downstream/src/lib.rs` and
   and `try_weaken [name] => Target;` delegates to `Target::try_new(self.into_inner())`
   without naming or accessing `Target`'s rule or private field. All Verus
   imports route hygienically through `$crate::__vstd`, and feature dispatch
-  hooks invoke `$crate::__vs_emit_serde!` and `$crate::__vs_emit_proptest!`
-  (no-ops until `L4-01`/`L4-02`).
+  hooks invoke `$crate::__vs_emit_serde!` (`L4-01`, active under `serde`) and
+  `$crate::__vs_emit_proptest!` (`L4-02`, active under `proptest`), expanding
+  to no-ops when their respective features are disabled.
 - **Downstream verification & negative control (`VS-VERUS-04`, `VS-VERUS-05`):**
   `tests/verus_downstream` verifies production `vs::refinement!` and
   `vs_core::refinement!` (nested `>>>` flat specs, ASCII broadcast, partial
@@ -418,6 +483,18 @@ downstream Verus witnesses in `tests/verus_downstream/src/lib.rs`):
 - **TCB & coverage discipline:** zero new TCB bridges in `trusted_std.rs` and
   zero new `coverage(off)` annotations.
 
+### Layer 3 Feature Dispatch and Compile-Time Literal Proc-Macros (`L3-00`, `L3-03`)
+
+- `crates/vs-core/src/macros/feature_dispatch.rs`: `#[doc(hidden)]`
+  `__vs_emit_serde!` and `__vs_emit_proptest!` dispatch macros selected inside
+  `vs-core` so downstream crates never need mirrored `serde`/`proptest` Cargo
+  feature names (`ARC-STRAT-01`).
+- `crates/vs-macros/src/{lib,date,decimal,duration,float_range,parse_util,pattern}.rs`:
+  100% stable-Rust compile-time validated proc-macros (`duration!`, `date!`,
+  `float_range!`, `decimal!`, and `#[cfg(feature = "regex")]`
+  `define_pattern!`) resolving `::vs` / `::vs_core` via `proc-macro-crate` and
+  expanding directly into verified Layer 1 / Layer 4 rule types (`ARC-L3-03`).
+
 ## 3. Trusted Computing Base (TCB) Inventory
 
 The following components are outside direct Z3 discharge:
@@ -471,24 +548,38 @@ The following components are outside direct Z3 discharge:
      `final(map)@`; `Some((k, v))` implies `old(map)@.contains_key(k)`,
      `old(map)@[k] == v`, `final(map)@ == old(map)@.remove(k)`, and
      `k.cmp_spec(&other) == Ordering::Less` for every remaining key `other`.
-   - Sealed `Gate::VALID` compile-time assertions in Layer 1 (`#[verifier::external_body]`
-     const assertions paired with `gate_wf()`): `BoundOrderGate<MIN, MAX>`
-     (`primitive/pure_engines.rs`), numeric/index gates
-     (`primitive/numeric.rs`, `primitive/index.rs`), `LenGate` /
-     `EvenHexLenGate` (`primitive/string.rs`), `LenItemsGate` /
-     `NonEmptyMinGate` (`primitive/collection.rs`), `DurationBoundGate<NANOS>`,
-     and `DurationRangeGate<MIN_NANOS, MAX_NANOS>` (`primitive/duration.rs`),
-     plus implication edge gates in `implies.rs` (`PairGate`,
-     `NumericWithinToWithinGate`, `NumericLowerToAtLeastGate`,
-     `NumericUpperToAtMostGate`, `NumericGreaterToGreaterGate`,
-     `NumericLessToLessGate`, `NumericGreaterToAtLeastGate`,
-     `NumericLessToAtMostGate`, `NumericAtLeastToGreaterGate`,
-     `NumericAtMostToLessGate`, `NumericGreaterToNotEqualGate`,
-     `NumericLessToNotEqualGate`, `NumericAtLeastToNotEqualGate`,
-     `NumericAtMostToNotEqualGate`, `NumericWithinToNotEqualGate`,
-     `NumericEqualToWithinGate`, `NumericEqualToNotEqualGate`,
-     `LenNarrowGate`, `LenNonEmptyGate`, `DurationRangeNarrowGate`,
-     `DurationLowerNarrowGate`, and `DurationUpperNarrowGate`).
+   - Sealed `Gate::VALID` compile-time assertions (**53** total across the
+     workspace; each `#[verifier::external_body]` `const VALID: ()` assertion
+     is paired with a matching `gate_wf()` spec and covered by compile-fail
+     tests):
+     - `trusted_std.rs` (1): `AlwaysValidGate`.
+     - `primitive/numeric.rs` (7): `PointerWidthFitsI128Gate`, `WithinGate`,
+       `AtLeastGate`, `AtMostGate`, `GreaterThanGate`, `LessThanGate`,
+       `EqualToGate`.
+     - `primitive/index.rs` (1): `IndexBelowGate`.
+     - `primitive/string.rs` (2): `LenGate`, `EvenHexLenGate` (`hex`).
+     - `primitive/collection.rs` (2): `LenItemsGate`, `NonEmptyMinGate`.
+     - `primitive/duration.rs` (2): `DurationBoundGate`, `DurationRangeGate`.
+     - `primitive/pure_engines.rs` (1): `BoundOrderGate`.
+     - `implies.rs` (22): `PairGate`, `NumericWithinToWithinGate`,
+       `NumericLowerToAtLeastGate`, `NumericUpperToAtMostGate`,
+       `NumericGreaterToGreaterGate`, `NumericLessToLessGate`,
+       `NumericGreaterToAtLeastGate`, `NumericLessToAtMostGate`,
+       `NumericAtLeastToGreaterGate`, `NumericAtMostToLessGate`,
+       `NumericGreaterToNotEqualGate`, `NumericLessToNotEqualGate`,
+       `NumericAtLeastToNotEqualGate`, `NumericAtMostToNotEqualGate`,
+       `NumericWithinToNotEqualGate`, `NumericEqualToWithinGate`,
+       `NumericEqualToNotEqualGate`, `LenNarrowGate`, `LenNonEmptyGate`,
+       `DurationRangeNarrowGate`, `DurationLowerNarrowGate`,
+       `DurationUpperNarrowGate`.
+     - `boundary/float.rs` (2): `FloatRangeGate`, `FloatRangeNarrowGate`.
+     - `boundary/date.rs` (5): `DateBoundGate`, `DateRangeGate`,
+       `DateRangeNarrowGate`, `DateLowerNarrowGate`, `DateUpperNarrowGate`.
+     - `boundary/datetime.rs` (5): `DateTimeBoundGate`, `DateTimeRangeGate`,
+       `DateTimeRangeNarrowGate`, `DateTimeLowerNarrowGate`,
+       `DateTimeUpperNarrowGate`.
+     - `boundary/decimal.rs` (3): `DecimalScaleGate`, `DecimalPrecisionGate`,
+       `DecimalInRangeGate`.
    - Ghost-only empty-type elimination (`L1-03b`, `ARC-L1-05`):
      `lemma_infallible_absurd(_never: core::convert::Infallible)`
      (`ensures false`, zero runtime code). Restores the zero-variant
@@ -920,3 +1011,68 @@ Layer 4 (`unicode-general-category = 1.1.0`, Unicode 16.0.0, `#![no_std]`):
   without `TooManyGlobalRejects` while still converging every sample on
   `Refined::try_new`. Zero new `trusted_std.rs` bridges and zero new
   `#[coverage(off)]` annotations.
+
+## 4. Non-Goals Disposition (`VS-NG-01`..`VS-NG-07`)
+
+Every non-goal declared in [`docs/IDEA.md`](IDEA.md) Section 6 has been
+audited against the shipped workspace (`vs`, `vs-core`, `vs-macros`) and
+documentation:
+
+| ID | Non-Goal | Status |
+| --- | --- | --- |
+| `VS-NG-01` | Runtime SMT solver / theorem prover | **Upheld** |
+| `VS-NG-02` | Nominal-only newtypes without invariants | **Upheld** |
+| `VS-NG-03` | Duplicating stdlib smart-constructor types | **Upheld** |
+| `VS-NG-04` | HTTP framework, wire format, or ORM | **Upheld** |
+| `VS-NG-05` | General-purpose effect system | **Upheld** |
+| `VS-NG-06` | Unbounded arbitrary-trait derive macro | **Upheld** |
+| `VS-NG-07` | Standalone benchmarking framework | **Upheld** |
+
+Audit evidence per non-goal:
+
+- **`VS-NG-01`:** `vstd` ghosts erase to zero runtime code under ordinary
+  `cargo`; Z3 executes only at development/CI time via `scripts/verify`.
+- **`VS-NG-02`:** Every `Refined<T, R>` requires a `Rule<T>`; `SKILL.md` and
+  `DESIGN.md` explicitly route invariant-free nominal IDs away from `vs`.
+- **`VS-NG-03`:** `NonZeroUsize` is supported as a `Numeric` carrier for
+  tighter sub-ranges; `SKILL.md`'s least-power table prefers `NonZeroU16` over
+  `Within<1, 65535>`.
+- **`VS-NG-04`:** Zero network listeners, async runtimes, or database drivers
+  exist in `Cargo.toml`; `serde` is narrow opt-in codec gating only.
+- **`VS-NG-05`:** Only pure synchronous `Rule<T>` is shipped; bounded
+  contextual rules (`VS-API-05`) remain deferred.
+- **`VS-NG-06`:** `refinement!`, `record!`, and `closed_set!` emit only fixed
+  domain-boundary traits (`verified(Clone, Eq, Ord)` rejects arbitrary traits
+  such as `Hash` at compile time).
+- **`VS-NG-07`:** Zero benchmark harness crates or runners are shipped;
+  zero-cost layout (`VS-CORE-03`) is enforced via `size_of` / `align_of` tests.
+
+## 5. Deferred Milestones and Evidence Triggers
+
+The following capabilities from [`docs/IDEA.md`](IDEA.md) and
+[`docs/ARCHITECTURE.md`](ARCHITECTURE.md) Section 11 are intentionally deferred
+until concrete consumer evidence triggers them (avoiding speculative API
+surface):
+
+1. **Contextual Rules (`VS-API-05`):**
+   - *Design contract:* borrowed zero-sized `RefinedRef<'a, T, Env, R>` tied to
+     `&'a Env` (`VS-CORE-03`, valid under immutable-through-`&Env` persistence)
+     paired with owned snapshot `RefinedOwned<T, Env, R>` storing `Env`
+     explicitly, with no default `SchemaRule`.
+   - *Evidence trigger:* first active consumer requiring an invariant dependent
+     on a runtime environment (e.g., configuration or schema registry) that
+     cannot be expressed as an owned `record!`.
+2. **Enum-Subset Markers (`VS-PRIM-06`):**
+   - *Design contract:* marker rules narrowing subsets of an existing foreign
+     enum.
+   - *Evidence trigger:* a consumer encountering overlapping subsets of one
+     foreign enum where smaller local enums plus `From<Local> for Foreign`
+     explode combinatorially.
+3. **Schema-Driven Generation and External Exports (`VS-SCH-02`):**
+   - *Design contract:* `StrategyFromSchema` replacing per-family direct
+     `ArbitraryRule` strategies once boundary-bias parity is demonstrated per
+     family, plus external schema exports (SQL `CHECK` constraints, JSON Schema
+     / `schemars`, `sqlx`, `quickcheck`) derived from Layer 2 `Schema`.
+   - *Evidence trigger:* demonstrated boundary-bias parity for
+     `StrategyFromSchema`, and concrete consumer adoption demanding SQL `CHECK`,
+     `schemars`, `sqlx`, or `quickcheck` integration.
