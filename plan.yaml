@@ -746,10 +746,64 @@ tasks:
 - id: DM-07
   title: Owner review of DM-06 re-audit findings and next refinement cycle decision
   description: Present prioritized evidence-backed DM-06 audit findings to owner for review; for any agreed improvements, plan and execute vs refinements, fold new lessons back into data-modelling, and repeat from DM-06.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-06
+- id: FIX-01
+  title: 'Fix F-01 false float ratio TCB axioms (exact single-rounding) and F-05 #1/#4 float survivors'
+  description: 'Replace double-rounded (num as F)/(den as F) in crates/vs-core/src/boundary/float.rs with exact single-rounding integer i128 shift-and-divide with sticky bit (round-to-nearest-even of num/den), making InClosedRange ordering sound (and shrinking the Float TCB). Add regression tests for all 4 double-rounding witnesses (f32/f64 + float_range!, weaken(), schema(), proptest). Close F-05 #1 (distinct-hash check in primitive/float_bits.rs) and F-05 #4 (direct f32 finite-interval fast-path test in boundary/float_tests.rs). Verify 0 missed mutants on float_bits.rs and float.rs under cap_lints = true, 100% 4-axis coverage, and just ci.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+- id: FIX-02
+  title: Fix F-03 non-canonical uninhabited Schema::Collection and Schema::Canonicalized nodes
+  description: Normalize Schema::collection (element == Empty -> Empty if !len.contains(0) else {[]}; len == 0..=0 -> {[]} with element=None, sorted=false, unique=false), Schema::canonicalized (inner == Empty -> Empty), and spec_fuse_two_schemas (Some(el), None)|(None, Some(el)) arm in crates/vs-core/src/algebra/schema.rs. Preserve Verus proofs of SchemaRule::lemma_schema_exact and intersect associativity, 0 missed mutants on schema.rs, 100% 4-axis coverage, and just ci.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+- id: FIX-03
+  title: Fix F-10 SocketAddr model quotient contradiction and F-13 datetime leap-second compile-time pins
+  description: Extend SocketAddr::model() in crates/vs-core/src/trusted_std.rs and primitive/net.rs to include IPv6 (flowinfo, scope_id) so VerifiedEq/VerifiedOrd match Rust std PartialEq/Ord (add IPv6 scope_id/flowinfo Distinct/Sorted tests). Add compile-time const leap-second supremum pins (from_timestamp(DATETIME_MAX_SECS, 1_999_999_999).is_some() and 2_000_000_000.is_none()) in boundary/datetime.rs. Verify 100% 4-axis coverage and just ci.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+- id: FIX-04
+  title: Fix F-09 refinement! error-block serde streaming, F-14 record! visit_seq trailing elements, and F-07 downstream macros
+  description: 'Preserve DeserializeRule streaming DoS guards on refinement! with error blocks (via streaming error-mapping hook in boundary/serde.rs and macros/feature_dispatch.rs), reject trailing elements in record! visit_seq via IgnoredAny, and add dual-mode Verus+runtime consumer fixtures in tests/verus_downstream/src/lib.rs (zero mirrored features) for all 5 remaining public macros: date!, decimal!, serialize_flat!, deserialize_rule!, and admitted_set!. Verify 0 missed mutants on boundary/serde.rs, 100% 4-axis coverage, just ci, and just verify-gate.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+- id: FIX-05
+  title: Fix F-11 enable cargo-mutants on crates/vs-macros/src/*.rs and close all survivors
+  description: Add crates/vs-macros/src/*.rs to examine_globs in .cargo/mutants.toml, run lint-capped cargo-mutants over all 156 vs-macros mutants, triage and kill every non-equivalent survivor with targeted unit/compile-fail tests in crates/vs-macros, and verify 0 missed mutants, 100% 4-axis coverage, and just ci.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+- id: FIX-06
+  title: Fix F-02/F-04/F-05(#2,#3,#5,#6)/F-08/F-12/F-13 proptest/testing gaps and complete proptest.rs mutation sweep
+  description: 'Fix AndCollection::schema_hint opaque drop and hi==0 short-circuit (F-02); delegate HexFixedLower/HexFixedAny schema_hint to Some(Self::schema()) and add exhaustive assert_eq!(schema_hint(), Some(schema())) across all SchemaRule types (F-04); fix EachChar<EmptyPred> constructive empty string (F-08); add UniqueByKey<IdentityKey> schema fusion and strategy_constrained_by_schema in AndLift/All/AllLift (F-12); add #[should_panic] negative controls for prop_total & prop_string_schema_cross_check, direct Sorted<IdentityKey>::schema_hint assertion, and edge_biased_i128 interior 2..=998 diversity check (F-05 #2/#3/#5/#6, F-13); sweep remaining 652 mutants in boundary/proptest.rs under cap_lints = true and close real survivors.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-02
+- id: FIX-07
+  title: 'Fix F-06 mechanical 1:1 TCB ledger cardinality in scripts/verify, super:: layer audit, and verify-gate in CI'
+  description: 'Harden scripts/verify to ban assume/admit/axiom/assume_specification/unsafe even in TCB files, ban Refined::from_proven in boundary/*, allow #[coverage(off)] only on kernel/laws.rs::unwrap_proved_some, normalize super:: relative imports in layer-import auditing, and enforce exact 1:1 TCB ledger cardinality reconciliation synced with docs/verification.md. Add negative controls in tests/verify_gate.rs, add pinned ubuntu-24.04 verify-gate job in .github/workflows/ci.yml (zero latest tags), and sync docs/verification.md for FIX-01/FIX-03.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-01
+  - FIX-02
+  - FIX-03
+  - FIX-04
+  - FIX-05
+  - FIX-06
 - id: VERUS-MUT-01
   title: Download, investigate, and test Verus-aware cargo-mutants tool
   description: Identify the Verus-aware cargo-mutants port/tool (checking local cargo/workspace history and upstream Verus ecosystem repos), download/install it, investigate its compatibility with vs's pinned Verus 0.2026.11.02.8bf68ee and Rust 1.99.1 toolchain (including verus! { ... } block mutation and spec/proof/exec operators), run a bounded pilot against crates/vs-core, and report feasibility, signal-to-noise, and integration recommendations.
@@ -761,3 +815,32 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/VERUS-MUT-01
   git_base_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
   git_head_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
+- id: VERUS-MUT-02
+  title: Integrate cargo-verus-mutants (config, oracle wrapper, baseline, weekly CI) and run dead-refusal sweep
+  description: Add .verus-mutants.toml (vs-core only, excluding tests/ and *_witnesses.rs), scripts/verus-mutants-oracle (cargo verus focus + verus-partial clean + --cap-lints=warn), .verus-mutants-baseline.toml, just verus-mutants diff-scoped recipe, and weekly .github/workflows/verus-mutants.yml (pinned ubuntu-24.04, cargo-verus-mutants@0.3.2, zero latest tags). Run the 56-mutant --operator dead-refusal sweep across vs-core, triage any findings, and document in docs/verification.md.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-07
+- id: DM-08
+  title: Update data-modelling skill to 2026-12-v4 with DM-06 and FIX-01..07 / VERUS-MUT-02 learnings
+  description: 'Apply the 3 approved DM-06 skill refinements (double-rounding numeric TCB axiom test above 2^24/2^53, banning .is_some() as sole shadow-denotation assertion, mandatory #[should_panic] negative controls for test-oracle helpers) plus any new lessons from FIX-01..FIX-07 and VERUS-MUT-02 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v4, mado check + just validate-skills).'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-07
+  - VERUS-MUT-02
+- id: DM-09
+  title: Second independent data-modelling (2026-12-v4) re-audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v4) to re-audit vs after all FIX-01..FIX-07 and VERUS-MUT-02 changes land, and confirm full offline just ci, just coverage, just verify-gate, and cargo deny exit 0.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-08
+- id: DM-10
+  title: Owner review of DM-09 re-audit findings
+  description: Present DM-09 audit report and any remaining or new findings to owner for review and decision.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-09
