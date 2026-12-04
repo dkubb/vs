@@ -753,38 +753,48 @@ tasks:
 - id: FIX-01
   title: 'Fix F-01 false float ratio TCB axioms (exact single-rounding) and F-05 #1/#4 float survivors'
   description: 'Replace double-rounded (num as F)/(den as F) in crates/vs-core/src/boundary/float.rs with exact single-rounding integer i128 shift-and-divide with sticky bit (round-to-nearest-even of num/den), making InClosedRange ordering sound (and shrinking the Float TCB). Add regression tests for all 4 double-rounding witnesses (f32/f64 + float_range!, weaken(), schema(), proptest). Close F-05 #1 (distinct-hash check in primitive/float_bits.rs) and F-05 #4 (direct f32 finite-interval fast-path test in boundary/float_tests.rs). Verify 0 missed mutants on float_bits.rs and float.rs under cap_lints = true, 100% 4-axis coverage, and just ci.'
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
+  git_branch: dkubb/fix/fix-01-float-ratio-single-rounding
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-01
 - id: FIX-02
   title: Fix F-03 non-canonical uninhabited Schema::Collection and Schema::Canonicalized nodes
   description: Normalize Schema::collection (element == Empty -> Empty if !len.contains(0) else {[]}; len == 0..=0 -> {[]} with element=None, sorted=false, unique=false), Schema::canonicalized (inner == Empty -> Empty), and spec_fuse_two_schemas (Some(el), None)|(None, Some(el)) arm in crates/vs-core/src/algebra/schema.rs. Preserve Verus proofs of SchemaRule::lemma_schema_exact and intersect associativity, 0 missed mutants on schema.rs, 100% 4-axis coverage, and just ci.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
+  git_branch: dkubb/fix/fix-02-schema-canonical-empty
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-02
 - id: FIX-03
   title: Fix F-10 SocketAddr model quotient contradiction and F-13 datetime leap-second compile-time pins
   description: Extend SocketAddr::model() in crates/vs-core/src/trusted_std.rs and primitive/net.rs to include IPv6 (flowinfo, scope_id) so VerifiedEq/VerifiedOrd match Rust std PartialEq/Ord (add IPv6 scope_id/flowinfo Distinct/Sorted tests). Add compile-time const leap-second supremum pins (from_timestamp(DATETIME_MAX_SECS, 1_999_999_999).is_some() and 2_000_000_000.is_none()) in boundary/datetime.rs. Verify 100% 4-axis coverage and just ci.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
+  git_branch: dkubb/fix/fix-03-socketaddr-model-datetime-pins
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-03
 - id: FIX-04
   title: Fix F-09 refinement! error-block serde streaming, F-14 record! visit_seq trailing elements, and F-07 downstream macros
   description: 'Preserve DeserializeRule streaming DoS guards on refinement! with error blocks (via streaming error-mapping hook in boundary/serde.rs and macros/feature_dispatch.rs), reject trailing elements in record! visit_seq via IgnoredAny, and add dual-mode Verus+runtime consumer fixtures in tests/verus_downstream/src/lib.rs (zero mirrored features) for all 5 remaining public macros: date!, decimal!, serialize_flat!, deserialize_rule!, and admitted_set!. Verify 0 missed mutants on boundary/serde.rs, 100% 4-axis coverage, just ci, and just verify-gate.'
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
+  git_branch: dkubb/fix/fix-04-macro-serde-downstream
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-04
 - id: FIX-05
   title: Fix F-11 enable cargo-mutants on crates/vs-macros/src/*.rs and close all survivors
   description: Add crates/vs-macros/src/*.rs to examine_globs in .cargo/mutants.toml, run lint-capped cargo-mutants over all 156 vs-macros mutants, triage and kill every non-equivalent survivor with targeted unit/compile-fail tests in crates/vs-macros, and verify 0 missed mutants, 100% 4-axis coverage, and just ci.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
+  git_branch: dkubb/fix/fix-05-vs-macros-mutants
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-05
 - id: FIX-06
   title: Fix F-02/F-04/F-05(#2,#3,#5,#6)/F-08/F-12/F-13 proptest/testing gaps and complete proptest.rs mutation sweep
   description: 'Fix AndCollection::schema_hint opaque drop and hi==0 short-circuit (F-02); delegate HexFixedLower/HexFixedAny schema_hint to Some(Self::schema()) and add exhaustive assert_eq!(schema_hint(), Some(schema())) across all SchemaRule types (F-04); fix EachChar<EmptyPred> constructive empty string (F-08); add UniqueByKey<IdentityKey> schema fusion and strategy_constrained_by_schema in AndLift/All/AllLift (F-12); add #[should_panic] negative controls for prop_total & prop_string_schema_cross_check, direct Sorted<IdentityKey>::schema_hint assertion, and edge_biased_i128 interior 2..=998 diversity check (F-05 #2/#3/#5/#6, F-13); sweep remaining 652 mutants in boundary/proptest.rs under cap_lints = true and close real survivors.'
