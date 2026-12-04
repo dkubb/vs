@@ -193,3 +193,27 @@ required-features = ["url", "proptest"]
 [[test]]
 name              = "pattern_macro"
 required-features = ["regex"]
+
+[[test]]
+name              = "serde_roundtrip"
+required-features = ["serde"]
+
+[[test]]
+name              = "index_below_proptest"
+required-features = ["serde", "proptest"]
+
+[[test]]
+name              = "closed_set_serde"
+required-features = ["serde"]
+
+[[test]]
+name              = "total_map_serde"
+required-features = ["serde"]
+
+[[test]]
+name              = "total_map_proptest"
+required-features = ["proptest"]
+
+[[test]]
+name              = "serialize_flat"
+required-features = ["serde"]
