@@ -67,6 +67,50 @@ let _ = Refined::<Duration, MissingUnit>::try_new(Duration::from_secs(15));
 ```
 "
 )]
+#![cfg_attr(
+    feature = "regex",
+    doc = "
+
+## Compile-time regex patterns (`regex` feature)
+
+With the `regex` feature enabled, [`define_pattern!`] validates whole-string
+anchored (`\\A(?:RE)\\z`) regular expressions at compile time on stable Rust
+and expands directly through the `vs` facade:
+
+```
+use vs::{PatternError, Refined, define_pattern};
+
+define_pattern!(pub Name = r\"^(?:[A-Z])(?:-?[A-Za-z]+)*$\");
+// Positive control: a trailing newline closes the extended-mode comment before `)\\z`.
+define_pattern!(pub ExtendedOk = \"(?x)x #tail\\n\");
+
+let ok = Refined::<String, Name>::try_new(String::from(\"A-Bc-De\")).unwrap();
+assert_eq!(ok.as_inner(), \"A-Bc-De\");
+assert_eq!(
+    Refined::<&str, Name>::try_new(\"abc\"),
+    Err(PatternError::NoMatch),
+);
+assert_eq!(*Refined::<&str, ExtendedOk>::try_new(\"x\").unwrap().as_inner(), \"x\");
+```
+
+An unterminated `(?x)` trailing comment fails at compile time through the `vs`
+facade because `#tail` comments out `\\A(?:RE)\\z`'s closing `)\\z`:
+
+```compile_fail
+use vs::define_pattern;
+
+define_pattern!(pub CommentHazard = r\"(?x)x #tail\");
+```
+
+Malformed regex syntax also fails at compile time:
+
+```compile_fail
+use vs::define_pattern;
+
+define_pattern!(pub Unclosed = r\"[unclosed\");
+```
+"
+)]
 #![no_std]
 
 pub use vs_core::*;

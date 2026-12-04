@@ -63,6 +63,58 @@ let _ = Refined::<Duration, HalfOpen>::try_new(Duration::from_secs(5));
 ```
 "
 )]
+#![cfg_attr(
+    feature = "regex",
+    doc = "
+
+## Compile-time regex patterns (`regex` feature)
+
+Direct `vs_core` consumers define whole-string anchored (`\\A(?:RE)\\z`) regex
+rules on stable Rust with [`define_pattern!`]:
+
+```
+use vs_core::{PatternError, Refined, define_pattern};
+
+define_pattern!(pub Ident = r\"^[A-Z][a-z0-9_]*$\");
+// Positive control: a newline closes the extended-mode comment before `)\\z`.
+define_pattern!(pub ExtendedOk = \"(?x)x #tail\\n\");
+
+let ok = Refined::<String, Ident>::try_new(String::from(\"Item_1\")).unwrap();
+assert_eq!(ok.as_inner(), \"Item_1\");
+assert_eq!(
+    Refined::<&str, Ident>::try_new(\"bad\"),
+    Err(PatternError::NoMatch),
+);
+assert_eq!(*Refined::<&str, ExtendedOk>::try_new(\"x\").unwrap().as_inner(), \"x\");
+```
+
+An unterminated `(?x)` trailing comment comments out `\\A(?:RE)\\z`'s closing
+`)\\z` and fails at compile time on the direct `vs_core` path:
+
+```compile_fail
+use vs_core::define_pattern;
+
+define_pattern!(pub CommentHazard = r\"(?x)x #tail\");
+```
+
+Handwritten [`RegexPattern`] implementations with malformed patterns fail
+fallibly with [`PatternError::InvalidPattern`] rather than panicking:
+
+```
+use vs_core::{Pattern, PatternError, Refined, RegexPattern};
+
+struct Bad;
+impl RegexPattern for Bad {
+    const PATTERN: &'static str = r\"(?x)x #tail\";
+}
+
+assert_eq!(
+    Refined::<&str, Pattern<Bad>>::try_new(\"x\"),
+    Err(PatternError::InvalidPattern),
+);
+```
+"
+)]
 #![no_std]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // Verus's `verus!` macro synthesizes undocumented `pub spec fn is_<Variant>`
@@ -71,6 +123,10 @@ let _ = Refined::<Duration, HalfOpen>::try_new(Duration::from_secs(5));
 #![cfg_attr(verus_only, allow(missing_docs))]
 
 extern crate alloc;
+#[cfg(all(test, feature = "regex"))]
+extern crate self as vs_core;
+#[cfg(feature = "regex")]
+extern crate std;
 
 pub mod algebra;
 pub mod boundary;
@@ -175,6 +231,8 @@ pub use trusted_std::Gate;
 #[cfg(feature = "literals")]
 pub use vs_macros::{date, decimal, duration, float_range};
 
+#[cfg(feature = "regex")]
+pub use boundary::pattern::{Pattern, PatternError, RegexPattern};
 #[cfg(feature = "regex")]
 pub use vs_macros::define_pattern;
 

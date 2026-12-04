@@ -189,3 +189,7 @@ required-features = ["url", "serde"]
 [[test]]
 name              = "http_url_proptest"
 required-features = ["url", "proptest"]
+
+[[test]]
+name              = "pattern_macro"
+required-features = ["regex"]

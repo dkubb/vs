@@ -628,9 +628,54 @@ The following components are outside direct Z3 discharge:
        `"opaque (hand-written refine)"`), contains zero `Refined::from_proven`
        calls (converging `parse`, `DeserializeRule`, and `ArbitraryRule` on
        `Refined::try_new`), and adds zero `#[coverage(off)]` annotations.
-   - Remaining Layer 4 external domain adapters (`float`, `pattern`, `date`,
-     `datetime`, `decimal`, `unicode`) land in sibling `L4-*` tasks.
+   - `crates/vs-core/src/boundary/pattern.rs` (`L4-06`,
+     `#[cfg(feature = "regex")]`, `ARC-L4-02`, `ARC-L3-03`, `ARC-MIG-01`):
+     quarantined stable-Rust regular-expression boundary (`Pattern<P>`,
+     `RegexPattern`, `PatternError`, `SchemaRule`, `DeserializeRule`,
+     `ArbitraryRule`); detailed in **Pattern TCB** below.
+   - Remaining Layer 4 external domain adapters (`float`, `date`, `datetime`,
+     `decimal`, `unicode`) land in sibling `L4-*` tasks.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`
    (`just verify-gate`).
+
+### Pattern TCB
+
+`crates/vs-core/src/boundary/pattern.rs` (`L4-06`, `#[cfg(feature = "regex")]`,
+`VS-CORE-06`, `VS-PRIM-05`, `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`, `VS-TCB-02`,
+`ARC-L4-02`, `ARC-L3-03`, `ARC-MIG-01`) quarantines external regular-expression
+execution in Layer 4:
+
+- **Uninterpreted denotation (`spec_regex_denotes`)**: `Pattern<P>` implements
+  `SpecRule<S>` (for all `StrCarrier`s: `String`, `&str`, `Box<str>`,
+  `Cow<'_, str>`) and `SchemaRule<S>` (`Schema::regex(P::PATTERN)` ->
+  `SchemaView::Regex`) against Layer 2's `#[verifier::opaque]` closed
+  `spec_regex_denotes(pattern, input)`. In Z3, `SchemaRule::lemma_schema_exact`
+  proves only syntactic agreement between `SpecSchema::Regex(P::PATTERN@)` and
+  `Pattern::<P>::spec_carried`, never regex-engine semantics: regular-expression
+  denotation is explicitly **uninterpreted** and outside SMT proof claims
+  (`VS-SCH-01`, `VS-TCB-01`).
+- **Engine bridge (`spec_regex_valid`, `check_anchored`)**: `spec_regex_valid`
+  is an `uninterp spec fn` in Layer 4, and `check_anchored` is a single
+  `#[verifier::external_body]` wrapper delegating to `check_anchored_runtime`
+  and the external `regex` crate. `Pattern<P>` proves `PureFilter`,
+  `PreservesTrimmed`, `PreservesAsciiLowercase`, and `PreservesAsciiUppercase`
+  in pure Verus above that bridge because `refine` returns `raw` untouched.
+- **Keyed `OnceLock` cache and fallible compilation**: compiled `regex::Regex`
+  handles (`Arc`-backed, zero `Box::leak`) are memoized outside the lock in a
+  process-global `OnceLock<Mutex<HashMap<&'static str, Option<Regex>>>>` with
+  non-panicking lock recovery (`PoisonError::into_inner`). Runtime compilation
+  validates BOTH standalone `RE` (defeating group-breakout delimiter injection
+  such as `a)(?:b`) AND whole-string `\A(?:RE)\z` (defeating `(?m)` multiline
+  escapes and unterminated `(?x)x #tail` comments, matching `define_pattern!`
+  1:1). Malformed handwritten `RegexPattern` implementations cache `None` and
+  return `Err(PatternError::InvalidPattern)` — never panicking.
+- **Boundary codecs and property generation**: `DeserializeRule` (`serde`
+  feature) delegates to `parse_then_refine` -> `Refined::try_new` across owned
+  and borrowed `StrCarrier`s (zero `Refined::from_proven`). `ArbitraryRule`
+  (`proptest` feature) checks `cached_regex(P::PATTERN)` up front, strips only
+  outermost `^` and unescaped `$` anchors (preserving escaped `\$`), maps
+  through `Refined::try_new` (zero `Refined::from_proven`), and fails loudly on
+  malformed handwritten patterns, interior anchors (`^a$|^b$`), and uninhabited
+  patterns (`\b\B`, `[^\s\S]`) rather than hanging or forging invalid values.

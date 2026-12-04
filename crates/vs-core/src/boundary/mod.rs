@@ -5,6 +5,8 @@
 //! and enumerated in `docs/verification.md` §3. Lower layers (Layers 0–3) never
 //! import `boundary`.
 
+#[cfg(feature = "regex")]
+pub mod pattern;
 #[cfg(feature = "proptest")]
 pub mod proptest;
 #[cfg(feature = "serde")]
