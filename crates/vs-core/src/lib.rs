@@ -394,6 +394,14 @@ pub use boundary::proptest::{
 #[cfg(feature = "proptest")]
 pub use boundary::testing;
 
+#[cfg(feature = "chrono")]
+pub use boundary::datetime::{
+    DATETIME_MAX_SECS, DATETIME_MIN_SECS, DateTimeAtLeast, DateTimeAtMost, DateTimeBoundGate,
+    DateTimeError, DateTimeInRange, DateTimeRangeGate,
+};
+#[cfg(all(feature = "chrono", verus_only))]
+pub use boundary::datetime::{spec_datetime_secs, spec_datetime_subsec_nanos, spec_datetime_ticks};
+
 #[cfg(feature = "decimal")]
 pub use boundary::decimal::{
     DECIMAL_MAX_MANTISSA, DECIMAL_MAX_PRECISION, DECIMAL_MAX_SCALE, DECIMAL_MAX_SCALE_U8,

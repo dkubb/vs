@@ -716,6 +716,46 @@ The following components are outside direct Z3 discharge:
        `"opaque (hand-written refine)"`), contains zero `Refined::from_proven`
        calls (converging `parse`, `DeserializeRule`, and `ArbitraryRule` on
        `Refined::try_new`), and adds zero `#[coverage(off)]` annotations.
+   - **`DateTime` TCB** (`crates/vs-core/src/boundary/datetime.rs`, `L4-07b`,
+     `#[cfg(feature = "chrono")]`, `ARC-L4-02`, `ARC-MIG-01`, `VS-CORE-06`,
+     `VS-PRIM-05`, `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`): quarantined
+     `chrono::DateTime<chrono::Utc>` carrier (`Model`, `StableModel`,
+     `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `SchemaValue`) and pure
+     filter rules `DateTimeAtLeast<MIN_SECS>`, `DateTimeAtMost<MAX_SECS>`, and
+     `DateTimeInRange<MIN_SECS, MAX_SECS>` (`DateTimeError`,
+     `DATETIME_MIN_SECS == -8_334_601_228_800`,
+     `DATETIME_MAX_SECS == 8_210_266_876_799`, checked at compile time against
+     `DateTime::<Utc>::MIN_UTC.timestamp()`, `MAX_UTC.timestamp()`, and
+     exact `from_timestamp` representability).
+     - **Verified outside the TCB:** Layer 1's `DateTimeTicksBound`,
+       `whole_second_ticks`, and `lemma_timestamp_ticks_order_iso` verify the
+       `2_000_000_000` ticks/sec monotonic order isomorphism preserving both
+       sub-second (`0..1_000_000_000`) and leap-second
+       (`1_000_000_000..2_000_000_000`) ordering against whole-second bounds.
+       Verus discharges `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`,
+       `SpecRule`, `Rule`, `PureFilter`, exact `SchemaRule`
+       (`IntScalarKind::DateTime`, `lemma_schema_exact`), and sealed `Implies`
+       widening edges (`DateTimeInRange -> DateTimeInRange/AtLeast/AtMost`,
+       `DateTimeAtLeast -> DateTimeAtLeast`, `DateTimeAtMost -> DateTimeAtMost`).
+     - **Explicitly quarantined TCB items (`boundary/datetime.rs` only; zero
+       additions to `trusted_std.rs`):** `#[verifier::external_trait_specification]`
+       wrappers `ExOffset(chrono::Offset)` and `ExTimeZone(chrono::TimeZone)`;
+       `#[verifier::external_type_specification]` wrappers `ExUtc(chrono::Utc)`
+       and `ExDateTime<Tz>(chrono::DateTime<Tz>)`; uninterpreted projections
+       `spec_datetime_secs` and `spec_datetime_subsec_nanos`; thin 1-line
+       `#[verifier::external_body]` accessors `datetime_secs` and
+       `datetime_subsec_nanos`; sealed `Gate::VALID` compile-time assertions
+       (`DateTimeBoundGate`, `DateTimeRangeGate`, `DateTimeRangeNarrowGate`,
+       `DateTimeLowerNarrowGate`, `DateTimeUpperNarrowGate`);
+       `#[cfg(feature = "serde")]` `DeserializeRule<'de, DateTime<Utc>>`
+       (`chrono?/serde` RFC 3339 ingress converging on `parse_then_refine` ->
+       `Refined::try_new`); and `#[cfg(feature = "proptest")]` constructive
+       edge-biased `ArbitraryRule` strategies with fused-schema conjunction
+       support.
+     - **Single construction point & coverage discipline:** zero
+       `Refined::from_proven` calls exist in `boundary/datetime.rs`
+       (`DeserializeRule` and `ArbitraryRule` converge on `Refined::try_new`),
+       and zero new `#[coverage(off)]` annotations are added.
    - `crates/vs-core/src/boundary/pattern.rs` (`L4-06`,
      `#[cfg(feature = "regex")]`, `ARC-L4-02`, `ARC-L3-03`, `ARC-MIG-01`):
      quarantined stable-Rust regular-expression boundary (`Pattern<P>`,
@@ -727,8 +767,7 @@ The following components are outside direct Z3 discharge:
      `rust_decimal::Decimal` boundary (`DecimalPositive`, `DecimalScale`,
      `DecimalPrecision`, `DecimalInRange`, `DecimalError`, `SchemaRule`,
      `DeserializeRule`, `ArbitraryRule`); detailed in **Decimal TCB** below.
-   - Remaining Layer 4 external domain adapters (`datetime`,
-     `unicode`) land in sibling `L4-*` tasks.
+   - Remaining Layer 4 external domain adapter (`unicode`) lands in `L4-09`.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`

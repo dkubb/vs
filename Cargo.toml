@@ -195,6 +195,18 @@ name              = "http_url_proptest"
 required-features = ["url", "proptest"]
 
 [[test]]
+name              = "datetime_rules"
+required-features = ["chrono"]
+
+[[test]]
+name              = "datetime_serde"
+required-features = ["chrono", "serde"]
+
+[[test]]
+name              = "datetime_proptest"
+required-features = ["chrono", "proptest"]
+
+[[test]]
 name              = "pattern_macro"
 required-features = ["regex"]
 
