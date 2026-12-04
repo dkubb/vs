@@ -498,16 +498,16 @@ tasks:
     IDs: VS-CORE-06, VS-PRIM-02, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
     Implement boundary/float.rs: NotNan, NotInfinite (total-order/bit round-trip docs & binary fixture), Finite (JSON round-trip with serde_json/float_roundtrip and precision-sensitive f64 fixtures), InClosedRange (reusing Layer 1 float_bits + i128 cross-mult Gate), SchemaRule + boundary cross-checks, ArbitraryRule, end-to-end float_range! tests (admit/reject/compile-fail with positive controls on both vs and vs-core paths), and dedicated Float TCB section in docs/verification.md. Port tests/float_rules.rs.
     Acceptance: passes scripts/verify (default + serde + proptest + literals) and Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L3-03
   - L4-01
   - L4-02
   - BOOT-04
   git_branch: dkubb/add/l4-04-float-boundary
-  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-04
-  git_base_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
-  git_head_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
+  git_base_revision: 2af9ed07aee8664dafa7a8d83db8bdb0029bfa66
+  git_head_revision: 7307fff5e159c8e187b5306748b5d54e6a44bdea
+  evidence: "Post-rebase head gate green on main (7307fff5e159c8e187b5306748b5d54e6a44bdea): just coverage + just ci + just verify-gate (13/13 parallel Verus profiles: 3291 verified on all-features, 14 arch-blocks, 243 downstream all-features, 0 errors; verify-gate 18/18 passed; 581 nextest tests across 40 binaries; coverage TOTAL 27300 0 100.00% 1867 0 100.00% 20155 0 100.00% 1198 0 100.00%\r); boundary/float.rs NotNan/NotInfinite/Finite/InClosedRange + Implies + SchemaRule + serde + constructive proptest + float_range! end-to-end, cargo-mutants 129 tested/0 missed."
 - id: L4-05
   title: Implement Layer 4 HttpUrl carrier, request-URL policy, verified caps, codecs, and proptest
   description: |-
