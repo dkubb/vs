@@ -746,3 +746,10 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - DM-06
+- id: VERUS-MUT-01
+  title: Download, investigate, and test Verus-aware cargo-mutants tool
+  description: Identify the Verus-aware cargo-mutants port/tool (checking local cargo/workspace history and upstream Verus ecosystem repos), download/install it, investigate its compatibility with vs's pinned Verus 0.2026.11.02.8bf68ee and Rust 1.99.1 toolchain (including verus! { ... } block mutation and spec/proof/exec operators), run a bounded pilot against crates/vs-core, and report feasibility, signal-to-noise, and integration recommendations.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
