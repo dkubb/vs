@@ -629,7 +629,7 @@ tasks:
     IDs: VS-TEST-01, VS-GATE-01, VS-VERUS-04, VS-VERUS-05 | ARC-TEST-01, ARC-TC-01, ARC-MIG-01.
     Complete legacy public-API audit verifying every ARC-MIG-01 disposition, per-rule admit/reject corpus and zero-production-test-switches audit, consumer proof-bypass negative test in tests/verify_gate.rs, and full scripts/verify across all Layer 4 families.
     Acceptance: cargo test --workspace --all-features, just verify-gate, and scripts/verify pass 100% offline.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - L4-03a
@@ -643,6 +643,8 @@ tasks:
   - L4-09
   git_branch: dkubb/add/gate-01b-api-parity-audit
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-01b
+  git_base_revision: d5c7e3aee6d50f37576300e2954c1debbe795e10
+  git_head_revision: ac528a27111331d8b6e43207b4b15da43758a743
 - id: GATE-02
   title: Synchronize documentation (README, SKILL, verification.md, DESIGN, PLAN-OPERATIONS) and audit non-goals
   description: |-
