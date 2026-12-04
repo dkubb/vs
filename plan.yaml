@@ -562,7 +562,7 @@ tasks:
     IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
     Implement boundary/datetime.rs (feature chrono): Model/StableModel for DateTime<Utc>, DateTimeAtLeast/AtMost/InRange delegating to Layer 1 DateTimeTicksBound (2_000_000_000 ticks/sec preserving sub-second and leap-second ordering against whole-second bounds), SchemaRule + sub-second/leap-second boundary cross-checks, serde/proptest impls, and DateTime TCB section in docs/verification.md.
     Acceptance: passes scripts/verify --features chrono,serde,proptest and Common DoD.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - BOOT-04
@@ -570,8 +570,8 @@ tasks:
   - L4-02
   git_branch: dkubb/add/l4-07b-datetime-boundary
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-07b
-  git_base_revision: 2ccc39af6f38f531906717387403792a085f13a6
-  git_head_revision: 2ccc39af6f38f531906717387403792a085f13a6
+  git_base_revision: 1b7a12ac9cdeca83a154582b39642942a287e81b
+  git_head_revision: 33cb21da6bcf507adc531d9150d9436b1ec6978a
 - id: L4-08
   title: Implement Layer 4 Decimal rules, schema, codecs, proptest, and decimal! end-to-end
   description: |-
