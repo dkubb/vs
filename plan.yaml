@@ -721,13 +721,17 @@ tasks:
 - id: DM-05
   title: Consolidate remaining vs project learnings into data-modelling (2026-12-v3), validate, and commit
   description: Fold remaining cross-project lessons from the 47-task vs redesign into skills/data-modelling (feature-gated generic impl coverage/mutation visibility under unified features, target carrier-width well-formedness on subtyping edges, non-generic helper extraction for branch-coverage hygiene, non-coincident boundary witnesses for arithmetic mutants), bump metadata.version to 2026-12-v3, and verify mado check and just validate-skills in /Users/dkubb/workspace/dkubb/skills-data-modelling.
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-01
   - DM-02
   - DM-03
   - DM-04
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 666d4fa752854af418045ecc689b8f9c52429918
+  git_head_revision: bfd79112c4b89346f024b8eb916f7ce162c2050a
 - id: DM-06
   title: Subagent re-audit of vs using updated data-modelling (2026-12-v3)
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md to re-audit /Users/dkubb/workspace/dkubb/vs at current main across contracts, state-space minimization opportunities, TCB boundaries, exclusivity, coverage, and mutation/negative-control gates.
