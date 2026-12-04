@@ -225,10 +225,14 @@ tasks:
     IDs: VS-VERUS-01, VS-TEST-01, VS-GATE-01 | ARC-TC-01, ARC-TEST-01.
     Give each VERIFY_PROFILES entry in scripts/verify its own target/verus/<profile> directory and run Verus profiles concurrently (3-4 workers) to eliminate sequential cargo-clean thrash; add explicit "proptest" profile (--no-default-features --features proptest) to VERIFY_PROFILES; update just mutants in justfile to isolate target dirs (e.g. env -u CARGO_TARGET_DIR with per-worker TMPDIR) so parallel cargo-mutants never hits Cargo 1s mtime freshness races inside worktrees.
     Acceptance: just ci, just verify-gate, and cargo mutants --list pass 100% offline with measurably faster scripts/verify wall-clock time.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - BOOT-03
+  git_branch: dkubb/add/boot-04-parallel-verify-and-mutants
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/BOOT-04
+  git_base_revision: c138c8972208d481ab399bb769c0547f5c1f7a1d
+  git_head_revision: c138c8972208d481ab399bb769c0547f5c1f7a1d
 - id: SPIKE-02
   title: 'Spike: End-to-end Trim<String> and AllItems<Trim<_>> deep-model verification'
   description: |-
