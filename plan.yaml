@@ -609,7 +609,7 @@ tasks:
     IDs: VS-TEST-01, VS-PRIM-04, VS-PRIM-06 | ARC-TEST-01, ARC-MIG-01.
     Add remaining cross-module and all-family integration suites (tests/proptest_arbitrary.rs, tests/airline_domain.rs, tests/cargo_package_name.rs, tests/domain_or.rs, tests/hello_refinement.rs, tests/parse_from_string.rs) plus non-Copy foreign newtype Distinct/Sorted fixture alongside Opaque<CopyThirdParty>.
     Acceptance: cargo test --workspace --all-features and Common DoD pass 100% offline.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - L4-03a
@@ -621,13 +621,15 @@ tasks:
   - L4-07b
   - L4-08
   - L4-09
+  git_branch: dkubb/add/gate-01a-integration-corpus
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-01a
 - id: GATE-01b
   title: Complete ARC-MIG-01 public-API parity audit, admit/reject corpus, and consumer proof-bypass negative test
   description: |-
     IDs: VS-TEST-01, VS-GATE-01, VS-VERUS-04, VS-VERUS-05 | ARC-TEST-01, ARC-TC-01, ARC-MIG-01.
     Complete legacy public-API audit verifying every ARC-MIG-01 disposition, per-rule admit/reject corpus and zero-production-test-switches audit, consumer proof-bypass negative test in tests/verify_gate.rs, and full scripts/verify across all Layer 4 families.
     Acceptance: cargo test --workspace --all-features, just verify-gate, and scripts/verify pass 100% offline.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - L4-03a
@@ -639,6 +641,8 @@ tasks:
   - L4-07b
   - L4-08
   - L4-09
+  git_branch: dkubb/add/gate-01b-api-parity-audit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-01b
 - id: GATE-02
   title: Synchronize documentation (README, SKILL, verification.md, DESIGN, PLAN-OPERATIONS) and audit non-goals
   description: |-
