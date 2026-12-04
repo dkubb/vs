@@ -199,6 +199,10 @@ name              = "pattern_macro"
 required-features = ["regex"]
 
 [[test]]
+name              = "decimal_rules"
+required-features = ["decimal"]
+
+[[test]]
 name              = "serde_roundtrip"
 required-features = ["serde"]
 

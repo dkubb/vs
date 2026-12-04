@@ -249,6 +249,76 @@ let _ = Refined::<NaiveDate, HalfOpen>::try_new(NaiveDate::from_ymd_opt(2025, 1,
 ```
 "
 )]
+#![cfg_attr(
+    all(feature = "decimal", feature = "literals"),
+    doc = "
+
+## Compile-time fixed-point decimal ranges (`decimal` + `literals` features)
+
+Direct `vs_core` consumers validate closed decimal ranges at compile time with
+[`decimal!`] (resolving through `::vs_core::DecimalInRange`):
+
+```
+use rust_decimal::Decimal;
+use vs_core::{DecimalError, Refined, decimal};
+
+type UnitPrice = decimal!(0.01..=999.99);
+type SignedDelta = decimal!(-10.5..=25);
+
+let ok = Refined::<Decimal, UnitPrice>::try_new(Decimal::new(1999, 2)).unwrap();
+assert_eq!(*ok.as_inner(), Decimal::new(1999, 2));
+
+let zero = Decimal::ZERO;
+assert_eq!(
+    Refined::<Decimal, UnitPrice>::try_new(zero),
+    Err(DecimalError::OutOfRange { value: zero }),
+);
+
+assert!(Refined::<Decimal, SignedDelta>::try_new(Decimal::new(-105, 1)).is_ok());
+assert!(Refined::<Decimal, SignedDelta>::try_new(Decimal::new(25, 0)).is_ok());
+```
+
+Open-ended lower ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs_core::{Refined, decimal};
+
+type OpenLower = decimal!(0.01..);
+let _ = Refined::<Decimal, OpenLower>::try_new(Decimal::ONE);
+```
+
+Open-ended upper ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs_core::{Refined, decimal};
+
+type OpenUpper = decimal!(..=999.99);
+let _ = Refined::<Decimal, OpenUpper>::try_new(Decimal::ONE);
+```
+
+Half-open decimal ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs_core::{Refined, decimal};
+
+type HalfOpen = decimal!(0.01..999.99);
+let _ = Refined::<Decimal, HalfOpen>::try_new(Decimal::ONE);
+```
+
+Inverted decimal ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs_core::{Refined, decimal};
+
+type Inverted = decimal!(10.00..=5.00);
+let _ = Refined::<Decimal, Inverted>::try_new(Decimal::ONE);
+```
+"
+)]
 #![no_std]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // Verus's `verus!` macro synthesizes undocumented `pub spec fn is_<Variant>`
@@ -257,7 +327,7 @@ let _ = Refined::<NaiveDate, HalfOpen>::try_new(NaiveDate::from_ymd_opt(2025, 1,
 #![cfg_attr(verus_only, allow(missing_docs))]
 
 extern crate alloc;
-#[cfg(all(test, feature = "regex"))]
+#[cfg(all(test, any(feature = "regex", feature = "literals")))]
 extern crate self as vs_core;
 #[cfg(feature = "regex")]
 extern crate std;
@@ -323,6 +393,17 @@ pub use boundary::proptest::{
 
 #[cfg(feature = "proptest")]
 pub use boundary::testing;
+
+#[cfg(feature = "decimal")]
+pub use boundary::decimal::{
+    DECIMAL_MAX_MANTISSA, DECIMAL_MAX_PRECISION, DECIMAL_MAX_SCALE, DECIMAL_MAX_SCALE_U8,
+    DECIMAL_MIN_MANTISSA, DecimalError, DecimalInRange, DecimalInRangeGate, DecimalPositive,
+    DecimalPrecision, DecimalPrecisionGate, DecimalScale, DecimalScaleGate, significant_digits,
+};
+#[cfg(all(feature = "decimal", verus_only))]
+pub use boundary::decimal::{
+    SpecDecimalError, spec_decimal_mantissa, spec_decimal_scale, spec_significant_digits,
+};
 
 #[cfg(feature = "url")]
 pub use boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError};

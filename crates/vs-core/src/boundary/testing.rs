@@ -23,16 +23,19 @@
 use crate::algebra::char_set::CharSet;
 use crate::algebra::len_bound::LenBound;
 use crate::algebra::schema::{
-    IntScalarKind, LenUnit, Morphism, ScalarInterval, Schema, SchemaRule, SchemaValue, SchemaView,
+    IntInterval, IntScalarKind, LenUnit, Morphism, ScalarInterval, Schema, SchemaRule, SchemaValue,
+    SchemaView,
 };
 use crate::boundary::proptest::ArbitraryRule;
 use crate::kernel::carrier::Refined;
 use crate::kernel::traits::{Rule, StableModel};
 use crate::primitive::float_bits::NonNanCanonicalF64;
 use crate::primitive::numeric::Numeric;
+use crate::primitive::pure_engines::ScaledDecimal;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::fmt;
 use proptest::arbitrary::any;
 use proptest::strategy::Strategy;
@@ -84,6 +87,16 @@ impl SchemaProbe {
             value: nanos,
         }
     }
+
+    /// Construct an [`IntScalarKind::Decimal`] probe (`mantissa * 10^(-scale)`).
+    #[inline]
+    #[must_use]
+    pub const fn decimal(mantissa: i128, scale: u8) -> Self {
+        Self::Int {
+            kind: IntScalarKind::Decimal { scale },
+            value: mantissa,
+        }
+    }
 }
 
 fn is_morphism_fixed_point(morphism: Morphism, s: &str) -> bool {
@@ -92,6 +105,23 @@ fn is_morphism_fixed_point(morphism: Morphism, s: &str) -> bool {
         Morphism::AsciiLowercase => s.bytes().all(|b| !b.is_ascii_uppercase()),
         Morphism::AsciiUppercase => s.bytes().all(|b| !b.is_ascii_lowercase()),
     }
+}
+
+fn int_interval_denotes_decimal(iv: IntInterval, iv_scale: u8, value: i128, val_scale: u8) -> bool {
+    let sample = ScaledDecimal::new(value, u32::from(val_scale));
+    let lo_ok = iv.lo().is_none_or(|lo| {
+        !matches!(
+            sample.cmp_value(ScaledDecimal::new(lo, u32::from(iv_scale))),
+            Ordering::Less
+        )
+    });
+    let hi_ok = iv.hi().is_none_or(|hi| {
+        !matches!(
+            sample.cmp_value(ScaledDecimal::new(hi, u32::from(iv_scale))),
+            Ordering::Greater
+        )
+    });
+    lo_ok && hi_ok
 }
 
 /// Evaluate whether `schema` denotes `probe` at runtime, mirroring Layer 2's
@@ -108,7 +138,13 @@ pub fn schema_denotes(schema: &Schema, probe: &SchemaProbe) -> bool {
     match schema.view() {
         SchemaView::Empty | SchemaView::Regex(_) => false,
         SchemaView::Interval(ScalarInterval::Int(iv)) => match probe {
-            SchemaProbe::Int { kind, value } => iv.kind() == *kind && iv.contains_raw(*value),
+            SchemaProbe::Int { kind, value } => match (iv.kind(), *kind) {
+                (
+                    IntScalarKind::Decimal { scale: iv_scale },
+                    IntScalarKind::Decimal { scale: val_scale },
+                ) => int_interval_denotes_decimal(iv, iv_scale, *value, val_scale),
+                (a, b) => a == b && iv.contains_raw(*value),
+            },
             SchemaProbe::Float(_) | SchemaProbe::Str(_) | SchemaProbe::Collection(_) => false,
         },
         SchemaView::Interval(ScalarInterval::Float(fv)) => match probe {

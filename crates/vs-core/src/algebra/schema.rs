@@ -527,7 +527,7 @@ proof fn lemma_div10_step_preserves(scale: u8, m: int, val_m: int, val_s: nat)
 /// Proves that [`spec_reduce_decimal`] preserves `lo <= hi`, produces a
 /// canonical decimal scale, and preserves exact rational membership for every
 /// [`SpecSchemaValue`].
-proof fn lemma_reduce_decimal_props(scale: u8, lo: Option<int>, hi: Option<int>)
+pub(crate) proof fn lemma_reduce_decimal_props(scale: u8, lo: Option<int>, hi: Option<int>)
     requires
         match (lo, hi) {
             (Some(l), Some(h)) => l <= h,

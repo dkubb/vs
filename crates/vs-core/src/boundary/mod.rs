@@ -7,6 +7,8 @@
 
 #[cfg(feature = "chrono")]
 pub mod date;
+#[cfg(feature = "decimal")]
+pub mod decimal;
 pub mod float;
 #[cfg(feature = "regex")]
 pub mod pattern;

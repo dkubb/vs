@@ -247,6 +247,77 @@ let _ = Refined::<NaiveDate, HalfOpen>::try_new(NaiveDate::from_ymd_opt(2025, 1,
 ```
 "
 )]
+#![cfg_attr(
+    all(feature = "decimal", feature = "literals"),
+    doc = "
+
+## Compile-time fixed-point decimal ranges (`decimal` + `literals` features)
+
+With both `decimal` and `literals` enabled, [`decimal!`] validates closed
+fixed-point decimal ranges at compile time and expands directly through the
+`vs` facade:
+
+```
+use rust_decimal::Decimal;
+use vs::{DecimalError, Refined, decimal};
+
+type UnitPrice = decimal!(0.01..=999.99);
+type SignedDelta = decimal!(-10.5..=25);
+
+let ok = Refined::<Decimal, UnitPrice>::try_new(Decimal::new(1999, 2)).unwrap();
+assert_eq!(*ok.as_inner(), Decimal::new(1999, 2));
+
+let zero = Decimal::ZERO;
+assert_eq!(
+    Refined::<Decimal, UnitPrice>::try_new(zero),
+    Err(DecimalError::OutOfRange { value: zero }),
+);
+
+assert!(Refined::<Decimal, SignedDelta>::try_new(Decimal::new(-105, 1)).is_ok());
+assert!(Refined::<Decimal, SignedDelta>::try_new(Decimal::new(25, 0)).is_ok());
+```
+
+Open-ended lower decimal ranges fail at compile time:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs::{Refined, decimal};
+
+type OpenLower = decimal!(0.01..);
+let _ = Refined::<Decimal, OpenLower>::try_new(Decimal::ONE);
+```
+
+Open-ended upper decimal ranges fail at compile time:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs::{Refined, decimal};
+
+type OpenUpper = decimal!(..=999.99);
+let _ = Refined::<Decimal, OpenUpper>::try_new(Decimal::ONE);
+```
+
+Unbounded decimal ranges fail at compile time:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs::{Refined, decimal};
+
+type Unbounded = decimal!(..);
+let _ = Refined::<Decimal, Unbounded>::try_new(Decimal::ONE);
+```
+
+Inverted decimal ranges fail at compile time:
+
+```compile_fail
+use rust_decimal::Decimal;
+use vs::{Refined, decimal};
+
+type Inverted = decimal!(10.00..=5.00);
+let _ = Refined::<Decimal, Inverted>::try_new(Decimal::ONE);
+```
+"
+)]
 #![no_std]
 
 pub use vs_core::*;

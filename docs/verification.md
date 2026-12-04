@@ -721,7 +721,13 @@ The following components are outside direct Z3 discharge:
      quarantined stable-Rust regular-expression boundary (`Pattern<P>`,
      `RegexPattern`, `PatternError`, `SchemaRule`, `DeserializeRule`,
      `ArbitraryRule`); detailed in **Pattern TCB** below.
-   - Remaining Layer 4 external domain adapters (`datetime`, `decimal`,
+   - `crates/vs-core/src/boundary/decimal.rs` (`L4-08`,
+     `#[cfg(feature = "decimal")]`, `ARC-L4-02`, `ARC-L3-03`, `VS-CORE-06`,
+     `VS-PRIM-02`, `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`): quarantined
+     `rust_decimal::Decimal` boundary (`DecimalPositive`, `DecimalScale`,
+     `DecimalPrecision`, `DecimalInRange`, `DecimalError`, `SchemaRule`,
+     `DeserializeRule`, `ArbitraryRule`); detailed in **Decimal TCB** below.
+   - Remaining Layer 4 external domain adapters (`datetime`,
      `unicode`) land in sibling `L4-*` tasks.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
@@ -767,3 +773,57 @@ execution in Layer 4:
   through `Refined::try_new` (zero `Refined::from_proven`), and fails loudly on
   malformed handwritten patterns, interior anchors (`^a$|^b$`), and uninhabited
   patterns (`\b\B`, `[^\s\S]`) rather than hanging or forging invalid values.
+
+### Decimal TCB
+
+`crates/vs-core/src/boundary/decimal.rs` (`L4-08`, `#[cfg(feature = "decimal")]`,
+`VS-CORE-06`, `VS-PRIM-02`, `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`, `ARC-L4-02`,
+`ARC-L3-03`) quarantines external `rust_decimal::Decimal` representation
+extraction in Layer 4 while discharging all sign, precision, range, and schema
+proofs in Verus above Layer 1 `pure_engines`:
+
+- **Verified outside the TCB:** All four rules (`DecimalPositive`,
+  `DecimalScale<S>`, `DecimalPrecision<P>`,
+  `DecimalInRange<MIN_REPR, MAX_REPR, SCALE>`) verify in pure Verus above
+  `decimal_to_scaled`, proving `PureFilter<Decimal>` (`out == raw`) and exact
+  deterministic `SpecDecimalError` outcomes. `DecimalPositive` delegates to
+  Layer 1 `ScaledDecimal::is_positive`, `DecimalPrecision` delegates non-zero
+  mantissa digit counting to Layer 1 `mantissa_digits` (treating `0` as `0`
+  significant digits so zero is admitted for every `P`), and `DecimalInRange`
+  delegates overflow-free cross-scale rational bounds checking to Layer 1
+  `DecimalRangeBound::try_new_same_scale` + `DecimalRangeBound::contains`
+  (never calling `Decimal::from_i128_with_scale` at runtime in `refine`).
+- **Machine-checked schema exactness (`VS-SCH-01`):** `DecimalPositive` and
+  `DecimalInRange` prove exact `SchemaRule<Decimal>` denotation
+  (`SchemaRule::lemma_schema_exact`) in pure Verus over Layer 2
+  `IntScalarKind::Decimal { scale }` (`[1e-28, +inf)` and canonically
+  scale-reduced `[MIN_REPR / 10^SCALE, MAX_REPR / 10^SCALE]`, linked to
+  `algebra::schema::lemma_reduce_decimal_props`), with zero `assume`/`admit`.
+  `DecimalScale` and `DecimalPrecision` constrain stored representation rather
+  than mathematical value and deliberately omit `SchemaRule` (`admitted_set!`
+  falls back to `"opaque (hand-written refine)"`).
+- **Explicitly quarantined TCB items (`boundary/decimal.rs` only; zero additions
+  to `trusted_std.rs`):** `#[verifier::external_type_specification]` wrapper
+  `ExDecimal(Decimal)`; uninterpreted projections `spec_decimal_mantissa` and
+  `spec_decimal_scale` (`Model::M = (int, nat)`); thin
+  `#[verifier::external_body]` wrappers `decimal_to_scaled` (delegating to
+  `Decimal::mantissa()` and `Decimal::scale()`, with compile-time assertions
+  pinning `DECIMAL_MAX_SCALE`, `DECIMAL_MAX_MANTISSA`, and
+  `DECIMAL_MIN_MANTISSA` against `Decimal::MAX_SCALE`/`MAX`/`MIN`) and
+  `Decimal::verified_clone` (`Copy`); sealed compile-time `Gate::VALID`
+  assertions `DecimalScaleGate<S>` (`S <= 28`), `DecimalPrecisionGate<P>`
+  (`P <= 29`), and `DecimalInRangeGate<MIN_REPR, MAX_REPR, SCALE>`
+  (`SCALE <= 28`, `MIN_REPR <= MAX_REPR`, 96-bit mantissa bounds);
+  `#[cfg(feature = "serde")]` `DeserializeRule<'de, Decimal>` impls (enabled
+  via `rust_decimal?/serde`, delegating to `parse_then_refine` ->
+  `Refined::try_new`); and `#[cfg(feature = "proptest")]` constructive
+  `ArbitraryRule<Decimal>` strategies (including fused-schema strategy support
+  and loud rejection on empty intersections).
+- **Honest carrier law scope & single construction point:** `Decimal`
+  deliberately omits `VerifiedEq` and `VerifiedOrd` because `Decimal::eq` and
+  `Decimal::cmp` compare mathematical rational equivalence (`1.0 == 1.00`),
+  whereas `Decimal::M = (mantissa, scale)` distinguishes representation scale
+  and precision (`(10, 1) != (100, 2)`). Zero `Refined::from_proven` calls and
+  zero `#[coverage(off)]` annotations exist in `boundary/decimal.rs`;
+  `boundary/testing.rs` evaluates `IntScalarKind::Decimal` intervals cross-scale
+  via Layer 1 `ScaledDecimal::cmp_value` to match Layer 2 `SpecSchema::denotes`.

@@ -19,7 +19,7 @@ hex      = []
 literals = ["dep:vs-macros"]
 proptest = ["dep:proptest"]
 regex    = ["dep:regex", "dep:vs-macros", "vs-macros/regex"]
-serde    = ["dep:serde", "serde/alloc", "chrono?/serde", "url?/serde"]
+serde    = ["dep:serde", "serde/alloc", "chrono?/serde", "rust_decimal?/serde", "url?/serde"]
 unicode  = ["dep:unicode-general-category"]
 url      = ["dep:url"]
 
