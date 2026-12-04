@@ -667,6 +667,8 @@ tasks:
     IDs: VS-VERUS-01, VS-VERUS-04, VS-TEST-01, VS-GATE-01 | ARC-TC-01, ARC-TEST-01.
     Execute the complete unchanged gate suite completely offline (network disabled): just ci (fmt-check, verusfmt-check, lint, verify across every feature profile + tests/verus_downstream + all 7 verbatim ARCHITECTURE.md blocks + AST hygiene audit + layer-import audit, test, test-default-build, doc-build, docs </dev/null), just coverage (100% regions/functions/lines/branches over non-proc-macro library code using SPIKE-05's qualified nightly pin), cargo deny check, and verify non-empty post-rename cargo mutants --list inventory + smoke execution matching .github/workflows/mutants.yml.
     Acceptance: every local and CI gate exits 0 with 100% 4-axis coverage, 0 Verus errors, 0 lint/doc warnings, 0 AST hygiene violations, and non-empty mutants inventory.
-  status: pending
+  status: active
   depends_on:
   - GATE-02
+  git_branch: dkubb/add/gate-03-final-offline-gate
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-03
