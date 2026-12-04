@@ -142,6 +142,18 @@ pub trait ArbitraryRule<T: StableModel + fmt::Debug + 'static>: Rule<T> {
     ) -> Option<BoxedStrategy<T>> {
         None
     }
+
+    /// Optional constructive strategy constraining `Self` by an additional
+    /// external [`Schema`] when `Self` has no finite schema of its own (for
+    /// example, `EachChar<PrintableChar>` composed with `LenChars` or
+    /// `NonEmpty`).
+    #[must_use]
+    fn strategy_constrained_by_schema(
+        _schema: &Schema,
+        _profile: SizeProfile,
+    ) -> Option<BoxedStrategy<T>> {
+        None
+    }
 }
 
 /// Opt-in property-test strategy provider for a consumer [`Check<T>`]
@@ -728,6 +740,18 @@ pub trait ArbitraryChar: CharPredicate {
     #[must_use]
     fn try_char_strategy() -> Option<BoxedStrategy<char>>;
 
+    /// Optional canonical [`CharSet`] hint for schema-fused conjunction
+    /// strategies (`And`, `All`, `AndLift`, `AllLift`).
+    ///
+    /// Predicates backed by [`SchemaChar`] return `Some(Self::char_set())`
+    /// (`Some(None)` denotes an empty character set); opaque Layer 4 TCB
+    /// predicates (such as `PrintableChar`) omit [`SchemaChar`] and return
+    /// `None`.
+    #[must_use]
+    fn char_set_hint() -> Option<Option<CharSet>> {
+        None
+    }
+
     /// Construct a `char` strategy matching this predicate.
     ///
     /// # Panics
@@ -746,6 +770,10 @@ macro_rules! impl_arbitrary_char_from_schema {
             impl ArbitraryChar for $pred {
                 fn try_char_strategy() -> Option<BoxedStrategy<char>> {
                     Self::char_set().as_ref().map(strategy_from_char_set)
+                }
+
+                fn char_set_hint() -> Option<Option<CharSet>> {
+                    Some(Self::char_set())
                 }
             }
         )+
@@ -775,6 +803,10 @@ impl<const CH: char> ArbitraryChar for CharLiteral<CH> {
     fn try_char_strategy() -> Option<BoxedStrategy<char>> {
         Self::char_set().as_ref().map(strategy_from_char_set)
     }
+
+    fn char_set_hint() -> Option<Option<CharSet>> {
+        Some(Self::char_set())
+    }
 }
 
 impl<A, B> ArbitraryChar for CharEither<A, B>
@@ -785,6 +817,10 @@ where
     fn try_char_strategy() -> Option<BoxedStrategy<char>> {
         Self::char_set().as_ref().map(strategy_from_char_set)
     }
+
+    fn char_set_hint() -> Option<Option<CharSet>> {
+        Some(Self::char_set())
+    }
 }
 
 impl<A, B> ArbitraryChar for CharExcept<A, B>
@@ -794,6 +830,10 @@ where
 {
     fn try_char_strategy() -> Option<BoxedStrategy<char>> {
         Self::char_set().as_ref().map(strategy_from_char_set)
+    }
+
+    fn char_set_hint() -> Option<Option<CharSet>> {
+        Some(Self::char_set())
     }
 }
 
@@ -1171,10 +1211,25 @@ where
     }
 }
 
+fn each_char_len_strategy<S, P>(min: usize, max: usize, profile: SizeProfile) -> BoxedStrategy<S>
+where
+    S: StrCarrier + From<String> + fmt::Debug + 'static,
+    P: ArbitraryChar,
+{
+    let ch = P::char_strategy();
+    let (lo, hi) = effective_len_range(min, max, profile, DEFAULT_STR_LEN_CAP, EXACT_STR_LEN_CAP);
+    edge_biased_usize(lo, hi)
+        .prop_flat_map(move |n| {
+            proptest::collection::vec(ch.clone(), n)
+                .prop_map(|cs| S::from(cs.into_iter().collect::<String>()))
+        })
+        .boxed()
+}
+
 impl<S, P> ArbitraryRule<S> for EachChar<P>
 where
     S: StrCarrier + From<String> + fmt::Debug + 'static,
-    P: ArbitraryChar + SchemaChar,
+    P: ArbitraryChar,
 {
     type Strategy = BoxedStrategy<S>;
 
@@ -1183,27 +1238,16 @@ where
     }
 
     fn strategy_with_profile(profile: SizeProfile) -> BoxedStrategy<S> {
-        let ch = P::char_strategy();
-        let (lo, hi) = effective_len_range(
-            0,
-            usize::MAX,
-            profile,
-            DEFAULT_STR_LEN_CAP,
-            EXACT_STR_LEN_CAP,
-        );
-        edge_biased_usize(lo, hi)
-            .prop_flat_map(move |n| {
-                proptest::collection::vec(ch.clone(), n)
-                    .prop_map(|cs| S::from(cs.into_iter().collect::<String>()))
-            })
-            .boxed()
+        each_char_len_strategy::<S, P>(0, usize::MAX, profile)
     }
 
     fn schema_hint() -> Option<Schema> {
-        Some(P::char_set().map_or_else(
-            || Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None),
-            |alphabet| Schema::string(LenBound::unbounded(), LenUnit::Chars, alphabet, None),
-        ))
+        P::char_set_hint().map(|opt_cs| {
+            opt_cs.map_or_else(
+                || Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None),
+                |alphabet| Schema::string(LenBound::unbounded(), LenUnit::Chars, alphabet, None),
+            )
+        })
     }
 
     fn strategy_from_fused_schema(
@@ -1212,12 +1256,35 @@ where
     ) -> Option<BoxedStrategy<S>> {
         strategy_from_str_schema(schema, profile)
     }
+
+    fn strategy_constrained_by_schema(
+        schema: &Schema,
+        profile: SizeProfile,
+    ) -> Option<BoxedStrategy<S>> {
+        let SchemaView::Str {
+            len,
+            unit: LenUnit::Chars,
+            alphabet,
+            first: None,
+        } = schema.view()
+        else {
+            return None;
+        };
+        if *alphabet != CharSet::full() {
+            return None;
+        }
+        Some(each_char_len_strategy::<S, P>(
+            *len.lo(),
+            *len.hi(),
+            profile,
+        ))
+    }
 }
 
 impl<S, P> ArbitraryRule<S> for FirstChar<P>
 where
     S: StrCarrier + From<String> + fmt::Debug + 'static,
-    P: ArbitraryChar + SchemaChar,
+    P: ArbitraryChar,
 {
     type Strategy = BoxedStrategy<S>;
 
@@ -1252,14 +1319,16 @@ where
     }
 
     fn schema_hint() -> Option<Schema> {
-        Some(P::char_set().map_or_else(Schema::empty, |first_cs| {
-            Schema::string(
-                LenBound::try_new(1, usize::MAX).expect("1 <= usize::MAX"),
-                LenUnit::Chars,
-                CharSet::full(),
-                Some(first_cs),
-            )
-        }))
+        P::char_set_hint().map(|opt_cs| {
+            opt_cs.map_or_else(Schema::empty, |first_cs| {
+                Schema::string(
+                    LenBound::try_new(1, usize::MAX).expect("1 <= usize::MAX"),
+                    LenUnit::Chars,
+                    CharSet::full(),
+                    Some(first_cs),
+                )
+            })
+        })
     }
 
     fn strategy_from_fused_schema(
@@ -2294,6 +2363,28 @@ where
             "uninhabited And conjunction: empty schema intersection",
         )
         .and_then(|fused| Self::strategy_from_fused_schema(&fused, profile))
+        .or_else(|| {
+            A::schema_hint()
+                .and_then(|sa| B::strategy_constrained_by_schema(&sa, profile))
+                .map(|strat| {
+                    strat
+                        .prop_filter_map("And conjunction rejected by left-hand rule", |raw| {
+                            A::refine(raw).ok()
+                        })
+                        .boxed()
+                })
+        })
+        .or_else(|| {
+            B::schema_hint()
+                .and_then(|sb| A::strategy_constrained_by_schema(&sb, profile))
+                .map(|strat| {
+                    strat
+                        .prop_filter_map("And conjunction rejected by right-hand rule", |raw| {
+                            B::refine(raw).ok()
+                        })
+                        .boxed()
+                })
+        })
         .unwrap_or_else(|| {
             A::strategy_with_profile(profile)
                 .prop_filter_map("And conjunction rejected by right-hand rule", |raw| {

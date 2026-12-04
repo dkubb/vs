@@ -237,3 +237,7 @@ required-features = ["proptest"]
 [[test]]
 name              = "serialize_flat"
 required-features = ["serde"]
+
+[[test]]
+name              = "unicode_printable"
+required-features = ["unicode"]

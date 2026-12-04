@@ -1681,3 +1681,126 @@ fn mixed_str_intersection_single_sided_disjoint_first_panics() {
         SizeProfile::FULL_BOUNDARY,
     ));
 }
+
+#[test]
+fn opaque_arbitrary_char_and_constrained_each_char_schema_paths() {
+    struct OpaqueVowel;
+    impl CharPredicate for OpaqueVowel {
+        fn test(c: char) -> bool {
+            matches!(c, 'a' | 'e' | 'i' | 'o' | 'u')
+        }
+    }
+    impl ArbitraryChar for OpaqueVowel {
+        fn try_char_strategy() -> Option<BoxedStrategy<char>> {
+            Some(proptest::sample::select(&['a', 'e', 'i', 'o', 'u'][..]).boxed())
+        }
+    }
+
+    // Default `char_set_hint()` is `None`, so `EachChar` and `FirstChar` omit
+    // `schema_hint()` instead of fabricating a CharSet.
+    assert!(OpaqueVowel::char_set_hint().is_none());
+    assert!(<EachChar<OpaqueVowel> as ArbitraryRule<String>>::schema_hint().is_none());
+    assert!(<FirstChar<OpaqueVowel> as ArbitraryRule<String>>::schema_hint().is_none());
+
+    // `strategy_constrained_by_schema` accepts `LenUnit::Chars` + full alphabet
+    // with `first: None`, and returns `None` for byte-unit, restricted-alphabet,
+    // first-char-constrained, or non-string schemas.
+    let chars_full = Schema::string(
+        LenBound::try_new(2, 5).expect("valid"),
+        LenUnit::Chars,
+        CharSet::full(),
+        None,
+    );
+    let constrained =
+        <EachChar<OpaqueVowel> as ArbitraryRule<String>>::strategy_constrained_by_schema(
+            &chars_full,
+            SizeProfile::FULL_BOUNDARY,
+        )
+        .expect("Chars + full alphabet + no first must produce a constructive strategy");
+    let samples = sample_many(&constrained, 32);
+    assert!(samples.iter().all(|s| {
+        let len = s.chars().count();
+        (2..=5).contains(&len) && s.chars().all(OpaqueVowel::test)
+    }));
+
+    let bytes_full = Schema::string(
+        LenBound::try_new(2, 5).expect("valid"),
+        LenUnit::Bytes,
+        CharSet::full(),
+        None,
+    );
+    assert!(
+        <EachChar<OpaqueVowel> as ArbitraryRule<String>>::strategy_constrained_by_schema(
+            &bytes_full,
+            SizeProfile::FULL_BOUNDARY,
+        )
+        .is_none()
+    );
+
+    let chars_narrow = Schema::string(
+        LenBound::try_new(2, 5).expect("valid"),
+        LenUnit::Chars,
+        CharSet::single('a'),
+        None,
+    );
+    assert!(
+        <EachChar<OpaqueVowel> as ArbitraryRule<String>>::strategy_constrained_by_schema(
+            &chars_narrow,
+            SizeProfile::FULL_BOUNDARY,
+        )
+        .is_none()
+    );
+
+    let chars_with_first = Schema::string(
+        LenBound::try_new(2, 5).expect("valid"),
+        LenUnit::Chars,
+        CharSet::full(),
+        Some(CharSet::single('a')),
+    );
+    assert!(
+        <EachChar<OpaqueVowel> as ArbitraryRule<String>>::strategy_constrained_by_schema(
+            &chars_with_first,
+            SizeProfile::FULL_BOUNDARY,
+        )
+        .is_none()
+    );
+
+    assert!(
+        <EachChar<OpaqueVowel> as ArbitraryRule<String>>::strategy_constrained_by_schema(
+            &Schema::empty(),
+            SizeProfile::FULL_BOUNDARY,
+        )
+        .is_none()
+    );
+
+    // Conjunctions with `LenChars` in either operand order succeed constructively.
+    assert_all_refine::<String, And<LenChars<2, 6>, EachChar<OpaqueVowel>>>(32);
+    assert_all_refine::<String, And<EachChar<OpaqueVowel>, LenChars<2, 6>>>(32);
+    assert_all_refine::<String, FirstChar<OpaqueVowel>>(32);
+}
+
+#[test]
+fn char_either_and_except_preserve_schema_char_set_hints() {
+    assert_eq!(
+        <CharEither<AsciiLowerChar, AsciiDigit> as ArbitraryChar>::char_set_hint(),
+        Some(<CharEither<AsciiLowerChar, AsciiDigit> as SchemaChar>::char_set()),
+    );
+    assert!(
+        <CharEither<AsciiLowerChar, AsciiDigit> as ArbitraryChar>::char_set_hint()
+            .flatten()
+            .is_some(),
+    );
+    assert_eq!(
+        <CharExcept<AsciiGraphic, AsciiDigit> as ArbitraryChar>::char_set_hint(),
+        Some(<CharExcept<AsciiGraphic, AsciiDigit> as SchemaChar>::char_set()),
+    );
+    assert!(
+        <CharExcept<AsciiGraphic, AsciiDigit> as ArbitraryChar>::char_set_hint()
+            .flatten()
+            .is_some(),
+    );
+    assert_all_refine::<
+        String,
+        And<LenChars<1, 6>, EachChar<CharEither<AsciiLowerChar, AsciiDigit>>>,
+    >(32);
+}

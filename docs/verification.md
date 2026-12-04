@@ -767,7 +767,11 @@ The following components are outside direct Z3 discharge:
      `rust_decimal::Decimal` boundary (`DecimalPositive`, `DecimalScale`,
      `DecimalPrecision`, `DecimalInRange`, `DecimalError`, `SchemaRule`,
      `DeserializeRule`, `ArbitraryRule`); detailed in **Decimal TCB** below.
-   - Remaining Layer 4 external domain adapter (`unicode`) lands in `L4-09`.
+   - `crates/vs-core/src/boundary/unicode.rs` (`L4-09`,
+     `#[cfg(feature = "unicode")]`, `ARC-L4-02`, `ARC-MIG-01`):
+     quarantined Unicode General Category boundary (`PrintableChar`,
+     `ArbitraryChar`, plus Layer 1 `PrintableLine`/`PrintableMultiline`
+     re-exports); detailed in **Unicode TCB** below.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`
@@ -866,3 +870,53 @@ proofs in Verus above Layer 1 `pure_engines`:
   zero `#[coverage(off)]` annotations exist in `boundary/decimal.rs`;
   `boundary/testing.rs` evaluates `IntScalarKind::Decimal` intervals cross-scale
   via Layer 1 `ScaledDecimal::cmp_value` to match Layer 2 `SpecSchema::denotes`.
+
+### Unicode TCB
+
+`crates/vs-core/src/boundary/unicode.rs` (`L4-09`, `#[cfg(feature = "unicode")]`,
+`VS-CORE-06`, `VS-PRIM-03`, `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`, `ARC-L4-02`,
+`ARC-MIG-01`) quarantines external Unicode General Category classification in
+Layer 4 (`unicode-general-category = 1.1.0`, Unicode 16.0.0, `#![no_std]`):
+
+- **Verified outside the TCB:** 7-bit ASCII classification (`c <= '\u{7F}'`,
+  admitting `' '..='~'` and rejecting C0 controls `U+0000..=U+001F` and DEL
+  `U+007F`) executes and verifies directly inside `verus!` without calling
+  the external table, discharging `CharStableUnderAsciiLowercase` and
+  `CharStableUnderAsciiUppercase` on `PrintableChar` axiom-free in Z3 (so
+  `Trim<EachChar<PrintableChar>>`, `AsciiLowercase<EachChar<PrintableChar>>`,
+  and `AsciiUppercase<EachChar<PrintableChar>>` all verify cleanly). An
+  exhaustive unit test over all 128 ASCII scalars confirms 1:1 agreement with
+  `unicode_general_category::get_general_category`.
+- **Explicitly quarantined TCB items (`boundary/unicode.rs` only; zero additions
+  to `trusted_std.rs`):** uninterpreted predicate
+  `spec_non_ascii_unicode_printable(c: char) -> bool` (used only for
+  `c > '\u{7F}'`), a single `#[verifier::external_body]` bridge
+  `is_non_ascii_printable` (`requires c > '\u{7F}'`) delegating to
+  `is_non_ascii_printable_runtime` and `is_printable_category` (a fail-closed
+  23-variant allowlist over `#[non_exhaustive]`
+  `unicode_general_category::GeneralCategory` admitting all letters `L*`, marks
+  `M*`, numbers `N*`, punctuation `P*`, symbols `S*`, and `SpaceSeparator` `Zs`,
+  and rejecting `Control` `Cc`, `Format` `Cf`, `Surrogate` `Cs`, `PrivateUse`
+  `Co`, `Unassigned` `Cn`, `LineSeparator` `Zl`, `ParagraphSeparator` `Zp`, and
+  any future unknown category; Rust `char` structurally excludes `Cs` while
+  `is_printable_category` rejects it defensively), plus the
+  `#[cfg(feature = "proptest")]` `ArbitraryChar` generator.
+- **Opaque schema & whitespace policy (`VS-SCH-01`):** `PrintableChar`
+  deliberately omits `SchemaChar` (so `admitted_set!` falls back to
+  `"opaque (hand-written refine)"` for `EachChar<PrintableChar>` and
+  `FirstChar<PrintableChar>`) and deliberately omits `RejectsTrimWhitespace`
+  (because `SpaceSeparator` `Zs` characters `' '`, `U+00A0`, and `U+3000` are
+  printable). Layer 1's dependency-free `PrintableLine` and `PrintableMultiline`
+  remain re-exported from `boundary::unicode`, `primitive`, and crate roots
+  `vs_core`/`vs` with full verified `SchemaChar`/`SchemaRule` exactness and
+  `testing` oracle cross-checks.
+- **Boundary codecs, proptest, and coverage discipline:** `EachChar<PrintableChar>`
+  and `FirstChar<PrintableChar>` inherit Layer 4 `serde` gating via
+  `DeserializeRule` (zero `Refined::from_proven`). `boundary/proptest.rs`
+  decouples `EachChar`/`FirstChar` `ArbitraryRule` from `SchemaChar` via
+  `ArbitraryChar::char_set_hint()` and adds
+  `ArbitraryRule::strategy_constrained_by_schema` so conjunctions such as
+  `And<LenChars<1, 64>, EachChar<PrintableChar>>` generate constructively
+  without `TooManyGlobalRejects` while still converging every sample on
+  `Refined::try_new`. Zero new `trusted_std.rs` bridges and zero new
+  `#[coverage(off)]` annotations.

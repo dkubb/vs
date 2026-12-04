@@ -413,6 +413,11 @@ pub use boundary::decimal::{
     SpecDecimalError, spec_decimal_mantissa, spec_decimal_scale, spec_significant_digits,
 };
 
+#[cfg(feature = "unicode")]
+pub use boundary::unicode::PrintableChar;
+#[cfg(all(feature = "unicode", verus_only))]
+pub use boundary::unicode::{spec_non_ascii_unicode_printable, spec_unicode_printable};
+
 #[cfg(feature = "url")]
 pub use boundary::url::{HTTP_URL_MAX_LEN, HttpUrl, HttpUrlError};
 #[cfg(all(feature = "url", verus_only))]
@@ -454,8 +459,9 @@ pub use primitive::{
     LenItemsGate, LessThan, MapError, MapKeyLift, MapLenLift, MapValLift, NANOS_PER_SEC, Negative,
     NetError, NetErrorModel, NonEmptyCollection, NonEmptyMinGate, NonEmptyVec, NonLoopback,
     NonMulticast, NonUnspecified, NonZero, NoneOf, NotEqualTo, Numeric, NumericError, PathError,
-    PathErrorModel, Positive, PushError, RelativePath, Sorted, StableUnderElementMap, UniqueByKey,
-    VerifiedBTreeKey, Within, checked_duration_from_nanos, nanos_to_secs_subsec, verify_table,
+    PathErrorModel, Positive, PrintableLine, PrintableMultiline, PushError, RelativePath, Sorted,
+    StableUnderElementMap, UniqueByKey, VerifiedBTreeKey, Within, checked_duration_from_nanos,
+    nanos_to_secs_subsec, verify_table,
 };
 pub use transform::{
     PreservesAsciiLowercase, PreservesAsciiUppercase, PreservesTrimmed, StableUnderAsciiLowercase,
