@@ -480,7 +480,7 @@ tasks:
     IDs: VS-ID-03, VS-CORE-06, VS-API-03, VS-SCH-02 | ARC-L3-01, ARC-L3-02, ARC-L4-01, ARC-STRAT-01.
     Exercise refinement!, record!, and closed_set! inside tests/verus_downstream with vs/serde and vs/proptest enabled and ZERO mirrored Cargo features in the consumer crate, proving feature-selected __vs_emit_serde! and __vs_emit_proptest! dispatch cleanly across crate boundaries.
     Acceptance: tests/verus_downstream passes cargo test, cargo verus verify (default and all-features), just verify-gate, and Common DoD.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - BOOT-04
@@ -489,9 +489,9 @@ tasks:
   - L4-01
   - L4-02
   git_branch: dkubb/add/l4-03b-downstream-serde-proptest
-  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-03b
-  git_base_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
-  git_head_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
+  git_base_revision: fe2bfcf86d7c535d61e5371486b8d0a4fcb4ab0d
+  git_head_revision: be1ebdf03e1876f4ea94b5a3b4fed3addd1ffaa6
+  evidence: 'Post-rebase head gate green on main (be1ebdf03e1876f4ea94b5a3b4fed3addd1ffaa6): just ci + just coverage + just verify-gate (13/13 parallel Verus profiles: 3126/3180 vs-core, 14 arch-blocks, 241 verus_downstream default+all-features, 0 errors; verify-gate 18/18 passed incl. mechanical zero-mirrored-features cargo metadata + runtime serde/proptest checks; 100.00% 4-axis coverage 25874/1734/19227/1152 0 missed).'
 - id: L4-04
   title: Implement Layer 4 Float rules, schema, codecs, proptest, and float_range! end-to-end
   description: |-
