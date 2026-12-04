@@ -241,3 +241,11 @@ required-features = ["serde"]
 [[test]]
 name              = "unicode_printable"
 required-features = ["unicode"]
+
+[[test]]
+name              = "proptest_arbitrary"
+required-features = ["proptest"]
+
+[[test]]
+name              = "airline_domain"
+required-features = ["chrono", "decimal", "literals", "serde", "proptest"]
