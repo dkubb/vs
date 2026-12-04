@@ -688,10 +688,14 @@ tasks:
 - id: DM-02
   title: 'Apply data-modelling refinement #3: dual-mode macro consumer verification and post-monomorphisation gate testing'
   description: 'Update skills/data-modelling/references/construction-and-evidence.md (§3.2), verification-and-mutation.md (§4.1), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exercising every code-generating macro (declarative and proc-macro) inside an external verifier-enabled consumer crate with zero mirrored features, and testing post-monomorphisation compile-time const gates with full build/codegen rather than check-only passes.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: ff52886bf35e90a9e7186bef5b78dbdf88e32fc8
+  git_head_revision: 1f8935b9442dd301f0a8d5521731d7b76e33ac66
 - id: DM-03
   title: 'Apply data-modelling refinement #4: shadow-denotation equivalence and generator-diversity / fallback-hint mutation checks'
   description: 'Update skills/data-modelling/references/verification-and-mutation.md (§4–§5) in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exact equivalence checks between formal denotations and TCB auxiliary hints on vacuous/empty/boundary cases, interior (non-edge) value assertions on edge-biased generators, and direct assertions on fast-path hints behind fallbacks.'
