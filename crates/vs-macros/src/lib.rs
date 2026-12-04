@@ -302,6 +302,12 @@ pub fn decimal(input: TokenStream) -> TokenStream {
 ///
 /// ```
 /// # extern crate self as vs;
+/// # pub mod __vstd {
+/// #     pub mod prelude {
+/// #         macro_rules! verus { ($($tt:tt)*) => { $($tt)* }; }
+/// #         pub(crate) use verus;
+/// #     }
+/// # }
 /// # pub trait RegexPattern: 'static { const PATTERN: &'static str; }
 /// # pub struct Pattern<P: RegexPattern>(core::marker::PhantomData<fn() -> P>);
 /// use vs_macros::define_pattern;
@@ -327,6 +333,12 @@ pub fn decimal(input: TokenStream) -> TokenStream {
 ///
 /// ```compile_fail
 /// # extern crate self as vs;
+/// # pub mod __vstd {
+/// #     pub mod prelude {
+/// #         macro_rules! verus { ($($tt:tt)*) => { $($tt)* }; }
+/// #         pub(crate) use verus;
+/// #     }
+/// # }
 /// # pub trait RegexPattern: 'static { const PATTERN: &'static str; }
 /// # pub struct Pattern<P: RegexPattern>(core::marker::PhantomData<fn() -> P>);
 /// use vs_macros::define_pattern;

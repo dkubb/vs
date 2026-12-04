@@ -393,6 +393,13 @@ pub use boundary::proptest::{
 
 #[cfg(feature = "proptest")]
 pub use boundary::testing;
+#[cfg(feature = "proptest")]
+pub use boundary::testing::{
+    SchemaProbe, assert_collection_boundary_matrix, assert_int_boundary_matrix,
+    assert_schema_boundary_matrix, assert_string_boundary_matrix, prop_image_refines,
+    prop_rule_schema_cross_check, prop_schema_cross_check, prop_string_schema_cross_check,
+    prop_total, schema_denotes,
+};
 
 #[cfg(feature = "chrono")]
 pub use boundary::datetime::{
@@ -413,6 +420,8 @@ pub use boundary::decimal::{
     SpecDecimalError, spec_decimal_mantissa, spec_decimal_scale, spec_significant_digits,
 };
 
+#[cfg(feature = "unicode")]
+pub use boundary::unicode;
 #[cfg(feature = "unicode")]
 pub use boundary::unicode::PrintableChar;
 #[cfg(all(feature = "unicode", verus_only))]
@@ -451,17 +460,26 @@ pub use kernel::{
     Check, Filter, Implies, Model, Opaque, PureFilter, Refined, Rejected, Rule, SpecRule,
     StableModel, VerifiedClone, VerifiedEq, VerifiedErrorMapper, VerifiedOrd, unwrap_proved_some,
 };
+pub use primitive::closed_set_core as closed_set;
 pub use primitive::{
-    AllItems, AllKeys, AllMap, AllValues, AndCollection, AnyOf, AtLeast, AtMost, ClosedSet,
-    ClosedSetTableError, CollectionError, CollectionLenLift, DURATION_MAX_NANOS, Distinct,
-    DurationAtLeast, DurationAtMost, DurationError, DurationInRange, EqualTo, GreaterThan,
-    HostPort, IdentityKey, IndexBelow, IndexError, ItemPredicate, KeyFn, LenEntries, LenItems,
-    LenItemsGate, LessThan, MapError, MapKeyLift, MapLenLift, MapValLift, NANOS_PER_SEC, Negative,
-    NetError, NetErrorModel, NonEmptyCollection, NonEmptyMinGate, NonEmptyVec, NonLoopback,
-    NonMulticast, NonUnspecified, NonZero, NoneOf, NotEqualTo, Numeric, NumericError, PathError,
-    PathErrorModel, Positive, PrintableLine, PrintableMultiline, PushError, RelativePath, Sorted,
-    StableUnderElementMap, UniqueByKey, VerifiedBTreeKey, Within, checked_duration_from_nanos,
-    nanos_to_secs_subsec, verify_table,
+    AllItems, AllKeys, AllMap, AllValues, AndCollection, AnyOf, Ascii, AsciiAlphabetic,
+    AsciiAlphanumeric, AsciiDigit, AsciiGraphic, AtLeast, AtMost, BoundedLine, BoundedText,
+    CharEither, CharExcept, CharLiteral, CharPredicate, CharStableUnderAsciiLowercase,
+    CharStableUnderAsciiUppercase, ClosedSet, ClosedSetTableError, CollectionError,
+    CollectionLenLift, DURATION_MAX_NANOS, Distinct, DurationAtLeast, DurationAtMost,
+    DurationError, DurationInRange, EachChar, EqualTo, FirstChar, GreaterThan, HostPort, IdentChar,
+    IdentDashChar, IdentStart, IdentityKey, IndexBelow, IndexError, ItemPredicate, KeyFn, LenBytes,
+    LenChars, LenEntries, LenGate, LenItems, LenItemsGate, LessThan, MapError, MapKeyLift,
+    MapLenLift, MapValLift, NANOS_PER_SEC, Negative, NetError, NetErrorModel, NonControl, NonEmpty,
+    NonEmptyCollection, NonEmptyMinGate, NonEmptyVec, NonLoopback, NonMulticast, NonUnspecified,
+    NonZero, NoneOf, NotEqualTo, Numeric, NumericError, OwnedStrCarrier, PathError, PathErrorModel,
+    Positive, PrintableLine, PrintableMultiline, PushError, RejectsTrimWhitespace, RelativePath,
+    Sorted, StableUnderElementMap, StrCarrier, StringError, UniqueByKey, VerifiedBTreeKey, Within,
+    checked_duration_from_nanos, nanos_to_secs_subsec, str_cmp, verify_table,
+};
+#[cfg(feature = "hex")]
+pub use primitive::{
+    EvenHexLenGate, HexChar, HexFixedAny, HexFixedLower, HexFixedNormalized, HexLowerChar,
 };
 pub use transform::{
     PreservesAsciiLowercase, PreservesAsciiUppercase, PreservesTrimmed, StableUnderAsciiLowercase,

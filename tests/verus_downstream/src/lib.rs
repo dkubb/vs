@@ -1845,6 +1845,66 @@ pub fn witness_prod_float_range_macro(raw: f64) -> (res: Result<
     vs::Refined::try_new(raw)
 }
 
+#[cfg(feature = "downstream_all")]
+/// Downstream Verus witness exercising `vs::duration!` end-to-end (`ARC-L3-03`).
+pub fn witness_prod_duration_macro(raw: core::time::Duration) -> (res: Result<
+    vs::Refined<core::time::Duration, vs::duration!(250ms..=30s)>,
+    vs::DurationError,
+>)
+    ensures
+        res.is_ok() <==> (250_000_000 <= raw.model() && raw.model() <= 30_000_000_000),
+{
+    vs::Refined::try_new(raw)
+}
+
+#[cfg(feature = "downstream_all")]
+/// Downstream Verus witness exercising Layer 1 `HexFixedLower<4>` (`hex` feature).
+pub fn witness_prod_hex_fixed(raw: String) -> (res: Result<
+    vs::Refined<String, vs::HexFixedLower<4>>,
+    vs::StringError,
+>)
+    ensures
+        res.is_ok() <==> <vs::HexFixedLower<4> as vs::SpecRule<String>>::spec_admits(raw.model()),
+{
+    vs::Refined::try_new(raw)
+}
+
+#[cfg(feature = "downstream_all")]
+/// Downstream Verus witness exercising Layer 4 `PrintableChar` (`unicode` feature).
+pub fn witness_prod_unicode_printable(raw: String) -> (res: Result<
+    vs::Refined<String, vs::EachChar<vs::unicode::PrintableChar>>,
+    vs::StringError,
+>)
+    ensures
+        res.is_ok() <==> <vs::EachChar<vs::unicode::PrintableChar> as vs::SpecRule<
+            String,
+        >>::spec_admits(raw.model()),
+{
+    vs::Refined::try_new(raw)
+}
+
+} // verus!
+
+#[cfg(feature = "downstream_all")]
+vs::define_pattern!(
+    /// Downstream compile-time validated regex rule (`regex` feature).
+    pub ProdCodePattern = "^[A-Z]{2}[0-9]{4}$"
+);
+
+#[cfg(feature = "downstream_all")]
+verus! {
+
+/// Downstream Verus witness exercising Layer 4 `define_pattern!` + `Pattern` (`regex` feature).
+pub fn witness_prod_pattern(raw: String) -> (res: Result<
+    vs::Refined<String, ProdCodePattern>,
+    vs::PatternError,
+>)
+    ensures
+        res.is_ok() <==> <ProdCodePattern as vs::SpecRule<String>>::spec_admits(raw.model()),
+{
+    vs::Refined::try_new(raw)
+}
+
 } // verus!
 }
 
@@ -1997,6 +2057,31 @@ mod tests {
                 l3_production::witness_prod_float_range_macro(0.25).expect("0.25 in [0, 1]");
             assert_eq!(ranged.into_inner().to_bits(), 0.25_f64.to_bits());
             assert!(l3_production::witness_prod_float_range_macro(-0.1).is_err());
+
+            let dur = l3_production::witness_prod_duration_macro(core::time::Duration::from_secs(2))
+                .expect("2s in 250ms..=30s");
+            assert_eq!(dur.as_inner().as_secs(), 2);
+            assert!(
+                l3_production::witness_prod_duration_macro(core::time::Duration::from_millis(10))
+                    .is_err()
+            );
+
+            let hex = l3_production::witness_prod_hex_fixed(String::from("dead"))
+                .expect("valid 4-char lowercase hex");
+            assert_eq!(hex.as_inner(), "dead");
+            assert!(l3_production::witness_prod_hex_fixed(String::from("DEAD")).is_err());
+
+            let uni = l3_production::witness_prod_unicode_printable(String::from("Café 🦀"))
+                .expect("valid unicode printable");
+            assert_eq!(uni.as_inner(), "Café 🦀");
+            assert!(
+                l3_production::witness_prod_unicode_printable(String::from("a\u{200E}b")).is_err()
+            );
+
+            let pat = l3_production::witness_prod_pattern(String::from("BA2490"))
+                .expect("valid regex pattern");
+            assert_eq!(pat.as_inner(), "BA2490");
+            assert!(l3_production::witness_prod_pattern(String::from("ba2490")).is_err());
         }
     }
 

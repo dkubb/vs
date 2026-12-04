@@ -346,6 +346,15 @@ impl DownstreamFixture {
         )
     }
 
+    fn cargo_build(&self) -> CommandResult {
+        CommandResult::run(
+            Command::new("cargo")
+                .args(["build", "--locked", "--offline", "--lib"])
+                .current_dir(&self.downstream)
+                .env("CARGO_TARGET_DIR", &self.check_target),
+        )
+    }
+
     fn cargo_test_with_args(&self, extra_args: &[&str]) -> CommandResult {
         CommandResult::run(
             Command::new("cargo")
@@ -490,7 +499,7 @@ fn verify_gate_rejects_forbidden_lower_to_higher_layer_import_control() {
 }
 
 // ---------------------------------------------------------------------------
-// DownstreamControls (12 tests)
+// DownstreamControls (17 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -839,4 +848,170 @@ fn downstream_zero_mirrored_features_dispatches_serde_and_proptest() {
     all_test.assert_stdout_contains(
         "downstream_proptest_and_serde_round_trip_without_mirrored_features",
     );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn downstream_rejects_forged_pipeline_compatible_impl() {
+    let fixture = DownstreamFixture::new();
+    fixture.append_lib(
+        "
+verus! {
+/// Attempted downstream forge of sealed `vs_core::PipelineCompatible`
+/// pairing `NonEmpty` before canonicalising `Trim<NonEmpty>`.
+impl vs_core::PipelineCompatible<String, Trim<NonEmpty>> for NonEmpty {
+    proof fn lemma_pipeline_compatible(_mid: Seq<char>) {}
+}
+} // verus!
+",
+    );
+    let result = fixture.cargo_check();
+    result.assert_failure("downstream forged PipelineCompatible impl");
+    result.assert_stderr_contains("E0277");
+    result.assert_stderr_contains("PipelineSealed");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn downstream_rejects_unproved_strengthening_on_prod_refinement_after_cargo_check() {
+    let fixture = DownstreamFixture::new();
+    fixture.append_lib(
+        "
+verus! {
+/// Consumer proof-bypass negative control (`VS-VERUS-04`, `ARC-TC-01`):
+/// claims an unproved strengthening postcondition (`>= 1024`) on a production
+/// `vs::refinement!` carrier (`ActivePort: Within<1, 60_000>`).
+/// Ordinary `cargo check` passes; Verus MUST reject the unproved claim.
+pub fn unproved_active_port_strengthening(port: l3_production::active_ports::ActivePort) -> (p: u16)
+    ensures
+        p >= 1024,
+{
+    port.into_inner()
+}
+} // verus!
+",
+    );
+    let check = fixture.cargo_check();
+    check.assert_success("downstream unproved prod refinement strengthening cargo check");
+    let verify = fixture.verus_verify();
+    verify.assert_failure("downstream unproved prod refinement strengthening cargo verus verify");
+    verify.assert_stderr_contains("postcondition not satisfied");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn downstream_rejects_unsound_record_proof_equiv_bypass_in_verus_after_cargo_check() {
+    let fixture = DownstreamFixture::new();
+    fixture.append_lib(
+        "
+/// Consumer proof-bypass negative control (`VS-VERUS-04`, `ARC-L3-02`):
+/// spoofs `exec_rule` in split `vs::record!` to accept every `(lo, hi)` while
+/// `spec_rule` promises `lo <= hi` with an empty `proof_equiv` body.
+/// Ordinary `cargo check` accepts the code; Verus MUST reject it.
+pub mod unsound_record_bypass_control {
+    #[cfg(verus_only)]
+    use vs::Model;
+    #[cfg(verus_only)]
+    use vstd::prelude::*;
+
+    vs::record! {
+        /// Spoofed record attempting to forge `lo <= hi` without checking it.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ForgedBounds {
+            /// Lower bound.
+            lo: u32,
+            /// Upper bound.
+            hi: u32,
+        }
+
+        exec_rule(lo, hi) {
+            let _ = (lo, hi);
+            Ok(())
+        }
+
+        spec_rule(lo, hi) {
+            if lo <= hi {
+                Ok(())
+            } else {
+                Err(ForgedBoundsError::Inverted)
+            }
+        }
+
+        proof_equiv(lo, hi) {
+            let _ = (lo, hi);
+        }
+
+        /// Rejection error.
+        #[derive(Clone, Copy)]
+        error ForgedBoundsError {
+            /// Lower bound exceeded upper bound.
+            Inverted => \"lo must be <= hi\",
+        }
+    }
+}
+",
+    );
+    let check = fixture.cargo_check();
+    check.assert_success("downstream unsound record proof_equiv bypass cargo check");
+    let verify = fixture.verus_verify();
+    verify.assert_failure("downstream unsound record proof_equiv bypass cargo verus verify");
+    verify.assert_stderr_contains("postcondition not satisfied");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn downstream_rejects_invalid_consumer_weaken_direction_on_build() {
+    let fixture = DownstreamFixture::new();
+    fixture.append_lib(
+        "
+/// Consumer proof-bypass negative control (`VS-API-02`, `ARC-TC-01`):
+/// attempts to weaken a wider production `vs::refinement!` (`Within<0, 60_000>`)
+/// into a strictly narrower target (`Within<1, 60_000>`). Even without Verus,
+/// `cargo build` MUST reject the inverted `Gate::VALID` at compile time (`E0080`).
+pub mod invalid_weaken_control {
+    use vs::primitive::Within;
+
+    vs::refinement! {
+        /// Attempted unsound weakening from `0..=60_000` into `1..=60_000`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub InvalidWeakenPort: u16, Within<0, 60_000>;
+        weaken into_active => super::l3_production::active_ports::ActivePort;
+    }
+
+    /// Force monomorphisation of the invalid `weaken` method.
+    pub fn force_invalid_weaken(
+        p: InvalidWeakenPort,
+    ) -> super::l3_production::active_ports::ActivePort {
+        p.into_active()
+    }
+}
+",
+    );
+    let build = fixture.cargo_build();
+    build.assert_failure("downstream invalid consumer weaken direction cargo build");
+    build.assert_stderr_contains("E0080");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn downstream_rejects_external_body_proof_bypass_in_verify_gate() {
+    let fixture = DownstreamFixture::new();
+    fixture.append_lib(
+        "
+verus! {
+/// Consumer proof-bypass negative control (`VS-VERUS-04`, `ARC-TC-01`):
+/// attempts to skip Verus proof verification via `#[verifier::external_body]`.
+#[verifier::external_body]
+pub fn external_body_bypass(port: l3_production::active_ports::ActivePort) -> (p: u16)
+    ensures
+        p >= 1024,
+{
+    port.into_inner()
+}
+} // verus!
+",
+    );
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on downstream external_body proof bypass");
+    result.assert_stderr_contains("forbidden verifier attribute `#[verifier::external_body]`");
 }
