@@ -462,7 +462,7 @@ tasks:
     IDs: VS-ID-03, VS-CORE-06, VS-API-03, VS-SCH-02 | ARC-L3-01, ARC-L3-02, ARC-L4-01, ARC-TEST-01.
     Verify combined end-to-end macro expansions with serde and proptest enabled in workspace integration suites: refinement! DomainType embedded inside record!, external named domain type constructed/borrowed/formatted/deserialized without naming its rule, flat record serde rejecting unknown/duplicate/missing fields, record! filtered Arbitrary, and closed_set! serde/proptest (porting tests/serde_roundtrip.rs, tests/index_below_proptest.rs, tests/closed_set_serde.rs, tests/total_map_serde.rs, tests/total_map_proptest.rs, tests/serialize_flat.rs; all-family tests/proptest_arbitrary.rs ports in GATE-01a).
     Acceptance: all ported macro+serde/proptest integration suites pass cargo test --workspace --all-features and Common DoD passes.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - BOOT-04
@@ -470,6 +470,10 @@ tasks:
   - L3-02
   - L4-01
   - L4-02
+  git_branch: dkubb/add/l4-03a-macro-serde-proptest-tests
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-03a
+  git_base_revision: c265a99c1cfe3bd1cb2ddf078b445b6723bb2ec3
+  git_head_revision: c265a99c1cfe3bd1cb2ddf078b445b6723bb2ec3
 - id: L4-03b
   title: Verify tests/verus_downstream with vs/serde and vs/proptest and zero mirrored features
   description: |-
