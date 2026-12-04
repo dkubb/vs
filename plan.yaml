@@ -446,16 +446,16 @@ tasks:
     IDs: VS-SCH-02, VS-TCB-01, VS-TEST-01 | ARC-L4-01, ARC-TEST-01, ARC-MIG-01.
     Implement boundary/proptest.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): ArbitraryRule for inhabited primitives, edge-biased numeric/index, profiled_refined/SizeProfile, opt-in ArbitraryCheck<T> forwarding to Filter<P>, PureFilter-gated cross-filtered conjunctions failing loudly on empty intersections, ClosedSet admissible/reject generators, TotalMap generators, enabled __vs_emit_proptest! helpers replacing L3-00 no-op, and testing.rs (prop_total, prop_image_refines, boundary matrices, schema cross-check oracles). Port macro-free proptest fixtures (tests/property_harness.rs, serde-free IndexBelow proptest fixture, TotalMap/ClosedSet proptest via handwritten ClosedSet; serde-using tests/index_below_proptest.rs ports in L4-03a). Confirm all 7 verbatim ARCHITECTURE.md blocks (already active since L2-02a) remain verified.
     Acceptance: verifies --features proptest, all 7 ARCHITECTURE.md blocks verify with 0 errors, exercises inadmissible-generator panic, uninhabited-primitive failure, and opaque custom rule with manual strategy, and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L1-04b
   - L2-02b
   - L2-03
   - L3-00
   git_branch: dkubb/add/l4-02-proptest-boundary
-  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-02
-  git_base_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
-  git_head_revision: a151c88025127c30ddaf1f0c92d93034b86b7617
+  git_base_revision: db9b7dcecb829bf894283689f62b5a7198e7fabf
+  git_head_revision: 27b031337b1fe2f71839ccff0678853f5e9f7eb4
+  evidence: "Post-rebase head gate green on main (27b031337b1fe2f71839ccff0678853f5e9f7eb4): just coverage + just ci + just verify-gate (13/13 parallel Verus profiles incl. standalone proptest: 3126/3180 verified, 14 arch-blocks, 221 downstream default+all-features, 0 errors; verify-gate 17/17 passed; coverage TOTAL 25874 0 100.00% 1734 0 100.00% 19227 0 100.00% 1152 0 100.00%\r); boundary/proptest.rs, boundary/testing.rs, enabled __vs_emit_proptest!, zero Refined::from_proven in Layer 4, cargo-mutants 0 missed across 772 mutants."
 - id: L4-03a
   title: Port workspace Layer 3 macro + Layer 4 serde/proptest integration tests
   description: |-
