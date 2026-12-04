@@ -609,7 +609,7 @@ tasks:
     IDs: VS-TEST-01, VS-PRIM-04, VS-PRIM-06 | ARC-TEST-01, ARC-MIG-01.
     Add remaining cross-module and all-family integration suites (tests/proptest_arbitrary.rs, tests/airline_domain.rs, tests/cargo_package_name.rs, tests/domain_or.rs, tests/hello_refinement.rs, tests/parse_from_string.rs) plus non-Copy foreign newtype Distinct/Sorted fixture alongside Opaque<CopyThirdParty>.
     Acceptance: cargo test --workspace --all-features and Common DoD pass 100% offline.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - L4-03a
@@ -623,6 +623,8 @@ tasks:
   - L4-09
   git_branch: dkubb/add/gate-01a-integration-corpus
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-01a
+  git_base_revision: e89eea12a56eda523823401cd4e0566ab8a0ca73
+  git_head_revision: 3514d1ca4166feef75ec7772b9b069620c6ca51e
 - id: GATE-01b
   title: Complete ARC-MIG-01 public-API parity audit, admit/reject corpus, and consumer proof-bypass negative test
   description: |-
