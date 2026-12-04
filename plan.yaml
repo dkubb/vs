@@ -514,15 +514,15 @@ tasks:
     IDs: VS-CORE-06, VS-CORE-07, VS-PRIM-05, VS-SCH-02, VS-TCB-01, VS-TCB-02 | ARC-L4-02.
     Implement boundary/url.rs (feature url): Model/StableModel for url::Url, HttpUrl with full request-URL policy (http/https scheme, required host, no userinfo, no fragment, ParseError::EmptyHost -> MissingHost precedence), raw ingress and post-parse canonical carried length caps delegating to Layer 1 HttpUrlLenGuard across parse/try_new/serde, no SchemaRule, ArbitraryRule, and dedicated HttpUrl TCB section in docs/verification.md. Port tests/http_url*.rs.
     Acceptance: passes scripts/verify --features url,serde,proptest, tests every policy rejection + expansion-over-cap round-trip, and passes Common DoD.
-  status: active
+  status: completed
   depends_on:
   - L4-01
   - L4-02
   - BOOT-04
   git_branch: dkubb/add/l4-05-http-url-boundary
-  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-05
-  git_base_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
-  git_head_revision: b7e94bc016b70350e3d7d5df5a235e5535cbf320
+  git_base_revision: cda6c6684afcec7939d45c52925476758efe71e9
+  git_head_revision: 8943078efc5127a6282e759c6b7d3d8d299c6be2
+  evidence: "Post-rebase head gate green on main (8943078efc5127a6282e759c6b7d3d8d299c6be2): just coverage + just ci (13/13 parallel Verus profiles: 3135 verified on url, 3189 on all-features, 14 arch-blocks, 241 verus_downstream, 0 errors; coverage TOTAL 26559 0 100.00% 1789 0 100.00% 19611 0 100.00% 1166 0 100.00%\r); boundary/url.rs HttpUrl request-URL policy, verified HttpUrlLenGuard raw+canonical caps, zero-copy serde, proptest, zero Refined::from_proven in Layer 4, cargo-mutants 14 caught/0 missed under --cap-lints=allow."
 - id: L4-06
   title: Implement Layer 4 Pattern<P> rule, fallible compilation, TCB schema, and define_pattern! end-to-end
   description: |-
