@@ -653,12 +653,14 @@ tasks:
     IDs: VS-ID-01, VS-ID-03, VS-API-05, VS-SCH-02, VS-TCB-01, VS-GATE-01, VS-NG-01, VS-NG-02, VS-NG-03, VS-NG-04, VS-NG-05, VS-NG-06, VS-NG-07 | ARC-TEST-01.
     Rewrite README.md, root SKILL.md, docs/README.md, finalize docs/verification.md (complete proved-contracts + TCB inventory matching trusted_std/boundary/Gate::VALID), verify docs/PLAN-OPERATIONS.md stays accurate, archive/update stale whittle examples in docs/DESIGN.md, cross-check every shipped family/feature/TCB against IDEA.md and ARCHITECTURE.md (including AllItems<R> vs Vec<Refined<T, R>> guide), record explicit dispositions for all seven non-goals (VS-NG-01..07), and record evidence triggers for deferred milestones (VS-API-05 contextual rules, VS-PRIM-06 enum-subset markers, VS-SCH-02 StrategyFromSchema & SQL CHECK/schemars/sqlx/quickcheck).
     Acceptance: mado check $(git ls-files '*.md') </dev/null and cargo doc --workspace --all-features --no-deps pass with zero warnings, and parity checklist confirms 0 drift.
-  status: active
+  status: completed
   depends_on:
   - GATE-01a
   - GATE-01b
   git_branch: dkubb/add/gate-02-docs-and-non-goals
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-02
+  git_base_revision: b1af43d5cf7275ec73a9d4949076bdec05d99e56
+  git_head_revision: 4cd55bf82b80eb42c47776361ace45c77db28d7d
 - id: GATE-03
   title: Final confirmation run of complete local and CI gate matrix (offline, 100% branch coverage, mutants)
   description: |-
