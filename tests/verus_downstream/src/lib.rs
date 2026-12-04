@@ -1424,6 +1424,7 @@ pub mod l3_production {
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
             pub ActivePort: u16, Within<1, 60_000>;
             const try_new;
+            verified(Clone, Eq, Ord);
             weaken => super::wide_ports::WidePort;
             weaken into_wide_port => super::wide_ports::WidePort;
         }
@@ -1502,6 +1503,10 @@ pub open spec fn spec_batch_sum(xs: Seq<int>) -> int
 }
 
 /// Verified exec loop summing up to 512 `u16` weights into a `u64`.
+#[expect(
+        clippy::ptr_arg,
+        reason = "Verus specification calls `weights.model()` on `&Vec<u16>`"
+    )]
 fn sum_batch_weights(weights: &Vec<u16>) -> (total: u64)
     requires
         weights@.len() <= 512,
@@ -1641,6 +1646,52 @@ fn sum_batch_weights(weights: &Vec<u16>) -> (total: u64)
         }
     }
 
+    vs::record! {
+        /// Downstream `vs::record!` composing a `vs::refinement!` domain type
+        /// (`ActivePort`) and a `vs::closed_set!` enum (`ProdState`) with a
+        /// cross-field invariant (`Gamma` requires an unprivileged port `>= 1024`).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct ProdEndpoint {
+            /// Active port (`1..=60_000`).
+            port: active_ports::ActivePort,
+            /// Lifecycle state.
+            state: ProdState,
+        }
+
+        exec_rule(port, state) {
+            let p = *port.as_inner();
+            if matches!(*state, ProdState::Gamma) && p < 1024 {
+                Err(ProdEndpointError::PrivilegedPortInGamma { port: p })
+            } else {
+                Ok(())
+            }
+        }
+
+        spec_rule(port, state) {
+            if state == ProdState::Gamma && port < 1024 {
+                Err(ProdEndpointError::PrivilegedPortInGamma { port: port as u16 })
+            } else {
+                Ok(())
+            }
+        }
+
+        proof_equiv(port, state) {
+            let _ = (port, state);
+        }
+
+        verified(Clone, Eq)
+
+        /// Error returned by [`ProdEndpoint::try_new`].
+        #[derive(Clone, Copy)]
+        error ProdEndpointError {
+            /// Terminal `Gamma` endpoints must use an unprivileged port (`>= 1024`).
+            PrivilegedPortInGamma {
+                /// Observed port number.
+                port: u16,
+            } => "gamma endpoint cannot use privileged port {port}",
+        }
+    }
+
     verus! {
 
 /// Proves downstream pure `vs::record!` carries exact `lo <= hi` across
@@ -1741,6 +1792,27 @@ pub fn witness_prod_state_end_to_end(s: ProdState) -> (out: (
         }
     }
     (parsed, schema, code)
+}
+
+/// Proves downstream `vs::record!` composing a `vs::refinement!` domain type
+/// (`ActivePort`) and a `vs::closed_set!` enum (`ProdState`) preserves both
+/// per-field and cross-field invariants.
+pub fn witness_prod_endpoint(port: active_ports::ActivePort, state: ProdState) -> (res: Result<
+    ProdEndpoint,
+    ProdEndpointError,
+>)
+    ensures
+        res.is_ok() <==> !(state == ProdState::Gamma && port.model() < 1024),
+        match res {
+            Ok(ep) => ep.model() == (port.model(), state),
+            Err(e) => {
+                &&& state == ProdState::Gamma
+                &&& port.model() < 1024
+                &&& e == ProdEndpointError::PrivilegedPortInGamma { port: port.model() as u16 }
+            },
+        },
+{
+    ProdEndpoint::try_new(port, state)
 }
 
 } // verus!
@@ -1868,5 +1940,296 @@ mod tests {
             vs::Schema::try_enumerated_strs(&["state_a", "state_b", "state_c"]).expect("non-empty"),
         );
         assert_eq!(code, 2);
+
+        // Downstream `vs::record!` composing `refinement!` + `closed_set!`.
+        let low_port = l3_production::active_ports::ActivePort::try_new(443).expect("valid port");
+        let high_port = l3_production::active_ports::ActivePort::try_new(8080).expect("valid port");
+        assert!(
+            l3_production::witness_prod_endpoint(low_port, l3_production::ProdState::Alpha).is_ok()
+        );
+        let ep = l3_production::witness_prod_endpoint(high_port, l3_production::ProdState::Gamma)
+            .expect("unprivileged gamma endpoint");
+        assert_eq!(*ep.port().as_inner(), 8080);
+        assert_eq!(*ep.state(), l3_production::ProdState::Gamma);
+        assert_eq!(
+            l3_production::witness_prod_endpoint(low_port, l3_production::ProdState::Gamma),
+            Err(l3_production::ProdEndpointError::PrivilegedPortInGamma { port: 443 }),
+        );
+    }
+
+    #[cfg(feature = "downstream_codecs")]
+    #[test]
+    fn downstream_serde_dispatches_without_mirrored_feature() {
+        use l3_production::active_ports::ActivePort;
+        use l3_production::wide_ports::WidePort;
+        use l3_production::{
+            ProdBatch, ProdBounds, ProdEndpoint, ProdFlightCode, ProdPositive, ProdSlug, ProdState,
+        };
+
+        // `refinement!` error-block canonicalising form (`no_proptest;`).
+        let slug: ProdSlug = serde_json::from_str(r#""  abc123 \t""#).expect("trimmed slug");
+        assert_eq!(slug.as_inner(), "abc123");
+        let slug_json = serde_json::to_string(&slug).expect("serialize slug");
+        assert_eq!(slug_json, r#""abc123""#);
+        let slug_round: ProdSlug = serde_json::from_str(&slug_json).expect("round-trip slug");
+        assert_eq!(slug_round, slug);
+        let empty_slug_err =
+            serde_json::from_str::<ProdSlug>(r#""   ""#).expect_err("reject blank slug");
+        assert!(
+            empty_slug_err
+                .to_string()
+                .contains("slug must not be empty")
+        );
+        let bad_slug_err =
+            serde_json::from_str::<ProdSlug>(r#""ab-1""#).expect_err("reject bad slug char");
+        assert!(
+            bad_slug_err
+                .to_string()
+                .contains("invalid slug character at byte offset 2")
+        );
+
+        // `refinement!` error-block pure conjunction form.
+        let flight = ProdFlightCode::try_from("BA2490").expect("valid flight code");
+        let flight_json = serde_json::to_string(&flight).expect("serialize flight code");
+        assert_eq!(flight_json, r#""BA2490""#);
+        let flight_round: ProdFlightCode =
+            serde_json::from_str(&flight_json).expect("deserialize flight code");
+        assert_eq!(flight_round, flight);
+        let short_flight_err =
+            serde_json::from_str::<ProdFlightCode>(r#""AB""#).expect_err("reject short code");
+        assert!(
+            short_flight_err
+                .to_string()
+                .contains("flight code length 2 not in 3..=8")
+        );
+        let bad_flight_err =
+            serde_json::from_str::<ProdFlightCode>(r#""BA-490""#).expect_err("reject bad char");
+        assert!(
+            bad_flight_err
+                .to_string()
+                .contains("not ASCII alphanumeric")
+        );
+
+        // `refinement!` simple Tier-2 alias and `const try_new` forms.
+        let pos: ProdPositive = serde_json::from_str("42").expect("positive");
+        assert_eq!(serde_json::to_string(&pos).expect("ser positive"), "42");
+        assert!(serde_json::from_str::<ProdPositive>("0").is_err());
+        assert!(serde_json::from_str::<ProdPositive>("-5").is_err());
+
+        let wide: WidePort = serde_json::from_str("0").expect("wide port 0");
+        assert_eq!(serde_json::to_string(&wide).expect("ser wide"), "0");
+        assert!(serde_json::from_str::<WidePort>("60001").is_err());
+
+        let active: ActivePort = serde_json::from_str("443").expect("active port 443");
+        assert_eq!(serde_json::to_string(&active).expect("ser active"), "443");
+        assert!(serde_json::from_str::<ActivePort>("0").is_err());
+        assert!(serde_json::from_str::<ActivePort>("60001").is_err());
+
+        // `record!` pure single-source form: object + seq round-trip & rejections.
+        let bounds = ProdBounds::try_new(2, 9).expect("valid bounds");
+        let bounds_json = serde_json::to_string(&bounds).expect("serialize bounds");
+        assert_eq!(bounds_json, r#"{"lo":2,"hi":9}"#);
+        assert_eq!(
+            serde_json::from_str::<ProdBounds>(&bounds_json).expect("deser bounds"),
+            bounds
+        );
+        assert_eq!(
+            serde_json::from_str::<ProdBounds>("[2,9]").expect("deser bounds seq"),
+            bounds
+        );
+        for (wire, needle) in [
+            (r#"{"lo":9,"hi":2}"#, "lo must be <= hi"),
+            (r#"{"lo":2,"hi":9,"extra":1}"#, "unknown field `extra`"),
+            (r#"{"lo":2,"lo":3,"hi":9}"#, "duplicate field `lo`"),
+            (r#"{"lo":2}"#, "missing field `hi`"),
+        ] {
+            let err =
+                serde_json::from_str::<ProdBounds>(wire).expect_err("reject invalid ProdBounds");
+            assert!(
+                err.to_string().contains(needle),
+                "wire {wire}: expected {needle:?} in {err}"
+            );
+        }
+
+        // `record!` split `exec_rule`/`spec_rule`/`proof_equiv` form.
+        let batch = ProdBatch::try_new(vec![4, 6], 10).expect("valid batch");
+        let batch_json = serde_json::to_string(&batch).expect("serialize batch");
+        assert_eq!(batch_json, r#"{"weights":[4,6],"cap":10}"#);
+        assert_eq!(
+            serde_json::from_str::<ProdBatch>(&batch_json).expect("deser batch"),
+            batch
+        );
+        let over_cap = serde_json::from_str::<ProdBatch>(r#"{"weights":[6,6],"cap":10}"#)
+            .expect_err("reject over-cap batch");
+        assert!(
+            over_cap
+                .to_string()
+                .contains("batch total 12 exceeds cap 10")
+        );
+
+        // `record!` composing `refinement!` + `closed_set!` fields.
+        let ep: ProdEndpoint =
+            serde_json::from_str(r#"{"port":8080,"state":"state_c"}"#).expect("valid endpoint");
+        assert_eq!(
+            serde_json::to_string(&ep).expect("ser endpoint"),
+            r#"{"port":8080,"state":"state_c"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ProdEndpoint>(r#"{"port":443,"state":"state_a"}"#)
+                .expect("valid alpha endpoint")
+                .port()
+                .as_inner(),
+            &443
+        );
+        assert!(serde_json::from_str::<ProdEndpoint>(r#"{"port":0,"state":"state_a"}"#).is_err());
+        let bad_ep_state = serde_json::from_str::<ProdEndpoint>(r#"{"port":8080,"state":"bogus"}"#)
+            .expect_err("reject invalid closed-set field");
+        assert!(
+            bad_ep_state
+                .to_string()
+                .contains(r#"invalid value "bogus""#)
+        );
+        let bad_ep_cross =
+            serde_json::from_str::<ProdEndpoint>(r#"{"port":443,"state":"state_c"}"#)
+                .expect_err("reject cross-field gamma + privileged port");
+        assert!(
+            bad_ep_cross
+                .to_string()
+                .contains("gamma endpoint cannot use privileged port 443")
+        );
+
+        // `closed_set!` round-trip + rejection.
+        for (variant, expected_json) in [
+            (ProdState::Alpha, r#""state_a""#),
+            (ProdState::Beta, r#""state_b""#),
+            (ProdState::Gamma, r#""state_c""#),
+        ] {
+            let wire = serde_json::to_string(&variant).expect("serialize ProdState");
+            assert_eq!(wire, expected_json);
+            let round: ProdState = serde_json::from_str(&wire).expect("deserialize ProdState");
+            assert_eq!(round, variant);
+        }
+        let bad_state =
+            serde_json::from_str::<ProdState>(r#""state_d""#).expect_err("reject unknown state");
+        assert!(bad_state.to_string().contains(r#"invalid value "state_d""#));
+    }
+
+    #[cfg(feature = "downstream_props")]
+    #[test]
+    fn downstream_proptest_dispatches_without_mirrored_feature() {
+        use l3_production::active_ports::ActivePort;
+        use l3_production::wide_ports::WidePort;
+        use l3_production::{
+            ProdBatch, ProdBounds, ProdEndpoint, ProdFlightCode, ProdPositive, ProdState,
+        };
+        use proptest::arbitrary::any;
+        use proptest::strategy::{Strategy as _, ValueTree as _};
+        use proptest::test_runner::TestRunner;
+        use vs::ClosedSet;
+
+        let mut runner = TestRunner::default();
+        for _ in 0..16 {
+            let code = any::<ProdFlightCode>()
+                .new_tree(&mut runner)
+                .expect("ProdFlightCode arbitrary")
+                .current();
+            let s = code.as_inner();
+            assert!((3..=8).contains(&s.chars().count()));
+            assert!(s.chars().all(|c| c.is_ascii_alphanumeric()));
+
+            let pos = any::<ProdPositive>()
+                .new_tree(&mut runner)
+                .expect("ProdPositive arbitrary")
+                .current();
+            assert!(*pos.as_inner() > 0);
+
+            let wide = any::<WidePort>()
+                .new_tree(&mut runner)
+                .expect("WidePort arbitrary")
+                .current();
+            assert!((0..=60_000).contains(wide.as_inner()));
+
+            let active = any::<ActivePort>()
+                .new_tree(&mut runner)
+                .expect("ActivePort arbitrary")
+                .current();
+            assert!((1..=60_000).contains(active.as_inner()));
+
+            let bounds = any::<ProdBounds>()
+                .new_tree(&mut runner)
+                .expect("ProdBounds arbitrary")
+                .current();
+            assert!(*bounds.lo() <= *bounds.hi());
+
+            let batch = any::<ProdBatch>()
+                .new_tree(&mut runner)
+                .expect("ProdBatch arbitrary")
+                .current();
+            assert!(batch.weights().len() <= 512);
+            let sum: u64 = batch.weights().iter().map(|&w| u64::from(w)).sum();
+            assert!(sum <= *batch.cap());
+
+            let ep = any::<ProdEndpoint>()
+                .new_tree(&mut runner)
+                .expect("ProdEndpoint arbitrary")
+                .current();
+            assert!((1..=60_000).contains(ep.port().as_inner()));
+            assert!(!(matches!(*ep.state(), ProdState::Gamma) && *ep.port().as_inner() < 1024));
+
+            let state = any::<ProdState>()
+                .new_tree(&mut runner)
+                .expect("ProdState arbitrary")
+                .current();
+            assert_eq!(ProdState::parse(state.as_str()), Ok(state));
+            assert!(
+                <ProdState as ClosedSet>::members()
+                    .iter()
+                    .any(|&(_, m)| m == state)
+            );
+        }
+    }
+
+    #[cfg(all(feature = "downstream_codecs", feature = "downstream_props"))]
+    #[test]
+    fn downstream_proptest_and_serde_round_trip_without_mirrored_features() {
+        use l3_production::active_ports::ActivePort;
+        use l3_production::wide_ports::WidePort;
+        use l3_production::{
+            ProdBatch, ProdBounds, ProdEndpoint, ProdFlightCode, ProdPositive, ProdState,
+        };
+        use proptest::arbitrary::any;
+        use proptest::strategy::{Strategy as _, ValueTree as _};
+        use proptest::test_runner::TestRunner;
+
+        macro_rules! check_json_round_trip {
+            ($runner:expr, $($ty:ty),+ $(,)?) => {
+                $(
+                    for _ in 0..8 {
+                        let value = any::<$ty>()
+                            .new_tree(&mut $runner)
+                            .expect("generate arbitrary downstream value")
+                            .current();
+                        let wire =
+                            serde_json::to_string(&value).expect("serialize generated value");
+                        let decoded: $ty =
+                            serde_json::from_str(&wire).expect("deserialize generated value");
+                        assert_eq!(decoded, value);
+                    }
+                )+
+            };
+        }
+
+        let mut runner = TestRunner::default();
+        check_json_round_trip!(
+            runner,
+            ProdFlightCode,
+            ProdPositive,
+            WidePort,
+            ActivePort,
+            ProdBounds,
+            ProdBatch,
+            ProdEndpoint,
+            ProdState,
+        );
     }
 }

@@ -346,6 +346,31 @@ impl DownstreamFixture {
         )
     }
 
+    fn cargo_test_with_args(&self, extra_args: &[&str]) -> CommandResult {
+        CommandResult::run(
+            Command::new("cargo")
+                .args(["test", "--locked", "--offline"])
+                .args(extra_args)
+                .current_dir(&self.downstream)
+                .env("CARGO_TARGET_DIR", &self.check_target),
+        )
+    }
+
+    fn cargo_metadata_no_deps(&self) -> CommandResult {
+        CommandResult::run(
+            Command::new("cargo")
+                .args([
+                    "metadata",
+                    "--locked",
+                    "--offline",
+                    "--no-deps",
+                    "--format-version",
+                    "1",
+                ])
+                .current_dir(&self.downstream),
+        )
+    }
+
     fn verus_verify(&self) -> CommandResult {
         self.verus_verify_with_args(&[])
     }
@@ -465,7 +490,7 @@ fn verify_gate_rejects_forbidden_lower_to_higher_layer_import_control() {
 }
 
 // ---------------------------------------------------------------------------
-// DownstreamControls (10 tests)
+// DownstreamControls (12 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -757,4 +782,61 @@ fn downstream_rejects_ast_hygiene_admit() {
     let result = fixture.verify();
     result.assert_failure("scripts/verify on downstream AST hygiene admit() control");
     result.assert_stderr_contains("forbidden call `admit(...)`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn downstream_zero_mirrored_features_dispatches_serde_and_proptest() {
+    let fixture = DownstreamFixture::new();
+
+    // 1. Mechanically verify `tests/verus_downstream` declares ZERO mirrored
+    //    upstream Cargo feature names (`ARC-STRAT-01`, `L4-03b`).
+    let meta = fixture.cargo_metadata_no_deps();
+    meta.assert_success("downstream cargo metadata --no-deps");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&meta.stdout).expect("parse downstream cargo metadata JSON");
+    let pkg = parsed
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|pkgs| {
+            pkgs.iter().find(|p| {
+                p.get("name").and_then(serde_json::Value::as_str) == Some("verus_downstream")
+            })
+        })
+        .expect("find verus_downstream package in metadata");
+    let features = pkg
+        .get("features")
+        .and_then(serde_json::Value::as_object)
+        .expect("read verus_downstream features object");
+
+    for forbidden in [
+        "chrono", "decimal", "hex", "literals", "proptest", "regex", "serde", "unicode", "url",
+    ] {
+        assert!(
+            !features.contains_key(forbidden),
+            "tests/verus_downstream must not mirror upstream feature `{forbidden}`"
+        );
+    }
+
+    // 2. Verify runtime tests across default, serde-only, proptest-only, and
+    //    all-features consumer profiles without mirrored features.
+    let default_test = fixture.cargo_test_with_args(&["--no-default-features"]);
+    default_test.assert_success("downstream cargo test --no-default-features");
+    default_test.assert_stdout_contains("l3_production_refinement_macro_works_downstream");
+
+    let codecs_test = fixture.cargo_test_with_args(&["--features", "downstream_codecs"]);
+    codecs_test.assert_success("downstream cargo test --features downstream_codecs");
+    codecs_test.assert_stdout_contains("downstream_serde_dispatches_without_mirrored_feature");
+
+    let props_test = fixture.cargo_test_with_args(&["--features", "downstream_props"]);
+    props_test.assert_success("downstream cargo test --features downstream_props");
+    props_test.assert_stdout_contains("downstream_proptest_dispatches_without_mirrored_feature");
+
+    let all_test = fixture.cargo_test_with_args(&["--all-features"]);
+    all_test.assert_success("downstream cargo test --all-features");
+    all_test.assert_stdout_contains("downstream_serde_dispatches_without_mirrored_feature");
+    all_test.assert_stdout_contains("downstream_proptest_dispatches_without_mirrored_feature");
+    all_test.assert_stdout_contains(
+        "downstream_proptest_and_serde_round_trip_without_mirrored_features",
+    );
 }

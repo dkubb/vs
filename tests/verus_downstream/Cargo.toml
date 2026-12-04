@@ -16,17 +16,31 @@ vs      = { path = "../..", default-features = false }
 vs-core = { path = "../../crates/vs-core", default-features = false }
 vstd    = { version = "=0.0.0-2026-11-01-0251", default-features = false, features = ["alloc"] }
 
+[dev-dependencies]
+proptest   = { version = "1", default-features = false, features = ["std"] }
+serde_json = "1"
+
 [features]
-default  = []
-chrono   = ["vs/chrono", "vs-core/chrono"]
-decimal  = ["vs/decimal", "vs-core/decimal"]
-hex      = ["vs/hex", "vs-core/hex"]
-literals = ["vs/literals", "vs-core/literals"]
-proptest = ["vs/proptest", "vs-core/proptest"]
-regex    = ["vs/regex", "vs-core/regex"]
-serde    = ["vs/serde", "vs-core/serde"]
-unicode  = ["vs/unicode", "vs-core/unicode"]
-url      = ["vs/url", "vs-core/url"]
+default = []
+# Non-mirrored consumer features proving `__vs_emit_serde!` and
+# `__vs_emit_proptest!` dispatch strictly on `vs`/`vs-core`'s features without
+# declaring any `serde`, `proptest`, or other upstream feature name in this
+# consumer crate (`ARC-STRAT-01`, `L4-03b`). Combined with
+# `unexpected_cfgs = "deny"`, any `#[cfg(feature = "serde" | "proptest")]`
+# emitted at a consumer call site fails compilation immediately.
+downstream_codecs = ["vs/serde"]
+downstream_props  = ["vs/proptest"]
+downstream_all    = [
+    "downstream_codecs",
+    "downstream_props",
+    "vs/chrono",
+    "vs/decimal",
+    "vs/hex",
+    "vs/literals",
+    "vs/regex",
+    "vs/unicode",
+    "vs/url",
+]
 
 [lints.rust]
 unsafe_code     = "forbid"
