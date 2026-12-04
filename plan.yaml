@@ -594,11 +594,15 @@ tasks:
     IDs: VS-CORE-06, VS-PRIM-03, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
     Implement boundary/unicode.rs (feature unicode): PrintableChar delegating category lookup to unicode-general-category inside TCB (deliberately omitting SchemaChar; cross-check its ArbitraryChar generator against executable PrintableChar::test), re-export Layer 1 PrintableLine/PrintableMultiline with SchemaChar cross-checks, and add dedicated Unicode TCB section in docs/verification.md.
     Acceptance: passes scripts/verify --features unicode,serde,proptest and Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L4-01
   - L4-02
   - BOOT-04
+  git_branch: dkubb/add/l4-09-unicode-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-09
+  git_base_revision: db7cccd7726b9e335f0cabb052798ab4a21e4111
+  git_head_revision: db7cccd7726b9e335f0cabb052798ab4a21e4111
 - id: GATE-01a
   title: Complete all-family integration test corpus and foreign carrier fixtures
   description: |-
