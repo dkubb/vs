@@ -122,16 +122,10 @@ fn parse_duration(input: ParseStream<'_>) -> syn::Result<ParsedDuration> {
         }
     };
 
-    let digits_raw = repr.strip_suffix(suffix).unwrap_or(&repr);
-    let digits: String = digits_raw.chars().filter(|&c| c != '_').collect();
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(syn::Error::new(
-            span,
-            format!("duration! invalid base-10 integer literal `{repr}`"),
-        ));
-    }
-
-    let value = digits.parse::<u128>().map_err(|_| {
+    // `has_non_decimal_prefix(&repr)` already rejected non-decimal radices, so
+    // `syn::LitInt::base10_digits` returns the exact underscore- and
+    // suffix-stripped base-10 digits of this literal.
+    let value = lit.base10_digits().parse::<u128>().map_err(|_| {
         syn::Error::new(
             span,
             format!("duration! bound `{repr}` overflows `u128` nanoseconds"),
@@ -197,6 +191,10 @@ mod tests {
         assert_eq!(
             expand_vs(quote! { 5s..=5000ms }).expect("equal cross-unit bounds"),
             ":: vs :: DurationInRange < 5000000000 , 5000000000 >"
+        );
+        assert_eq!(
+            expand_vs(quote! { 1_000_us..=2_s }).expect("underscores before suffix"),
+            ":: vs :: DurationInRange < 1000000 , 2000000000 >"
         );
     }
 
@@ -274,6 +272,18 @@ mod tests {
 
         let hex_lit = expand_vs(quote! { 0x10ms..=20ms }).expect_err("hex literal must fail");
         assert!(hex_lit.to_string().contains("base-10 integer literals"));
+
+        for non_decimal in [
+            quote! { 0X10ms..=20ms },
+            quote! { 0x10d..=20d },
+            quote! { 0b10ms..=20ms },
+            quote! { 0B10ms..=20ms },
+            quote! { 0o10ms..=20ms },
+            quote! { 0O10ms..=20ms },
+        ] {
+            let err = expand_vs(non_decimal).expect_err("non-decimal literal must fail");
+            assert!(err.to_string().contains("base-10 integer literals"));
+        }
 
         let half_open = expand_vs(quote! { 1s..10s }).expect_err("half-open range must fail");
         assert!(half_open.to_string().contains("half-open `lo..hi`"));

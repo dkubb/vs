@@ -19,6 +19,7 @@ examine_globs = [
   "crates/vs-core/src/composition.rs",
   "crates/vs-core/src/implies.rs",
   "crates/vs-core/src/transform.rs",
+  "crates/vs-macros/src/*.rs",
 ]
 
 timeout_multiplier = 2.0

@@ -354,18 +354,11 @@ fn split_decimal_repr(
 
     let (int_raw, frac_raw) = mantissa_str.split_once('.').unwrap_or((mantissa_str, ""));
 
+    // Callers only pass unsuffixed `syn::LitFloat` or base-10 `syn::LitInt`
+    // tokens, whose Rust lexical grammar guarantees non-empty ASCII integer
+    // digits and ASCII fractional digits once `_` separators are removed.
     let int_digits: String = int_raw.chars().filter(|&c| c != '_').collect();
     let frac_digits: String = frac_raw.chars().filter(|&c| c != '_').collect();
-
-    if int_digits.is_empty()
-        || !int_digits.bytes().all(|b| b.is_ascii_digit())
-        || !frac_digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(syn::Error::new(
-            span,
-            format!("{macro_name}! expected a base-10 decimal literal, got `{repr}`"),
-        ));
-    }
 
     Ok(DecimalParts {
         negative,
@@ -374,4 +367,85 @@ fn split_decimal_repr(
         exp,
         span,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+    use syn::parse::ParseStream;
+
+    use super::{has_non_decimal_prefix, parse_signed_decimal_parts};
+
+    #[test]
+    fn detects_all_non_decimal_radix_prefixes_and_accepts_decimal() {
+        for prefixed in ["0x10", "0X10", "0b10", "0B10", "0o10", "0O10"] {
+            assert!(
+                has_non_decimal_prefix(prefixed),
+                "expected non-decimal prefix for `{prefixed}`"
+            );
+        }
+
+        for decimal in ["", "0", "00", "01", "10", "1x", "0d10"] {
+            assert!(
+                !has_non_decimal_prefix(decimal),
+                "did not expect non-decimal prefix for `{decimal}`"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_signed_decimal_parts_and_rejects_malformed_bounds() {
+        let parts = syn::parse::Parser::parse2(
+            |stream: ParseStream<'_>| parse_signed_decimal_parts(stream, "test"),
+            quote! { -1_0.2_5E+1_0 },
+        )
+        .expect("valid scientific literal");
+        assert!(parts.negative);
+        assert_eq!(parts.int_digits, "10");
+        assert_eq!(parts.frac_digits, "25");
+        assert_eq!(parts.exp, 10);
+
+        let leading_colons_nan = syn::parse::Parser::parse2(
+            |stream: ParseStream<'_>| parse_signed_decimal_parts(stream, "test"),
+            quote! { ::core::f64::NAN },
+        )
+        .expect_err("leading :: NaN path rejected");
+        assert!(leading_colons_nan.to_string().contains("cannot be NaN"));
+
+        let ident = syn::parse::Parser::parse2(
+            |stream: ParseStream<'_>| parse_signed_decimal_parts(stream, "test"),
+            quote! { foo },
+        )
+        .expect_err("arbitrary ident rejected");
+        assert!(ident.to_string().contains("got identifier `foo`"));
+
+        let str_lit = syn::parse::Parser::parse2(
+            |stream: ParseStream<'_>| parse_signed_decimal_parts(stream, "test"),
+            quote! { "1.0" },
+        )
+        .expect_err("string literal rejected");
+        assert!(
+            str_lit
+                .to_string()
+                .contains("expected a finite base-10 numeric literal")
+        );
+
+        let suffixed_int = syn::parse::Parser::parse2(
+            |stream: ParseStream<'_>| parse_signed_decimal_parts(stream, "test"),
+            quote! { 10i32 },
+        )
+        .expect_err("suffixed integer rejected");
+        assert!(
+            suffixed_int
+                .to_string()
+                .contains("must not carry a type suffix (`i32`)")
+        );
+
+        let exp_overflow = syn::parse::Parser::parse2(
+            |stream: ParseStream<'_>| parse_signed_decimal_parts(stream, "test"),
+            quote! { 1e999999999999 },
+        )
+        .expect_err("out-of-range i32 exponent rejected");
+        assert!(exp_overflow.to_string().contains("is out of range"));
+    }
 }

@@ -83,12 +83,10 @@ fn decimal_parts_to_endpoint(parts: &DecimalParts) -> syn::Result<DecimalEndpoin
 
     let trimmed = all_digits.trim_start_matches('0');
     if trimmed.is_empty() {
-        let scale = if raw_scale <= 0 {
-            0_u8
-        } else {
-            u8::try_from(raw_scale)
-                .map_err(|_| syn::Error::new(span, "decimal! scale out of `rust_decimal` range"))?
-        };
+        // `raw_scale <= DECIMAL_MAX_SCALE (28)` was checked above, so
+        // `u8::try_from` succeeds iff `0 <= raw_scale <= 28` and fails iff
+        // `raw_scale < 0` (canonical scale `0`).
+        let scale = u8::try_from(raw_scale).unwrap_or(0);
         return Ok(DecimalEndpoint {
             mantissa: 0,
             scale,
@@ -103,14 +101,15 @@ fn decimal_parts_to_endpoint(parts: &DecimalParts) -> syn::Result<DecimalEndpoin
         )
     })?;
 
-    let scale = if raw_scale < 0 {
+    // `raw_scale <= DECIMAL_MAX_SCALE (28)` was checked above, so
+    // `u8::try_from` succeeds iff `0 <= raw_scale <= 28` and fails iff
+    // `raw_scale < 0`.
+    let scale = if let Ok(scale) = u8::try_from(raw_scale) {
+        scale
+    } else {
         let shift = raw_scale.unsigned_abs();
-        if shift > 29 {
-            return Err(syn::Error::new(
-                span,
-                "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit",
-            ));
-        }
+        // `mag >= 1` (leading zeros were stripped) and `10^39 > u128::MAX`, so
+        // `checked_mul(10)` terminates in at most 39 iterations for any `shift`.
         for _ in 0..shift {
             mag = mag.checked_mul(10).ok_or_else(|| {
                 syn::Error::new(
@@ -118,24 +117,16 @@ fn decimal_parts_to_endpoint(parts: &DecimalParts) -> syn::Result<DecimalEndpoin
                     "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit",
                 )
             })?;
-            if mag > DECIMAL_MAX_MANTISSA {
-                return Err(syn::Error::new(
-                    span,
-                    "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit",
-                ));
-            }
         }
         0_u8
-    } else {
-        if mag > DECIMAL_MAX_MANTISSA {
-            return Err(syn::Error::new(
-                span,
-                "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit",
-            ));
-        }
-        u8::try_from(raw_scale)
-            .map_err(|_| syn::Error::new(span, "decimal! scale out of `rust_decimal` range"))?
     };
+
+    if mag > DECIMAL_MAX_MANTISSA {
+        return Err(syn::Error::new(
+            span,
+            "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit",
+        ));
+    }
 
     let signed = signed_i128_from_u96(parts.negative, mag, span)?;
     Ok(DecimalEndpoint {
@@ -155,18 +146,18 @@ fn rescale_to(endpoint: DecimalEndpoint, target_scale: u8) -> syn::Result<i128> 
             syn::Error::new(
                 endpoint.span,
                 format!(
-                    "decimal! bound overflows `rust_decimal` 96-bit mantissa when aligned to common scale {target_scale}"
+                    "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit when aligned to common scale {target_scale}"
                 ),
             )
         })?;
-        if scaled.unsigned_abs() > DECIMAL_MAX_MANTISSA {
-            return Err(syn::Error::new(
-                endpoint.span,
-                format!(
-                    "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit when aligned to common scale {target_scale}"
-                ),
-            ));
-        }
+    }
+    if scaled.unsigned_abs() > DECIMAL_MAX_MANTISSA {
+        return Err(syn::Error::new(
+            endpoint.span,
+            format!(
+                "decimal! bound exceeds `rust_decimal` 96-bit mantissa limit when aligned to common scale {target_scale}"
+            ),
+        ));
     }
     Ok(scaled)
 }
@@ -213,6 +204,10 @@ mod tests {
             ":: vs :: DecimalInRange < 0 , 0 , 2 >"
         );
         assert_eq!(
+            expand_vs(quote! { 0e5..=1 }).expect("zero with positive exponent has scale 0"),
+            ":: vs :: DecimalInRange < 0 , 1 , 0 >"
+        );
+        assert_eq!(
             expand_vs(quote! { 1_000.25..=2_000.5 }).expect("underscores + mixed scales"),
             ":: vs :: DecimalInRange < 100025 , 200050 , 2 >"
         );
@@ -228,6 +223,15 @@ mod tests {
             expand_vs(quote! { -79228162514264337593543950335..=79228162514264337593543950335 })
                 .expect("exact rust_decimal MIN..=MAX"),
             ":: vs :: DecimalInRange < - 79228162514264337593543950335 , 79228162514264337593543950335 , 0 >"
+        );
+        assert_eq!(
+            expand_vs(quote! { 0..=7e28 }).expect("largest single-digit 10^28 bound"),
+            ":: vs :: DecimalInRange < 0 , 70000000000000000000000000000 , 0 >"
+        );
+        assert_eq!(
+            expand_vs(quote! { 0.1..=7922816251426433759354395033 })
+                .expect("largest scale-1 aligned upper bound"),
+            ":: vs :: DecimalInRange < 1 , 79228162514264337593543950330 , 1 >"
         );
     }
 
@@ -303,10 +307,34 @@ mod tests {
         assert!(
             align_over
                 .to_string()
-                .contains("96-bit mantissa limit when aligned")
+                .contains("96-bit mantissa limit when aligned to common scale 2")
         );
 
-        let exp_over = expand_vs(quote! { 0..=1e30 }).expect_err("exponent overflow");
+        let align_step_over = expand_vs(quote! { 0.1..=7922816251426433759354395034 })
+            .expect_err("one step above largest scale-1 aligned upper bound");
+        assert!(
+            align_step_over
+                .to_string()
+                .contains("96-bit mantissa limit when aligned to common scale 1")
+        );
+
+        let align_i128_over =
+            expand_vs(quote! { 0.0000000000000000000000000001..=79228162514264337593543950335 })
+                .expect_err("rescaling across scale 28 overflows i128");
+        assert!(
+            align_i128_over
+                .to_string()
+                .contains("96-bit mantissa limit when aligned to common scale 28")
+        );
+
+        let sci_u96_over = expand_vs(quote! { 0..=8e28 })
+            .expect_err("8e28 fits in u128 but exceeds 96-bit mantissa");
+        assert!(sci_u96_over.to_string().contains("96-bit mantissa limit"));
+
+        let sci_shift_29 = expand_vs(quote! { 0..=1e29 }).expect_err("1e29 exceeds 96-bit limit");
+        assert!(sci_shift_29.to_string().contains("96-bit mantissa limit"));
+
+        let exp_over = expand_vs(quote! { 0..=1e40 }).expect_err("exponent u128 overflow");
         assert!(exp_over.to_string().contains("96-bit mantissa limit"));
 
         let nan_bound = expand_vs(quote! { NaN..=1.0 }).expect_err("NaN rejected");

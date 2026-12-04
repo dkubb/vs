@@ -115,12 +115,8 @@ fn scale_non_negative_pow10(
     shift: u64,
     span: Span,
 ) -> syn::Result<Rational64> {
-    if shift > 20 {
-        return Err(syn::Error::new(
-            span,
-            "float_range! bound exceeds exact `i64` rational range",
-        ));
-    }
+    // `mag >= 1` (leading/trailing zeros were stripped) and `10^39 > u128::MAX`,
+    // so `checked_mul(10)` terminates in at most 39 iterations for any `shift`.
     for _ in 0..shift {
         mag = mag.checked_mul(10).ok_or_else(|| {
             syn::Error::new(
@@ -164,14 +160,9 @@ fn reduce_negative_pow10(
             .ok_or_else(|| syn::Error::new(span, "float_range! exponent underflow"))?;
     }
 
-    // `2^63 > i64::MAX` and `5^28 > i64::MAX`.
-    if den_twos >= 63 || den_fives >= 28 {
-        return Err(syn::Error::new(
-            span,
-            "float_range! bound denominator exceeds exact `i64` rational range",
-        ));
-    }
-
+    // `checked_mul(2)` overflows `u128` at 128 iterations and `checked_mul(5)`
+    // overflows at 56 iterations, bounding both loops before `i64::try_from`
+    // rejects every denominator exceeding `i64::MAX`.
     let mut den_u128: u128 = 1;
     for _ in 0..den_twos {
         den_u128 = den_u128.checked_mul(2).ok_or_else(|| {
@@ -278,6 +269,14 @@ mod tests {
                 .expect("exact i64::MIN..=i64::MAX"),
             ":: vs :: InClosedRange < - 9223372036854775808 , 1 , 9223372036854775807 , 1 >"
         );
+        assert_eq!(
+            expand_vs(quote! { -9e18..=9e18 }).expect("largest single-digit 10^18 bounds"),
+            ":: vs :: InClosedRange < - 9000000000000000000 , 1 , 9000000000000000000 , 1 >"
+        );
+        assert_eq!(
+            expand_vs(quote! { 134217728e-27..=1 }).expect("exact 1 / 5^27 denominator fits i64"),
+            ":: vs :: InClosedRange < 1 , 7450580596923828125 , 1 , 1 >"
+        );
     }
 
     #[test]
@@ -356,16 +355,31 @@ mod tests {
         let plus_bound = expand_vs(quote! { +0.5..=1.0 }).expect_err("leading plus rejected");
         assert!(plus_bound.to_string().contains("leading `+`"));
 
-        let too_large = expand_vs(quote! { 0.0..=1e30 }).expect_err("huge bound rejected");
+        let too_large = expand_vs(quote! { 0.0..=1e19 }).expect_err("10^19 exceeds i64::MAX");
         assert!(too_large.to_string().contains("exact `i64` rational"));
+
+        let too_large_u128 = expand_vs(quote! { 0.0..=1e40 }).expect_err("10^40 overflows u128");
+        assert!(too_large_u128.to_string().contains("exact `i64` rational"));
 
         let too_small_den =
             expand_vs(quote! { 1e-19..=1.0 }).expect_err("10^19 denominator exceeds i64::MAX");
         assert!(too_small_den.to_string().contains("exact `i64` rational"));
 
+        let five_28_den =
+            expand_vs(quote! { 268435456e-28..=1.0 }).expect_err("5^28 denominator exceeds i64");
+        assert!(five_28_den.to_string().contains("exact `i64` rational"));
+
+        let huge_neg_exp =
+            expand_vs(quote! { 1e-1000..=1.0 }).expect_err("10^1000 denominator overflows u128");
+        assert!(huge_neg_exp.to_string().contains("exact `i64` rational"));
+
         let too_big_num =
             expand_vs(quote! { 0..=9223372036854775808 }).expect_err("i64::MAX + 1 rejected");
         assert!(too_big_num.to_string().contains("exact `i64` rational"));
+
+        let too_small_num =
+            expand_vs(quote! { -9223372036854775809..=0 }).expect_err("i64::MIN - 1 rejected");
+        assert!(too_small_num.to_string().contains("exact `i64` rational"));
 
         let trailing = expand_vs(quote! { 0.0..=1.0, extra }).expect_err("trailing rejected");
         assert!(trailing.to_string().contains("unexpected trailing tokens"));
