@@ -545,7 +545,7 @@ tasks:
     IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
     Implement boundary/date.rs (feature chrono): Model/StableModel for NaiveDate, DateAtLeast/AtMost/InRange delegating to Layer 1 DateDaysBound, SchemaRule + boundary cross-checks, serde/proptest impls, end-to-end date! tests (closed + open-ended on vs and vs-core paths with positive controls), and Date TCB section in docs/verification.md.
     Acceptance: passes scripts/verify --features chrono,serde,proptest,literals and Common DoD.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - BOOT-04
@@ -554,8 +554,8 @@ tasks:
   - L4-02
   git_branch: dkubb/add/l4-07a-date-boundary
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-07a
-  git_base_revision: 6f1a3931fbc9bc0258cb37ad5ff821e0ea801945
-  git_head_revision: 6f1a3931fbc9bc0258cb37ad5ff821e0ea801945
+  git_base_revision: 1c9eee3fd8130c2205e3aa6f9041fb0876c04bc3
+  git_head_revision: dc7677b6f36df8ee299aaf460be8824baf8686f0
 - id: L4-07b
   title: Implement Layer 4 DateTime<Utc> rules, sub-second/leap-second tick schema, codecs, and proptest
   description: |-
