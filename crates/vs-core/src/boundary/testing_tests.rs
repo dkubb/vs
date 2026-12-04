@@ -1,0 +1,740 @@
+//! Unit tests for `boundary::testing` covering `prop_total`,
+//! `prop_image_refines`, `schema_denotes`, schema boundary matrices, and
+//! runtime-vs-schema cross-check oracles (including negative failure witnesses).
+
+use super::*;
+use crate::algebra::len_bound::LenBound;
+use crate::algebra::schema::{IntScalarKind, Morphism, Schema, SchemaRule};
+use crate::boundary::proptest::ArbitraryRule;
+use crate::composition::{All, And, Or};
+use crate::kernel::traits::{Model, Rule, SpecRule, StableModel};
+use crate::primitive::collection::{
+    AllItems, AndCollection, Distinct, IdentityKey, LenItems, Sorted,
+};
+use crate::primitive::duration::{DurationAtLeast, DurationInRange};
+use crate::primitive::float_bits::NonNanCanonicalF64;
+use crate::primitive::numeric::{AtLeast, AtMost, EqualTo, Not, NumericError, Within, Xor};
+use crate::primitive::string::{
+    AsciiAlphanumeric, AsciiLowercase as AsciiLowerChar, BoundedLine, CharExcept, CharLiteral,
+    EachChar, FirstChar, IdentDashChar, IdentStart, LenBytes, LenChars, NonEmpty,
+};
+use crate::transform::{AsciiLowercase, AsciiUppercase, Trim};
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::time::Duration;
+use proptest::arbitrary::any;
+use proptest::strategy::{BoxedStrategy, Just};
+
+#[test]
+fn prop_total_and_prop_image_refines_accept_sound_functions() {
+    prop_total(any::<Refined<i32, Within<-50, 50>>>(), |r| {
+        i64::from(*r.as_inner()).checked_mul(2)
+    });
+
+    prop_image_refines::<_, i32, Within<0, 100>, _>(any::<Refined<i32, Within<0, 50>>>(), |r| {
+        r.into_inner().checked_mul(2).expect("0..=50 * 2 fits i32")
+    });
+}
+
+#[test]
+#[should_panic(expected = "prop_image_refines failed")]
+fn prop_image_refines_catches_invalid_image() {
+    prop_image_refines::<_, i32, Within<0, 10>, _>(Just(42_i32), |x| x);
+}
+
+#[test]
+fn schema_probe_derived_traits_cover_all_variants() {
+    let all_probes = [
+        SchemaProbe::int(5),
+        SchemaProbe::duration_nanos(5),
+        SchemaProbe::Float(NonNanCanonicalF64::try_new(1.5).expect("finite")),
+        SchemaProbe::Str(String::from("ab")),
+        SchemaProbe::Collection(vec![SchemaProbe::int(1), SchemaProbe::int(2)]),
+    ];
+    for (i, a) in all_probes.iter().enumerate() {
+        assert_ne!(format!("{a:?}"), "");
+        assert_eq!(a, &a.clone());
+        assert_eq!(a.cmp(a), core::cmp::Ordering::Equal);
+        assert_eq!(a.partial_cmp(a), Some(core::cmp::Ordering::Equal));
+        for (j, b) in all_probes.iter().enumerate() {
+            assert_eq!(a == b, i == j);
+            assert_eq!(a.cmp(b), i.cmp(&j));
+            assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)));
+        }
+    }
+    assert!(SchemaProbe::int(1) < SchemaProbe::int(2));
+    assert!(
+        SchemaProbe::Float(NonNanCanonicalF64::try_new(1.0).expect("finite"))
+            < SchemaProbe::Float(NonNanCanonicalF64::try_new(2.0).expect("finite"))
+    );
+    assert!(SchemaProbe::Str(String::from("a")) < SchemaProbe::Str(String::from("b")));
+    assert!(
+        SchemaProbe::Collection(vec![SchemaProbe::int(1)])
+            < SchemaProbe::Collection(vec![SchemaProbe::int(2)])
+    );
+}
+
+#[test]
+fn schema_denotes_covers_scalar_string_and_enum_views() {
+    let int_probe = SchemaProbe::int(5);
+    let dur_probe = SchemaProbe::duration_nanos(5);
+    let float_probe = SchemaProbe::Float(NonNanCanonicalF64::try_new(1.5).expect("finite"));
+    let str_probe = SchemaProbe::Str(String::from("ab"));
+    let coll_probe = SchemaProbe::Collection(vec![SchemaProbe::int(1), SchemaProbe::int(2)]);
+
+    // Empty & Regex always denote false.
+    assert!(!schema_denotes(&Schema::empty(), &int_probe));
+    assert!(!schema_denotes(&Schema::regex("ab"), &str_probe));
+
+    // Int interval: matching kind, wrong kind, wrong probe variant.
+    let int_iv = Schema::try_interval(IntScalarKind::Integer, Some(1), Some(10)).expect("valid");
+    assert!(schema_denotes(&int_iv, &int_probe));
+    assert!(!schema_denotes(&int_iv, &SchemaProbe::int(0)));
+    assert!(!schema_denotes(&int_iv, &dur_probe));
+    assert!(!schema_denotes(&int_iv, &float_probe));
+    assert!(!schema_denotes(&int_iv, &str_probe));
+    assert!(!schema_denotes(&int_iv, &coll_probe));
+
+    // Float interval: match, miss, wrong probe variants.
+    let flt_iv = Schema::try_float_interval(Some(1.0), Some(2.0)).expect("valid");
+    assert!(schema_denotes(&flt_iv, &float_probe));
+    assert!(!schema_denotes(
+        &flt_iv,
+        &SchemaProbe::Float(NonNanCanonicalF64::try_new(3.0).expect("finite")),
+    ));
+    assert!(!schema_denotes(&flt_iv, &int_probe));
+    assert!(!schema_denotes(&flt_iv, &str_probe));
+    assert!(!schema_denotes(&flt_iv, &coll_probe));
+
+    // String (chars & bytes) + mismatch probe variants.
+    let str_schema = <And<LenBytes<1, 4>, FirstChar<IdentStart>> as SchemaRule<String>>::schema();
+    assert!(schema_denotes(&str_schema, &str_probe));
+    assert!(!schema_denotes(&str_schema, &int_probe));
+    assert!(!schema_denotes(&str_schema, &float_probe));
+    assert!(!schema_denotes(&str_schema, &coll_probe));
+
+    // Enumerated + mismatch probe variants.
+    let enum_schema = Schema::try_enumerated_strs(&["ab", "cd"]).expect("non-empty");
+    assert!(schema_denotes(&enum_schema, &str_probe));
+    assert!(!schema_denotes(
+        &enum_schema,
+        &SchemaProbe::Str(String::from("ef"))
+    ));
+    assert!(!schema_denotes(&enum_schema, &int_probe));
+    assert!(!schema_denotes(&enum_schema, &float_probe));
+    assert!(!schema_denotes(&enum_schema, &coll_probe));
+}
+
+#[test]
+fn schema_denotes_covers_collection_compound_and_canonicalized_views() {
+    let int_probe = SchemaProbe::int(5);
+    let float_probe = SchemaProbe::Float(NonNanCanonicalF64::try_new(1.5).expect("finite"));
+    let str_probe = SchemaProbe::Str(String::from("ab"));
+    let coll_probe = SchemaProbe::Collection(vec![SchemaProbe::int(1), SchemaProbe::int(2)]);
+    let int_iv = Schema::try_interval(IntScalarKind::Integer, Some(1), Some(10)).expect("valid");
+    let str_schema = <And<LenBytes<1, 4>, FirstChar<IdentStart>> as SchemaRule<String>>::schema();
+
+    // Collection: length, element, sorted, unique, and mismatch probe variants.
+    let coll_schema = Schema::collection(
+        LenBound::try_new(1, 3).expect("valid"),
+        Some(int_iv.clone()),
+        true,
+        true,
+    );
+    assert!(schema_denotes(&coll_schema, &coll_probe));
+    assert!(!schema_denotes(
+        &coll_schema,
+        &SchemaProbe::Collection(vec![])
+    ));
+    assert!(!schema_denotes(
+        &coll_schema,
+        &SchemaProbe::Collection(vec![SchemaProbe::int(99)]),
+    ));
+    assert!(!schema_denotes(
+        &coll_schema,
+        &SchemaProbe::Collection(vec![SchemaProbe::int(3), SchemaProbe::int(1)]),
+    ));
+    assert!(!schema_denotes(
+        &coll_schema,
+        &SchemaProbe::Collection(vec![SchemaProbe::int(2), SchemaProbe::int(2)]),
+    ));
+    assert!(!schema_denotes(&coll_schema, &int_probe));
+    assert!(!schema_denotes(&coll_schema, &float_probe));
+    assert!(!schema_denotes(&coll_schema, &str_probe));
+
+    // Union & Intersection (non-fusible distinct families).
+    let union_schema = Schema::union_pair(int_iv, str_schema.clone());
+    assert!(schema_denotes(&union_schema, &int_probe));
+    assert!(schema_denotes(&union_schema, &str_probe));
+    assert!(!schema_denotes(&union_schema, &float_probe));
+
+    let inter_schema =
+        Schema::try_intersection_branches(vec![Schema::regex("ab"), Schema::regex("cd")])
+            .expect("two distinct regex branches");
+    assert!(!schema_denotes(&inter_schema, &str_probe));
+
+    // Canonicalized (Trim, AsciiLowercase, AsciiUppercase) + mismatch probe variants.
+    let canon_trim = Schema::canonicalized(Morphism::Trim, str_schema.clone());
+    assert!(schema_denotes(&canon_trim, &str_probe));
+    assert!(!schema_denotes(
+        &canon_trim,
+        &SchemaProbe::Str(String::from(" ab "))
+    ));
+    assert!(!schema_denotes(&canon_trim, &int_probe));
+    assert!(!schema_denotes(&canon_trim, &float_probe));
+    assert!(!schema_denotes(&canon_trim, &coll_probe));
+
+    let canon_lower = Schema::canonicalized(Morphism::AsciiLowercase, str_schema.clone());
+    assert!(schema_denotes(&canon_lower, &str_probe));
+    assert!(!schema_denotes(
+        &canon_lower,
+        &SchemaProbe::Str(String::from("Ab"))
+    ));
+
+    let canon_upper = Schema::canonicalized(Morphism::AsciiUppercase, str_schema);
+    assert!(schema_denotes(
+        &canon_upper,
+        &SchemaProbe::Str(String::from("AB"))
+    ));
+    assert!(!schema_denotes(&canon_upper, &str_probe));
+}
+
+#[test]
+fn boundary_matrices_cover_numeric_duration_string_and_collection_rules() {
+    // Integer boundary matrices (simple, extreme, Not, Xor, Or, And).
+    assert_int_boundary_matrix::<i32, Within<-10, 10>>();
+    assert_int_boundary_matrix::<u8, Within<0, 255>>();
+    assert_int_boundary_matrix::<i128, AtLeast<{ i128::MIN }>>();
+    assert_int_boundary_matrix::<i128, AtMost<{ i128::MAX }>>();
+    assert_int_boundary_matrix::<i32, Not<EqualTo<0>>>();
+    assert_int_boundary_matrix::<i32, Xor<AtLeast<0>, AtMost<10>>>();
+    assert_int_boundary_matrix::<i32, Or<EqualTo<1>, EqualTo<5>>>();
+
+    // Duration boundary matrix via general assert_schema_boundary_matrix.
+    let project_duration = |probe: &SchemaProbe| {
+        if let SchemaProbe::Int {
+            kind: IntScalarKind::Duration,
+            value,
+        } = probe
+        {
+            u128::try_from(*value)
+                .ok()
+                .and_then(crate::primitive::duration::checked_duration_from_nanos)
+        } else {
+            None
+        }
+    };
+    assert_schema_boundary_matrix::<Duration, DurationInRange<1_000, 5_000>, _, _>(
+        |d| SchemaProbe::duration_nanos(i128::try_from(d.as_nanos()).expect("fits i128")),
+        project_duration,
+    );
+    assert_schema_boundary_matrix::<Duration, DurationAtLeast<100>, _, _>(
+        |d| SchemaProbe::duration_nanos(i128::try_from(d.as_nanos()).expect("fits i128")),
+        project_duration,
+    );
+
+    // String boundary matrices: LenChars, LenBytes, FirstChar, BoundedLine,
+    // transformers (Trim, AsciiLowercase, AsciiUppercase), Or, Empty.
+    assert_string_boundary_matrix::<LenChars<0, 0>>();
+    assert_string_boundary_matrix::<LenChars<2, 8>>();
+    assert_string_boundary_matrix::<LenChars<1, { usize::MAX }>>();
+    assert_string_boundary_matrix::<LenBytes<0, 8>>();
+    assert_string_boundary_matrix::<LenBytes<3, 10>>();
+    assert_string_boundary_matrix::<And<LenBytes<2, 4>, EachChar<CharLiteral<'é'>>>>();
+    assert_string_boundary_matrix::<And<LenBytes<1, 4>, FirstChar<CharLiteral<'é'>>>>();
+    assert_string_boundary_matrix::<BoundedLine<80>>();
+    assert_string_boundary_matrix::<
+        All<(
+            LenChars<2, 8>,
+            FirstChar<IdentStart>,
+            EachChar<IdentDashChar>,
+        )>,
+    >();
+    assert_string_boundary_matrix::<And<LenChars<1, 8>, FirstChar<IdentStart>>>();
+    assert_string_boundary_matrix::<Trim<NonEmpty>>();
+    assert_string_boundary_matrix::<AsciiLowercase<And<LenChars<1, 8>, EachChar<AsciiAlphanumeric>>>>(
+    );
+    assert_string_boundary_matrix::<AsciiUppercase<And<LenChars<1, 8>, EachChar<AsciiAlphanumeric>>>>(
+    );
+    assert_string_boundary_matrix::<Or<LenChars<1, 2>, LenChars<5, 6>>>();
+    assert_string_boundary_matrix::<And<LenChars<1, 2>, LenChars<5, 6>>>();
+    assert_string_boundary_matrix::<EachChar<CharExcept<AsciiLowerChar, AsciiLowerChar>>>();
+}
+
+#[test]
+fn boundary_matrices_cover_collection_and_direct_probe_collectors() {
+    // Collection boundary matrices: LenItems, AllItems, Distinct, Sorted, combined, Or.
+    let make_i32 = |i: usize| {
+        i32::try_from(i)
+            .expect("small")
+            .checked_add(1)
+            .expect("small")
+    };
+    let embed_i32 = |v: &i32| SchemaProbe::int(i128::from(*v));
+    assert_collection_boundary_matrix::<i32, LenItems<0, 4>, _, _>(make_i32, embed_i32);
+    assert_collection_boundary_matrix::<i32, LenItems<2, 2>, _, _>(make_i32, embed_i32);
+    assert_collection_boundary_matrix::<i32, LenItems<2, 5>, _, _>(make_i32, embed_i32);
+    assert_collection_boundary_matrix::<i32, LenItems<1, { usize::MAX }>, _, _>(
+        make_i32, embed_i32,
+    );
+    assert_collection_boundary_matrix::<i32, Distinct, _, _>(make_i32, embed_i32);
+    assert_collection_boundary_matrix::<i32, Sorted<IdentityKey>, _, _>(make_i32, embed_i32);
+    assert_collection_boundary_matrix::<
+        i32,
+        AndCollection<LenItems<2, 5>, AllItems<Within<1, 100>>, NumericError>,
+        _,
+        _,
+    >(make_i32, embed_i32);
+    assert_collection_boundary_matrix::<i32, Or<LenItems<1, 2>, LenItems<4, 5>>, _, _>(
+        make_i32, embed_i32,
+    );
+
+    // Direct probe collection on Float (including f64::MIN/MAX overflow neighbors),
+    // Enumerated, full-first / zero-lo Str, and non-matching nodes.
+    let mut scalar_probes = Vec::new();
+    collect_scalar_probes(
+        &Schema::try_float_interval(Some(1.0), Some(2.0)).expect("valid"),
+        &mut scalar_probes,
+    );
+    collect_scalar_probes(
+        &Schema::try_float_interval(Some(f64::MIN), Some(f64::MAX)).expect("valid"),
+        &mut scalar_probes,
+    );
+    let two_regex_inter =
+        Schema::try_intersection_branches(vec![Schema::regex("a"), Schema::regex("b")])
+            .expect("two distinct regexes");
+    collect_scalar_probes(&two_regex_inter, &mut scalar_probes);
+    assert!(scalar_probes.len() >= 6);
+    assert_eq!(
+        project_int_probe::<i32>(&SchemaProbe::Collection(vec![])),
+        None
+    );
+    let mut scalar_empty = Vec::new();
+    collect_scalar_probes(&Schema::empty(), &mut scalar_empty);
+    assert_eq!(scalar_empty, Vec::new());
+
+    let mut str_full_first_probes = Vec::new();
+    collect_string_probes(
+        &Schema::string(
+            LenBound::try_new(1, 4).expect("valid"),
+            LenUnit::Chars,
+            CharSet::full(),
+            Some(CharSet::full()),
+        ),
+        &mut str_full_first_probes,
+    );
+    collect_string_probes(
+        &Schema::string(
+            LenBound::try_new(0, 4).expect("valid"),
+            LenUnit::Chars,
+            CharSet::full(),
+            Some(CharSet::single('a')),
+        ),
+        &mut str_full_first_probes,
+    );
+    collect_string_probes(
+        &Schema::string(
+            LenBound::try_new(1, 4).expect("valid"),
+            LenUnit::Bytes,
+            CharSet::full(),
+            Some(CharSet::single('é')),
+        ),
+        &mut str_full_first_probes,
+    );
+    assert!(str_full_first_probes.len() >= 2);
+
+    let mut str_enum_probes = Vec::new();
+    collect_string_probes(
+        &Schema::try_enumerated_strs(&["open", "closed"]).expect("non-empty"),
+        &mut str_enum_probes,
+    );
+    assert!(str_enum_probes.contains(&String::from("open")));
+    assert!(str_enum_probes.contains(&String::from("closed_miss")));
+    let mut str_non_match = Vec::new();
+    collect_string_probes(
+        &Schema::try_interval(IntScalarKind::Integer, Some(0), Some(1)).expect("valid"),
+        &mut str_non_match,
+    );
+    assert_eq!(str_non_match, Vec::<String>::new());
+
+    let mut coll_non_match: Vec<Vec<i32>> = Vec::new();
+    collect_collection_probes(&Schema::empty(), &make_i32, &mut coll_non_match);
+    collect_collection_probes(&two_regex_inter, &make_i32, &mut coll_non_match);
+    assert_eq!(coll_non_match, Vec::<Vec<i32>>::new());
+}
+
+#[test]
+fn probe_builders_cover_exact_length_and_cap_boundaries() {
+    // Bytes mode: good_head pushed iff its UTF-8 byte length <= target.
+    assert_eq!(build_str_of_len(1, LenUnit::Bytes, 'é', 'a'), "a");
+    assert_eq!(build_str_of_len(2, LenUnit::Bytes, 'é', 'a'), "é");
+    assert_eq!(build_str_of_len(3, LenUnit::Bytes, 'é', 'a'), "éa");
+
+    // collect_str_node_probes: lo < hi emits lo-1, lo, lo+1, hi, and hi+1 (when hi < CAP).
+    let mut str_lt = Vec::new();
+    collect_str_node_probes(
+        LenBound::try_new(2, 5).expect("valid"),
+        LenUnit::Chars,
+        &CharSet::single('a'),
+        None,
+        &mut str_lt,
+    );
+    let str_lt_lens: Vec<usize> = str_lt.iter().map(|s| s.chars().count()).collect();
+    assert_eq!(str_lt_lens, vec![1, 2, 3, 5, 6, 2]);
+
+    // collect_str_node_probes: lo == hi emits lo-1, lo, and hi+1 (no spurious lo+1 duplicate before hi).
+    let mut str_eq = Vec::new();
+    collect_str_node_probes(
+        LenBound::try_new(3, 3).expect("valid"),
+        LenUnit::Chars,
+        &CharSet::single('a'),
+        None,
+        &mut str_eq,
+    );
+    let str_eq_lens: Vec<usize> = str_eq.iter().map(|s| s.chars().count()).collect();
+    assert_eq!(str_eq_lens, vec![2, 3, 4, 3]);
+
+    // collect_str_node_probes: hi == MATRIX_STR_LEN_CAP does NOT emit CAP + 1.
+    let mut str_at_cap = Vec::new();
+    collect_str_node_probes(
+        LenBound::try_new(MATRIX_STR_LEN_CAP, MATRIX_STR_LEN_CAP).expect("valid"),
+        LenUnit::Chars,
+        &CharSet::single('a'),
+        None,
+        &mut str_at_cap,
+    );
+    assert!(
+        str_at_cap
+            .iter()
+            .all(|s| s.chars().count() <= MATRIX_STR_LEN_CAP)
+    );
+    assert!(
+        str_at_cap
+            .iter()
+            .any(|s| s.chars().count() == MATRIX_STR_LEN_CAP)
+    );
+
+    // collect_collection_probes: lo < hi and hi < MATRIX_COLL_LEN_CAP emits lo-1, lo, lo+1, hi, hi+1.
+    let make_i32 = |i: usize| i32::try_from(i).expect("small");
+    let mut coll_lt: Vec<Vec<i32>> = Vec::new();
+    collect_collection_probes(
+        &Schema::collection(LenBound::try_new(2, 5).expect("valid"), None, false, false),
+        &make_i32,
+        &mut coll_lt,
+    );
+    let coll_lt_lens: Vec<usize> = coll_lt.iter().map(Vec::len).collect();
+    assert_eq!(coll_lt_lens, vec![1, 2, 3, 5, 6]);
+
+    // collect_collection_probes: lo == hi emits only lo-1, lo, hi+1 (no lo+1/hi duplicates).
+    let mut coll_eq: Vec<Vec<i32>> = Vec::new();
+    collect_collection_probes(
+        &Schema::collection(LenBound::try_new(3, 3).expect("valid"), None, false, false),
+        &make_i32,
+        &mut coll_eq,
+    );
+    let coll_eq_lens: Vec<usize> = coll_eq.iter().map(Vec::len).collect();
+    assert_eq!(coll_eq_lens, vec![2, 3, 4]);
+
+    // collect_collection_probes: hi == MATRIX_COLL_LEN_CAP omits CAP + 1.
+    let mut coll_at_cap: Vec<Vec<i32>> = Vec::new();
+    collect_collection_probes(
+        &Schema::collection(
+            LenBound::try_new(MATRIX_COLL_LEN_CAP, MATRIX_COLL_LEN_CAP).expect("valid"),
+            None,
+            false,
+            false,
+        ),
+        &make_i32,
+        &mut coll_at_cap,
+    );
+    let coll_cap_lens: Vec<usize> = coll_at_cap.iter().map(Vec::len).collect();
+    assert_eq!(
+        coll_cap_lens,
+        vec![
+            MATRIX_COLL_LEN_CAP.checked_sub(1).expect("cap > 0"),
+            MATRIX_COLL_LEN_CAP
+        ]
+    );
+}
+
+#[test]
+fn property_schema_cross_check_oracles_pass_on_sound_rules() {
+    prop_rule_schema_cross_check::<i32, Within<-20, 20>, _, _>(any::<i32>(), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+    prop_schema_cross_check::<String, Trim<NonEmpty>, _, _>(any::<String>(), |s| {
+        SchemaProbe::Str(s.clone())
+    });
+    prop_string_schema_cross_check::<BoundedLine<32>>();
+    prop_string_schema_cross_check::<
+        AsciiLowercase<And<LenChars<1, 12>, EachChar<AsciiAlphanumeric>>>,
+    >();
+}
+
+// ─── Negative Oracle Tests (Prove Oracles Catch Real Bugs!) ─────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DummyErr;
+
+impl Model for DummyErr {
+    type M = Self;
+}
+
+impl StableModel for DummyErr {}
+
+struct DisagreeingIntRule;
+
+impl SpecRule<i32> for DisagreeingIntRule {
+    type Error = DummyErr;
+}
+
+impl Rule<i32> for DisagreeingIntRule {
+    fn refine(raw: i32) -> Result<i32, DummyErr> {
+        // Claims 0..=10 in schema, but rejects 10 at runtime!
+        if (0..10).contains(&raw) {
+            Ok(raw)
+        } else {
+            Err(DummyErr)
+        }
+    }
+}
+
+impl SchemaRule<i32> for DisagreeingIntRule {
+    fn schema() -> Schema {
+        Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("valid")
+    }
+}
+
+impl ArbitraryRule<i32> for DisagreeingIntRule {
+    type Strategy = BoxedStrategy<i32>;
+
+    fn arbitrary_strategy() -> Self::Strategy {
+        Just(10).boxed()
+    }
+}
+
+struct NonIdempotentRule;
+
+impl SpecRule<i32> for NonIdempotentRule {
+    type Error = DummyErr;
+}
+
+impl Rule<i32> for NonIdempotentRule {
+    fn refine(raw: i32) -> Result<i32, DummyErr> {
+        // Canonicalises 5 -> 6, then 6 -> 7 (not idempotent!), while schema denotes {6, 7}.
+        match raw {
+            5 => Ok(6),
+            6 | 7 => Ok(7),
+            _ => Err(DummyErr),
+        }
+    }
+}
+
+impl SchemaRule<i32> for NonIdempotentRule {
+    fn schema() -> Schema {
+        Schema::try_interval(IntScalarKind::Integer, Some(6), Some(7)).expect("valid")
+    }
+}
+
+struct CanonOutsideSchemaRule;
+
+impl SpecRule<i32> for CanonOutsideSchemaRule {
+    type Error = DummyErr;
+}
+
+impl Rule<i32> for CanonOutsideSchemaRule {
+    fn refine(raw: i32) -> Result<i32, DummyErr> {
+        // Canonicalises 5 -> 99 (outside schema 1..=2!).
+        if raw == 5 { Ok(99) } else { Err(DummyErr) }
+    }
+}
+
+impl SchemaRule<i32> for CanonOutsideSchemaRule {
+    fn schema() -> Schema {
+        Schema::try_interval(IntScalarKind::Integer, Some(1), Some(2)).expect("valid")
+    }
+}
+
+struct GeneratorOutsideSchemaRule;
+
+impl SpecRule<i32> for GeneratorOutsideSchemaRule {
+    type Error = DummyErr;
+}
+
+impl Rule<i32> for GeneratorOutsideSchemaRule {
+    fn refine(raw: i32) -> Result<i32, DummyErr> {
+        Ok(raw)
+    }
+}
+
+impl SchemaRule<i32> for GeneratorOutsideSchemaRule {
+    fn schema() -> Schema {
+        Schema::try_interval(IntScalarKind::Integer, Some(1), Some(2)).expect("valid")
+    }
+}
+
+impl ArbitraryRule<i32> for GeneratorOutsideSchemaRule {
+    type Strategy = BoxedStrategy<i32>;
+
+    fn arbitrary_strategy() -> Self::Strategy {
+        Just(99).boxed()
+    }
+}
+
+#[test]
+#[should_panic(expected = "schema boundary mismatch")]
+fn boundary_matrix_catches_runtime_vs_schema_disagreement() {
+    assert_int_boundary_matrix::<i32, DisagreeingIntRule>();
+}
+
+#[test]
+#[should_panic(expected = "assert_schema_boundary_matrix was vacuous")]
+fn boundary_matrix_rejects_vacuous_extractor() {
+    assert_schema_boundary_matrix::<i32, Within<1, 5>, _, _>(
+        |v| SchemaProbe::int(i128::from(*v)),
+        |_| None,
+    );
+}
+
+#[test]
+#[should_panic(expected = "prop_schema_cross_check failed")]
+fn schema_cross_check_catches_mismatch() {
+    prop_schema_cross_check::<i32, DisagreeingIntRule, _, _>(Just(10), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+}
+
+#[test]
+#[should_panic(expected = "prop_schema_cross_check failed")]
+fn schema_cross_check_catches_non_idempotent_canon() {
+    prop_schema_cross_check::<i32, NonIdempotentRule, _, _>(Just(5), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+}
+
+#[test]
+#[should_panic(expected = "prop_schema_cross_check failed")]
+fn schema_cross_check_catches_canon_outside_schema() {
+    prop_schema_cross_check::<i32, CanonOutsideSchemaRule, _, _>(Just(5), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+}
+
+#[test]
+#[should_panic(expected = "prop_rule_schema_cross_check generator check failed")]
+fn rule_schema_cross_check_catches_rejected_generator_sample() {
+    prop_rule_schema_cross_check::<i32, DisagreeingIntRule, _, _>(Just(1), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+}
+
+#[test]
+#[should_panic(expected = "prop_rule_schema_cross_check generator check failed")]
+fn rule_schema_cross_check_catches_generator_outside_schema() {
+    prop_rule_schema_cross_check::<i32, GeneratorOutsideSchemaRule, _, _>(Just(1), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+}
+
+struct VacuousRegexStrRule;
+
+impl SpecRule<String> for VacuousRegexStrRule {
+    type Error = DummyErr;
+}
+
+impl Rule<String> for VacuousRegexStrRule {
+    fn refine(raw: String) -> Result<String, DummyErr> {
+        Ok(raw)
+    }
+}
+
+impl SchemaRule<String> for VacuousRegexStrRule {
+    fn schema() -> Schema {
+        Schema::regex("opaque")
+    }
+}
+
+struct DisagreeingStrRule;
+
+impl SpecRule<String> for DisagreeingStrRule {
+    type Error = DummyErr;
+}
+
+impl Rule<String> for DisagreeingStrRule {
+    fn refine(_raw: String) -> Result<String, DummyErr> {
+        Err(DummyErr)
+    }
+}
+
+impl SchemaRule<String> for DisagreeingStrRule {
+    fn schema() -> Schema {
+        <LenChars<1, 4> as SchemaRule<String>>::schema()
+    }
+}
+
+struct VacuousRegexCollRule;
+
+impl SpecRule<Vec<i32>> for VacuousRegexCollRule {
+    type Error = DummyErr;
+}
+
+impl Rule<Vec<i32>> for VacuousRegexCollRule {
+    fn refine(raw: Vec<i32>) -> Result<Vec<i32>, DummyErr> {
+        Ok(raw)
+    }
+}
+
+impl SchemaRule<Vec<i32>> for VacuousRegexCollRule {
+    fn schema() -> Schema {
+        Schema::regex("opaque")
+    }
+}
+
+struct DisagreeingCollRule;
+
+impl SpecRule<Vec<i32>> for DisagreeingCollRule {
+    type Error = DummyErr;
+}
+
+impl Rule<Vec<i32>> for DisagreeingCollRule {
+    fn refine(_raw: Vec<i32>) -> Result<Vec<i32>, DummyErr> {
+        Err(DummyErr)
+    }
+}
+
+impl SchemaRule<Vec<i32>> for DisagreeingCollRule {
+    fn schema() -> Schema {
+        <LenItems<1, 4> as SchemaRule<Vec<i32>>>::schema()
+    }
+}
+
+#[test]
+#[should_panic(expected = "assert_string_boundary_matrix was vacuous")]
+fn string_boundary_matrix_rejects_vacuous_schema() {
+    assert_string_boundary_matrix::<VacuousRegexStrRule>();
+}
+
+#[test]
+#[should_panic(expected = "string boundary mismatch")]
+fn string_boundary_matrix_catches_runtime_vs_schema_disagreement() {
+    assert_string_boundary_matrix::<DisagreeingStrRule>();
+}
+
+#[test]
+#[should_panic(expected = "assert_collection_boundary_matrix was vacuous")]
+fn collection_boundary_matrix_rejects_vacuous_schema() {
+    assert_collection_boundary_matrix::<i32, VacuousRegexCollRule, _, _>(
+        |i| i32::try_from(i).expect("small"),
+        |v| SchemaProbe::int(i128::from(*v)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "collection boundary mismatch")]
+fn collection_boundary_matrix_catches_runtime_vs_schema_disagreement() {
+    assert_collection_boundary_matrix::<i32, DisagreeingCollRule, _, _>(
+        |i| i32::try_from(i).expect("small"),
+        |v| SchemaProbe::int(i128::from(*v)),
+    );
+}

@@ -549,9 +549,54 @@ The following components are outside direct Z3 discharge:
        crate-root re-exports (`__serde`, `DeserializeRule`,
        `serialize_closed_set`, `deserialize_closed_set`) while preserving
        strict Layer 3 -> Layer 4 static import acyclicity.
-     - Remaining Layer 4 external domain adapters (`proptest`, `float`, `url`,
-       `pattern`, `date`, `datetime`, `decimal`, `unicode`) land in
-       `L4-02`..`L4-09`.
+   - `crates/vs-core/src/boundary/proptest.rs` (`L4-02`,
+     `#[cfg(feature = "proptest")]`, `ARC-L4-01`, `VS-SCH-02`, `VS-TCB-01`,
+     `VS-TEST-01`): quarantined `proptest` adapter providing `ArbitraryRule<T>`,
+     `ArbitraryCheck<T>` (forwarding to `Filter<P>` without orphan-rule
+     conflicts), `ArbitraryNumeric`, `ArbitraryChar`, `ArbitraryPredicate`,
+     `profiled_refined` honoring Layer 2 `SizeProfile` (plus `Default` for
+     `SizeProfile` -> `SizeProfile::FULL_BOUNDARY`), `strategy_from_char_set`,
+     transparent `Arbitrary` for `Refined<T, R>`, `Opaque<T>`, and
+     `TotalMap<K, V>`, `arbitrary_record` for `record!` cross-field filtering,
+     `arbitrary_closed_set` / `arbitrary_closed_set_invalid` /
+     `arbitrary_total_map`, edge-biased constructive generators across all
+     inhabited Layer 1–2 rule families (`numeric`, `index`, `string`,
+     `transform`, `collection`, `map`, `duration`, `net`, `path`,
+     `closed_set`, `total_map`), and `PureFilter`-gated conjunctions (`And`,
+     `All` `2..=8`, `AndLift`, `AllLift` `2..=8`) that fuse verified schemas
+     when available (gating `Sorted<K>` schema fusion strictly to
+     `K == IdentityKey` and delegating `AllItems<R>` element fusion to
+     `R::strategy_from_fused_schema`) and fail loudly on uninhabited domains
+     or empty intersections.
+     - **Trusted boundary contract:** `proptest` strategy construction and
+       shrinking sit outside Z3. Zero `Refined::from_proven` calls or
+       `Refined` struct literals exist in `boundary/proptest.rs`: every
+       generated `Refined<T, R>` converges on Verus-verified
+       `Refined::try_new` (panicking loudly on inadmissible strategy output
+       rather than silently discarding samples), and every generated
+       `TotalMap<K, V>` converges on `TotalMap::try_new`. Opaque custom rules
+       omit default rejection-sampling `Arbitrary` impls without blocking
+       manual user impls (`no_proptest;` clause on `refinement!`).
+     - **Feature-selected macro dispatch:** `crates/vs-core/src/macros/feature_dispatch.rs`
+       activates `__vs_emit_proptest!` under `#[cfg(feature = "proptest")]`
+       via crate-root re-exports (`__proptest`, `ArbitraryRule`,
+       `profiled_refined`, `arbitrary_record`, `arbitrary_closed_set`) while
+       expanding to an exact no-op when `proptest` is disabled and preserving
+       strict Layer 3 -> Layer 4 static import acyclicity.
+   - `crates/vs-core/src/boundary/testing.rs` (`L4-02`,
+     `#[cfg(feature = "proptest")]`, re-exported as `vs_core::testing` /
+     `vs::testing`, `ARC-TEST-01`, `VS-SCH-01`, `VS-TEST-01`): quarantined
+     property-testing harness and oracle surface providing `prop_total`,
+     `prop_image_refines`, `SchemaProbe` / `schema_denotes` (mirroring Layer 2
+     `SpecSchema::denotes` with uninterpreted `SchemaView::Regex => false`),
+     non-vacuous boundary matrices (`assert_schema_boundary_matrix`,
+     `assert_int_boundary_matrix`, `assert_string_boundary_matrix`,
+     `assert_collection_boundary_matrix`), and runtime-vs-schema cross-check
+     oracles (`prop_schema_cross_check`, `prop_rule_schema_cross_check`,
+     `prop_string_schema_cross_check`). Zero `Refined::from_proven` calls;
+     all oracle checks route through `Refined::try_new` / `Rule::refine`.
+   - Remaining Layer 4 external domain adapters (`float`, `url`, `pattern`,
+     `date`, `datetime`, `decimal`, `unicode`) land in `L4-03`..`L4-09`.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`

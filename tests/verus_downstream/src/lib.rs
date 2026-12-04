@@ -1345,6 +1345,7 @@ pub mod l3_production {
         impl Display;
         impl TryFrom<&str>;
         impl AsRef<str>;
+        no_proptest;
         verified(Clone, Eq, Ord);
 
         /// Flat domain error for [`ProdSlug`].

@@ -100,10 +100,27 @@ pub use vstd as __vstd;
 #[doc(hidden)]
 pub use serde as __serde;
 
+/// Internal `proptest` re-export used by `__vs_emit_proptest!` so consumer
+/// crates enabling `vs/proptest` do not need a direct `proptest` dependency
+/// (`ARC-STRAT-01`, `ARC-L4-01`).
+#[cfg(feature = "proptest")]
+#[doc(hidden)]
+pub use proptest as __proptest;
+
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
     DeserializeRule, deserialize_closed_set, parse_then_refine, serialize_closed_set,
 };
+
+#[cfg(feature = "proptest")]
+pub use boundary::proptest::{
+    ArbitraryChar, ArbitraryCheck, ArbitraryNumeric, ArbitraryPredicate, ArbitraryRule,
+    arbitrary_closed_set, arbitrary_closed_set_invalid, arbitrary_record, arbitrary_total_map,
+    profiled_refined, strategy_from_char_set,
+};
+
+#[cfg(feature = "proptest")]
+pub use boundary::testing;
 
 pub use algebra::{
     AdmittedSet, BranchKind, BranchList, CLOSED_SET_ERROR_MAX_CHARS, CharRange, CharRangeError,

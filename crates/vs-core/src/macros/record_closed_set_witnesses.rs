@@ -718,4 +718,40 @@ mod tests {
         assert!(errs > 0);
         assert!(oks > 0);
     }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn emitted_record_and_closed_set_proptest_strategies_generate_valid_witnesses() {
+        use proptest::arbitrary::any;
+        use proptest::strategy::{Strategy as _, ValueTree as _};
+        use proptest::test_runner::TestRunner;
+
+        let mut runner = TestRunner::default();
+
+        let range = any::<WitnessRecordRange>()
+            .new_tree(&mut runner)
+            .expect("WitnessRecordRange arbitrary")
+            .current();
+        assert!(range.lo() <= range.hi());
+
+        let budget = any::<WitnessBudgetRecord>()
+            .new_tree(&mut runner)
+            .expect("WitnessBudgetRecord arbitrary")
+            .current();
+        assert!(budget.items().len() <= 1000);
+        let sum: u64 = budget.items().iter().map(|&v| u64::from(v)).sum();
+        assert!(sum <= *budget.cap());
+
+        let status = any::<WitnessAccountStatus>()
+            .new_tree(&mut runner)
+            .expect("WitnessAccountStatus arbitrary")
+            .current();
+        assert_eq!(WitnessAccountStatus::parse(status.as_str()), Ok(status));
+
+        let single = any::<WitnessSingleton>()
+            .new_tree(&mut runner)
+            .expect("WitnessSingleton arbitrary")
+            .current();
+        assert_eq!(single, WitnessSingleton::Only);
+    }
 }

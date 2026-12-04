@@ -33,6 +33,7 @@ crate::refinement! {
     impl Display;
     impl TryFrom<&str>;
     impl AsRef<str>;
+    no_proptest;
     verified(Clone, Eq, Ord);
 
     /// Domain error for [`Slug::try_new`] with Z3-proved dead residual arms.
@@ -146,6 +147,7 @@ mod transformer_cases {
         pub(crate) UpperWord: String, AsciiUppercase<
             And<LenBytes<1, 16>, EachChar<CharExcept<AsciiGraphic, AsciiDigit>>>
         >;
+        no_proptest;
     }
 }
 
@@ -280,12 +282,14 @@ crate::refinement! {
     /// Even integer backed by Tier-2 `Filter<EvenCheck>`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) EvenInt: i32, Filter<EvenCheck>;
+    no_proptest;
 }
 
 crate::refinement! {
     /// Multiple of 4 backed by Tier-2 `Filter<MultFourCheck>` with `try_weaken`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) MultFourInt: i32, Filter<MultFourCheck>;
+    no_proptest;
     try_weaken => EvenInt;
     try_weaken try_into_even => EvenInt;
 }
@@ -700,5 +704,46 @@ mod tests {
         assert_eq!(EvenInt::from_refined(ev2.into_refined()).into_inner(), 8);
         assert_eq!(EvenInt::try_from(3), Err(DivError::NotDivisible));
         assert_eq!(MultFourInt::try_new(2), Err(DivError::NotDivisible));
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn emitted_refinement_proptest_strategies_generate_valid_witnesses() {
+        use proptest::arbitrary::{Arbitrary, any};
+        use proptest::strategy::{Strategy as _, ValueTree as _};
+        use proptest::test_runner::TestRunner;
+
+        fn draw<T: Arbitrary + core::fmt::Debug>(runner: &mut TestRunner) -> T {
+            any::<T>()
+                .new_tree(runner)
+                .expect("strategy value")
+                .current()
+        }
+
+        let mut runner = TestRunner::default();
+        let wp = draw::<wide_num::WidePort>(&mut runner);
+        assert_eq!(wide_num::WidePort::try_new(*wp.as_inner()), Ok(wp));
+        let ap = draw::<narrow_num::ActivePort>(&mut runner);
+        assert_eq!(narrow_num::ActivePort::try_new(*ap.as_inner()), Ok(ap));
+        let s4 = draw::<Slot4>(&mut runner);
+        assert_eq!(Slot4::try_new(*s4.as_inner()), Ok(s4));
+        let st = draw::<SmallTen>(&mut runner);
+        assert_eq!(SmallTen::try_new(*st.as_inner()), Ok(st));
+        let bn = draw::<BoundedNumeric>(&mut runner);
+        assert_eq!(BoundedNumeric::try_new(*bn.as_inner()), Ok(bn));
+        let ob = draw::<OutsideBand>(&mut runner);
+        assert_eq!(OutsideBand::try_new(*ob.as_inner()), Ok(ob));
+        let ct = draw::<CaseTag>(&mut runner);
+        assert_eq!(CaseTag::try_new(ct.as_inner().clone()), Ok(ct));
+        let pan = draw::<PrivateAnyNum>(&mut runner);
+        assert_eq!(PrivateAnyNum::try_new(*pan.as_inner()), Ok(pan));
+        let bit = draw::<BinaryBit>(&mut runner);
+        assert_eq!(BinaryBit::try_new(*bit.as_inner()), Ok(bit));
+        let bv = draw::<BoundedVec>(&mut runner);
+        assert_eq!(BoundedVec::try_new(bv.as_inner().clone()), Ok(bv));
+        let lv = draw::<LiftedPairVec>(&mut runner);
+        assert_eq!(LiftedPairVec::try_new(lv.as_inner().clone()), Ok(lv));
+        let pa = draw::<PosAlias>(&mut runner);
+        assert_eq!(PosAlias::try_new(*pa.as_inner()), Ok(pa));
     }
 }

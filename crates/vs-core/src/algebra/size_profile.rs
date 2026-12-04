@@ -271,6 +271,13 @@ impl SizeProfile {
     pub const FULL_BOUNDARY: Self = Self::full_boundary();
 }
 
+impl Default for SizeProfile {
+    #[inline]
+    fn default() -> Self {
+        Self::FULL_BOUNDARY
+    }
+}
+
 #[cfg(any(test, verus_only))]
 verus! {
 
@@ -318,6 +325,7 @@ mod tests {
         assert_eq!(align_of::<SizeProfile>(), align_of::<LenBound>());
 
         let full = SizeProfile::FULL_BOUNDARY;
+        assert_eq!(SizeProfile::default(), full);
         assert_eq!((full.min_len(), full.max_len()), (0, usize::MAX));
         assert_eq!(*full.band(), LenBound::unbounded());
         assert_eq!(full, SizeProfile::small_valid(usize::MAX));

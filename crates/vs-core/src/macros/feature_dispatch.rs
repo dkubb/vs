@@ -7,8 +7,8 @@
 //! inspect the consumer crate's own Cargo features instead of `vs-core`'s).
 //!
 //! `__vs_emit_serde!` is active under `#[cfg(feature = "serde")]` (`L4-01`)
-//! and expands to a no-op when `serde` is disabled. `__vs_emit_proptest!`
-//! remains a no-op placeholder until `L4-02`.
+//! and `__vs_emit_proptest!` is active under `#[cfg(feature = "proptest")]`
+//! (`L4-02`); both expand to no-ops when their respective feature is disabled.
 
 /// Internal helper macro emitting `serde` `Serialize`/`Deserialize` forwarding
 /// when `vs-core`'s `serde` feature is enabled (`ARC-STRAT-01`, `ARC-L4-01`).
@@ -319,14 +319,62 @@ macro_rules! __vs_emit_serde {
 }
 
 /// Internal helper macro emitting `proptest::arbitrary::Arbitrary` forwarding
-/// when `vs-core`'s `proptest` feature is enabled (no-op placeholder until `L4-02`).
+/// when `vs-core`'s `proptest` feature is enabled (`ARC-STRAT-01`, `ARC-L4-01`,
+/// `VS-SCH-02`).
 #[cfg(feature = "proptest")]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __vs_emit_proptest {
-    (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {};
-    (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {};
-    (closed_set $ty:ty $(,)?) => {};
+    (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {
+        impl $crate::__proptest::arbitrary::Arbitrary for $ty
+        where
+            $ty: ::core::fmt::Debug + 'static,
+            $inner: $crate::kernel::StableModel + ::core::fmt::Debug + 'static,
+            $rule: $crate::ArbitraryRule<$inner> + 'static,
+            <$rule as $crate::kernel::SpecRule<$inner>>::Error: ::core::fmt::Debug,
+        {
+            type Parameters = $crate::SizeProfile;
+            type Strategy = $crate::__proptest::strategy::BoxedStrategy<Self>;
+
+            #[inline]
+            fn arbitrary_with(args: Self::Parameters) -> Self::Strategy {
+                $crate::__proptest::strategy::Strategy::boxed(
+                    $crate::__proptest::strategy::Strategy::prop_map(
+                        $crate::profiled_refined::<$inner, $rule>(args),
+                        Self::from_refined,
+                    ),
+                )
+            }
+        }
+    };
+    (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {
+        impl $crate::__proptest::arbitrary::Arbitrary for $ty
+        where
+            $ty: ::core::fmt::Debug + 'static,
+            $raw: $crate::kernel::StableModel + $crate::__proptest::arbitrary::Arbitrary + 'static,
+            <$raw as $crate::__proptest::arbitrary::Arbitrary>::Strategy: 'static,
+            $rule: $crate::kernel::Rule<$raw> + 'static,
+        {
+            type Parameters = <$raw as $crate::__proptest::arbitrary::Arbitrary>::Parameters;
+            type Strategy = $crate::__proptest::strategy::BoxedStrategy<Self>;
+
+            #[inline]
+            fn arbitrary_with(args: Self::Parameters) -> Self::Strategy {
+                $crate::arbitrary_record::<$raw, $rule, Self>(args, Self::from_refined)
+            }
+        }
+    };
+    (closed_set $ty:ty $(,)?) => {
+        impl $crate::__proptest::arbitrary::Arbitrary for $ty {
+            type Parameters = ();
+            type Strategy = $crate::__proptest::strategy::BoxedStrategy<Self>;
+
+            #[inline]
+            fn arbitrary_with(_args: Self::Parameters) -> Self::Strategy {
+                $crate::arbitrary_closed_set::<Self>()
+            }
+        }
+    };
 }
 
 /// Internal helper macro (no-op when `vs-core`'s `proptest` feature is disabled).
@@ -615,5 +663,38 @@ mod tests {
         let bad_status = serde_json::from_str::<WitnessStatus>(r#""unknown""#)
             .expect_err("reject unknown status");
         assert!(bad_status.to_string().contains("invalid value \"unknown\""));
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn emitted_proptest_impls_cover_refinement_record_and_closed_set() {
+        use proptest::arbitrary::any;
+        use proptest::strategy::{Strategy as _, ValueTree as _};
+        use proptest::test_runner::TestRunner;
+
+        let mut runner = TestRunner::default();
+
+        let domain = any::<SampleDomain>()
+            .new_tree(&mut runner)
+            .expect("SampleDomain arbitrary")
+            .current();
+        assert!((1..=10).contains(domain.as_inner()));
+
+        let tuple = any::<TupleRecord>()
+            .new_tree(&mut runner)
+            .expect("TupleRecord arbitrary")
+            .current();
+        let (lo, hi) = *tuple.as_inner();
+        assert!(lo <= hi);
+
+        let status = any::<WitnessStatus>()
+            .new_tree(&mut runner)
+            .expect("WitnessStatus arbitrary")
+            .current();
+        assert!(
+            <WitnessStatus as crate::ClosedSet>::members()
+                .iter()
+                .any(|&(_, member)| member == status)
+        );
     }
 }
