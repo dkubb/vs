@@ -225,14 +225,14 @@ tasks:
     IDs: VS-VERUS-01, VS-TEST-01, VS-GATE-01 | ARC-TC-01, ARC-TEST-01.
     Give each VERIFY_PROFILES entry in scripts/verify its own target/verus/<profile> directory and run Verus profiles concurrently (3-4 workers) to eliminate sequential cargo-clean thrash; add explicit "proptest" profile (--no-default-features --features proptest) to VERIFY_PROFILES; update just mutants in justfile to isolate target dirs (e.g. env -u CARGO_TARGET_DIR with per-worker TMPDIR) so parallel cargo-mutants never hits Cargo 1s mtime freshness races inside worktrees.
     Acceptance: just ci, just verify-gate, and cargo mutants --list pass 100% offline with measurably faster scripts/verify wall-clock time.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - BOOT-03
   git_branch: dkubb/add/boot-04-parallel-verify-and-mutants
-  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/BOOT-04
-  git_base_revision: c138c8972208d481ab399bb769c0547f5c1f7a1d
-  git_head_revision: c138c8972208d481ab399bb769c0547f5c1f7a1d
+  git_base_revision: 4ebf7586ceaa71756ee8c4a583b6d0fb117b4998
+  git_head_revision: 8f4d731a164fd55f7f69559ee8cf679162eaa2a8
+  evidence: 'Post-rebase head gate green on main (8f4d731a164fd55f7f69559ee8cf679162eaa2a8): just ci + just coverage + just verify-gate (13/13 isolated parallel Verus jobs incl. new standalone proptest profile: 3126/3180 verified, 14 arch-blocks, 221 downstream default+all-features, 0 errors; 3.81x faster scripts/verify warm 77.57s / cold 158.28s vs 295.82s sequential; verify-gate 17/17 passed in 159.7s; 100.00% 4-axis coverage 22616/1382/16958/960 0 missed; isolated just mutants --list 210 mutants).'
 - id: SPIKE-02
   title: 'Spike: End-to-end Trim<String> and AllItems<Trim<_>> deep-model verification'
   description: |-
