@@ -1815,6 +1815,36 @@ pub fn witness_prod_endpoint(port: active_ports::ActivePort, state: ProdState) -
     ProdEndpoint::try_new(port, state)
 }
 
+/// Downstream Verus witness exercising Layer 4 `boundary/float` rules and
+/// zero-check `weaken` edges (`InClosedRange -> Finite -> NotNan`).
+pub fn witness_prod_float_weaken(raw: f64) -> (res: Result<
+    vs::Refined<f64, vs::NotNan>,
+    vs::FloatError,
+>)
+    ensures
+        res.is_ok() <==> <vs::InClosedRange<0, 1, 1, 1> as vs::SpecRule<f64>>::spec_admits(
+            raw.model(),
+        ),
+{
+    let unit: vs::Refined<f64, vs::InClosedRange<0, 1, 1, 1>> = vs::Refined::try_new(raw)?;
+    let fin: vs::Refined<f64, vs::Finite> = unit.weaken();
+    Ok(fin.weaken())
+}
+
+#[cfg(feature = "downstream_all")]
+/// Downstream Verus witness exercising `vs::float_range!` end-to-end.
+pub fn witness_prod_float_range_macro(raw: f64) -> (res: Result<
+    vs::Refined<f64, vs::float_range!(0.0..=1.0)>,
+    vs::FloatError,
+>)
+    ensures
+        res.is_ok() <==> <vs::InClosedRange<0, 1, 1, 1> as vs::SpecRule<f64>>::spec_admits(
+            raw.model(),
+        ),
+{
+    vs::Refined::try_new(raw)
+}
+
 } // verus!
 }
 
@@ -1955,6 +1985,19 @@ mod tests {
             l3_production::witness_prod_endpoint(low_port, l3_production::ProdState::Gamma),
             Err(l3_production::ProdEndpointError::PrivilegedPortInGamma { port: 443 }),
         );
+
+        // Downstream Layer 4 float boundary + weaken + `float_range!`.
+        let weakened = l3_production::witness_prod_float_weaken(0.5).expect("0.5 in [0, 1]");
+        assert_eq!(weakened.into_inner().to_bits(), 0.5_f64.to_bits());
+        assert!(l3_production::witness_prod_float_weaken(2.0).is_err());
+
+        #[cfg(feature = "downstream_all")]
+        {
+            let ranged =
+                l3_production::witness_prod_float_range_macro(0.25).expect("0.25 in [0, 1]");
+            assert_eq!(ranged.into_inner().to_bits(), 0.25_f64.to_bits());
+            assert!(l3_production::witness_prod_float_range_macro(-0.1).is_err());
+        }
     }
 
     #[cfg(feature = "downstream_codecs")]

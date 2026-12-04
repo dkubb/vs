@@ -595,6 +595,60 @@ The following components are outside direct Z3 discharge:
      oracles (`prop_schema_cross_check`, `prop_rule_schema_cross_check`,
      `prop_string_schema_cross_check`). Zero `Refined::from_proven` calls;
      all oracle checks route through `Refined::try_new` / `Rule::refine`.
+   - **Float TCB (`crates/vs-core/src/boundary/float.rs`, `L4-04`, unconditional
+     Layer 4 module, `ARC-L4-02`, `ARC-MIG-01`, `VS-CORE-06`, `VS-PRIM-02`,
+     `VS-SCH-01`, `VS-SCH-02`, `VS-TCB-01`):** quarantined IEEE-754
+     floating-point boundary providing sealed `Float` (`f32` and `f64`),
+     `FloatError` / `FloatErrorModel`, pure-filter rules `NotNan`,
+     `NotInfinite`, `Finite` (delegating to `And<NotNan, NotInfinite>`), and
+     `InClosedRange<MIN_NUMERATOR, MIN_DENOMINATOR, MAX_NUMERATOR, MAX_DENOMINATOR>`
+     (matching `vs_macros::float_range!`), sealed `Implies` edges
+     (`Finite -> NotNan`/`NotInfinite`, `InClosedRange -> Finite`/`NotNan`/
+     `NotInfinite`/`InClosedRange`), `SchemaRule` for `NotNan`/`Finite`/
+     `InClosedRange` (with `NotInfinite` intentionally schema-less),
+     `#[cfg(feature = "serde")]` `DeserializeRule`, and
+     `#[cfg(feature = "proptest")]` constructive `ArbitraryFloat` /
+     `ArbitraryRule` with schema-fused conjunction support.
+     - **Verified outside the Float TCB (Z3-discharged inside
+       `boundary/float.rs`):** all bit-level `NaN`, infinity, finiteness,
+       canonical-zero, and total-order interval comparisons reuse Layer 1
+       `primitive/float_bits.rs` and Layer 2
+       `Schema::try_float_canonical_interval` directly; bit-vector lemmas
+       (`lemma_not_nan_iff_in_inf_interval`,
+       `lemma_finite_iff_non_nan_and_not_infinite`,
+       `lemma_f64_finite_iff_in_max_interval`, `lemma_f32_max_bits_valid`,
+       `lemma_closed_range_implies_finite`), `SpecRule`/`Rule`/`PureFilter`,
+       `Implies`, and `SchemaRule::lemma_schema_exact` verify in Verus with
+       zero new bridges in `trusted_std.rs` and zero new `#[coverage(off)]`.
+     - **Float TCB inventory (outside Z3):**
+       - `spec_f32_into_f64_bits` (`uninterp`), `f32_into_f64_exec`
+         (`f64::from(x)`), and `lemma_f32_finite_range`
+         (`#[verifier::external_body]`, IEEE-754 binary32-to-binary64 class
+         preservation and `[-f32::MAX, +f32::MAX]` finite range bound without
+         assuming platform-dependent NaN payload bits).
+       - `spec_f64_ratio_bits` / `spec_f32_ratio_f64_bits` (`uninterp`),
+         `f64_from_ratio_exec` / `f32_from_ratio_exec`
+         (`(num as F) / (den as F)` for `den > 0`), and
+         `lemma_f64_ratio_ordered` / `lemma_f32_ratio_ordered`
+         (`#[verifier::external_body]`, IEEE-754 finiteness and
+         round-to-nearest-even monotonicity for `i64` rationals with positive
+         denominators).
+       - `const FINITE_MAX: f64` associated constants on `Float`
+         (`#[verifier::external_body]` derived directly from verified
+         `POS_F32_MAX_F64_BITS` / `POS_F64_MAX_BITS` via `f64_from_bits_exec`).
+       - Sealed compile-time `Gate::VALID` assertions (`FloatRangeGate` and
+         `FloatRangeNarrowGate`, overflow-free `i128` cross-multiplication
+         enforcing `den > 0` and rational order, backed by `compile_fail`
+         doctests with positive controls).
+       - `#[cfg(feature = "serde")]` `DeserializeRule` impls (all delegating to
+         `parse_then_refine` -> `Refined::try_new`; zero `Refined::from_proven`
+         calls; JSON round-trip documented and tested on `Finite` with
+         `serde_json/float_roundtrip` precision-sensitive fixtures; binary
+         IEEE-754 total-order/bit round-trip fixture for `NotInfinite`
+         preserving `NaN` payloads and `-0.0`).
+       - `#[cfg(feature = "proptest")]` `ArbitraryFloat` and `ArbitraryRule`
+         impls (constructive proptest float-class bitflag strategies with zero
+         rejection filtering and zero `Refined::from_proven` calls).
    - **`HttpUrl` TCB** (`crates/vs-core/src/boundary/url.rs`, `L4-05`,
      `#[cfg(feature = "url")]`, `ARC-L4-02`, `VS-CORE-06`, `VS-CORE-07`,
      `VS-PRIM-05`, `VS-SCH-02`, `VS-TCB-01`, `VS-TCB-02`): quarantined
@@ -633,7 +687,7 @@ The following components are outside direct Z3 discharge:
      quarantined stable-Rust regular-expression boundary (`Pattern<P>`,
      `RegexPattern`, `PatternError`, `SchemaRule`, `DeserializeRule`,
      `ArbitraryRule`); detailed in **Pattern TCB** below.
-   - Remaining Layer 4 external domain adapters (`float`, `date`, `datetime`,
+   - Remaining Layer 4 external domain adapters (`date`, `datetime`,
      `decimal`, `unicode`) land in sibling `L4-*` tasks.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are

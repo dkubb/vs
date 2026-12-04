@@ -61,6 +61,74 @@ use vs_core::{Refined, duration};
 type HalfOpen = duration!(1s..10s);
 let _ = Refined::<Duration, HalfOpen>::try_new(Duration::from_secs(5));
 ```
+
+Direct `vs_core` consumers resolve [`float_range!`] directly through `::vs_core`:
+
+```
+use vs_core::{FloatError, Refined, float_range};
+
+type Probability = float_range!(0.0..=1.0);
+type SignedBand = float_range!(-0.5..=0.25);
+
+let p = Refined::<f64, Probability>::try_new(0.5_f64).unwrap();
+assert_eq!(*p.as_inner(), 0.5_f64);
+assert_eq!(
+    Refined::<f64, Probability>::try_new(1.5_f64),
+    Err(FloatError::OutOfRange { value: 1.5_f64 }),
+);
+assert_eq!(
+    Refined::<f64, Probability>::try_new(f64::NAN),
+    Err(FloatError::IsNan),
+);
+
+let s = Refined::<f32, SignedBand>::try_new(-0.25_f32).unwrap();
+assert_eq!(*s.as_inner(), -0.25_f32);
+```
+
+Inverted float ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use vs_core::{Refined, float_range};
+
+type Inverted = float_range!(1.5..=1.0);
+let _ = Refined::<f64, Inverted>::try_new(1.25_f64);
+```
+
+`NaN` float range bounds fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use vs_core::{Refined, float_range};
+
+type BadNan = float_range!(NaN..=1.0);
+let _ = Refined::<f64, BadNan>::try_new(0.5_f64);
+```
+
+Infinite float range bounds fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use vs_core::{Refined, float_range};
+
+type BadInf = float_range!(0.0..=inf);
+let _ = Refined::<f64, BadInf>::try_new(0.5_f64);
+```
+
+Open-ended float ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use vs_core::{Refined, float_range};
+
+type Open = float_range!(0.0..);
+let _ = Refined::<f64, Open>::try_new(0.5_f64);
+```
+
+Half-open float ranges fail at compile time on the direct `vs_core` path:
+
+```compile_fail
+use vs_core::{Refined, float_range};
+
+type HalfOpen = float_range!(0.0..1.0);
+let _ = Refined::<f64, HalfOpen>::try_new(0.5_f64);
+```
 "
 )]
 #![cfg_attr(
@@ -162,6 +230,14 @@ pub use serde as __serde;
 #[cfg(feature = "proptest")]
 #[doc(hidden)]
 pub use proptest as __proptest;
+
+pub use boundary::float::{
+    Finite, Float, FloatError, FloatErrorModel, FloatRangeGate, FloatRangeNarrowGate,
+    InClosedRange, NotInfinite, NotNan,
+};
+
+#[cfg(feature = "proptest")]
+pub use boundary::float::ArbitraryFloat;
 
 #[cfg(feature = "serde")]
 pub use boundary::serde::{
