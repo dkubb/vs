@@ -578,12 +578,16 @@ tasks:
     IDs: VS-CORE-06, VS-PRIM-02, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02.
     Implement boundary/decimal.rs (feature decimal): Model/StableModel for rust_decimal::Decimal, all four rules (DecimalPositive, DecimalScale, DecimalPrecision, DecimalInRange) delegating to Layer 1 DecimalRangeBound with invalid-configuration compile-time Gates, SchemaRule + boundary cross-checks, serde/proptest impls, end-to-end decimal! tests (closed range + open-ended rejection with positive controls on vs and vs-core paths), and dedicated Decimal TCB section in docs/verification.md.
     Acceptance: passes scripts/verify --features decimal,serde,proptest,literals and Common DoD.
-  status: pending
+  status: active
   depends_on:
   - L3-03
   - L4-01
   - L4-02
   - BOOT-04
+  git_branch: dkubb/add/l4-08-decimal-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-08
+  git_base_revision: 058b0232ae3679d169b6a0e30d0a9573dcab4420
+  git_head_revision: 058b0232ae3679d169b6a0e30d0a9573dcab4420
 - id: L4-09
   title: Implement Layer 4 Unicode PrintableChar rule and Layer 1 PrintableLine/Multiline re-exports
   description: |-
