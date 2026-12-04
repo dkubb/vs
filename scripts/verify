@@ -261,10 +261,24 @@ fn ensure_unique_target_dirs(jobs: &[VerifyJob]) -> Result<(), ScriptError> {
     Ok(())
 }
 
+/// Resolve the host-specific `.tools/<verus-dir>` subdirectory name.
+fn verus_dir_name(os: &str, arch: &str) -> Result<&'static str, ScriptError> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok("verus-arm64-macos"),
+        ("linux", "x86_64") => Ok("verus-x86-linux"),
+        _ => Err(io::Error::other(format!(
+            "unsupported Verus host `{os}/{arch}`: expected `macos/aarch64` or `linux/x86_64`"
+        ))
+        .into()),
+    }
+}
+
 /// Check every opted-in crate with AST hygiene, layer-import audit, and Verus.
 fn verify() -> Result<(), ScriptError> {
     let root = enter_repository()?;
-    let verus = root.join(".tools/verus-arm64-macos");
+    let verus = root
+        .join(".tools")
+        .join(verus_dir_name(env::consts::OS, env::consts::ARCH)?);
     if !verus.join("cargo-verus").is_file() {
         return Err(io::Error::other("run scripts/bootstrap-verus first").into());
     }
@@ -294,7 +308,7 @@ fn verify() -> Result<(), ScriptError> {
         .into());
     }
 
-    // 3. Prepare PATH with pinned `.tools/verus-arm64-macos` first and resolve
+    // 3. Prepare PATH with pinned `.tools/<verus-dir>` first and resolve
     //    the bounded worker pool size (`VS_VERIFY_JOBS`, default 4).
     let mut paths = vec![verus.clone()];
     if let Some(path) = env::var_os("PATH") {
@@ -1280,10 +1294,35 @@ mod tests {
     use super::{
         ACTIVE_ARCH_SECTIONS, DEFAULT_VERIFY_JOBS, VERIFY_PROFILES, VerifyJob, audit_source_file,
         build_verify_jobs, ensure_unique_target_dirs, extract_architecture_rust_blocks,
-        has_verified_project_body, resolve_verify_jobs, sanitize_profile_label,
+        has_verified_project_body, resolve_verify_jobs, sanitize_profile_label, verus_dir_name,
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn verus_dir_name_supports_macos_arm64_and_linux_x86_64_only() {
+        assert_eq!(
+            verus_dir_name("macos", "aarch64").unwrap(),
+            "verus-arm64-macos"
+        );
+        assert_eq!(
+            verus_dir_name("linux", "x86_64").unwrap(),
+            "verus-x86-linux"
+        );
+        for (os, arch) in [
+            ("macos", "x86_64"),
+            ("linux", "aarch64"),
+            ("windows", "x86_64"),
+        ] {
+            let err = verus_dir_name(os, arch)
+                .expect_err("unsupported host must fail")
+                .to_string();
+            assert!(
+                err.contains(&format!("unsupported Verus host `{os}/{arch}`")),
+                "unexpected error for {os}/{arch}: {err}"
+            );
+        }
+    }
 
     #[test]
     fn verify_profiles_include_proptest_and_unique_isolated_targets() {

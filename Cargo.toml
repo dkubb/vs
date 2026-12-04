@@ -107,7 +107,7 @@ serde_test               = "1"
 syn                      = { version = "2", features = ["full"] }
 thiserror                = "2"
 unicode-general-category = { version = "1.1", default-features = false }
-url                      = { version = "2.5.8", default-features = false }
+url                      = { version = "2.5.9", default-features = false }
 vstd                     = { version = "=0.0.0-2026-11-01-0251", default-features = false, features = ["alloc"] }
 vs-core                  = { version = "0.0.0", path = "crates/vs-core" }
 vs-macros                = { version = "0.0.0", path = "crates/vs-macros" }

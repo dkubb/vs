@@ -315,7 +315,13 @@ impl DownstreamFixture {
         let orig_lib = fs::read_to_string(&lib_path).expect("read downstream lib.rs");
         let check_target = repo.join("target/downstream-check");
         let verus_target = repo.join("target/downstream-verus");
-        let verus_bin = repo.join(".tools/verus-arm64-macos");
+        let verus_dir_name = match (env::consts::OS, env::consts::ARCH) {
+            ("macos", "aarch64") => Some("verus-arm64-macos"),
+            ("linux", "x86_64") => Some("verus-x86-linux"),
+            _ => None,
+        }
+        .expect("unsupported Verus host: expected macos/aarch64 or linux/x86_64");
+        let verus_bin = repo.join(".tools").join(verus_dir_name);
         Self {
             _temp: temp,
             repo,

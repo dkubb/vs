@@ -8,8 +8,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
 
 - **Rust:** `1.99.1` (`edition = "2024"`, `rust-version = "1.99.1"`, zero
   nightly compiler features).
-- **Verus:** `0.2026.11.02.8bf68ee` (installed under `.tools/verus-arm64-macos/`
-  by `scripts/bootstrap-verus` with SHA-256 archive verification).
+- **Verus:** `0.2026.11.02.8bf68ee` (installed under
+  `.tools/verus-arm64-macos/` on Apple Silicon macOS or
+  `.tools/verus-x86-linux/` on Linux `x86_64` by `scripts/bootstrap-verus` with
+  SHA-256 archive verification).
 - **`vstd`:** `=0.0.0-2026-11-01-0251` (`default-features = false`,
   `features = ["alloc"]`).
 - **`verusfmt`:** `0.7.4` (installed under `.tools/bin/verusfmt`).

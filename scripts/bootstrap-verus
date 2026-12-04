@@ -23,14 +23,48 @@ use vstd::prelude::*;
 mod support;
 
 use sha2::{Digest as _, Sha256};
-use std::{env, fs, io, process::Command};
+use std::{env, fs, io, path::Path, process::Command};
 use support::{ScriptError, enter_repository, finish, run};
 
+/// Host-specific pinned Verus `0.2026.11.02.8bf68ee` release archive metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VerusTarget {
+    url: &'static str,
+    sha256: [u8; 32],
+    dir_name: &'static str,
+}
+
 /// SHA-256 identity of the pinned Verus `0.2026.11.02.8bf68ee` arm64-macos archive.
-const ARCHIVE_SHA256: [u8; 32] = [
+const MACOS_ARM64_SHA256: [u8; 32] = [
     0x30, 0x86, 0x97, 0x4d, 0x1a, 0xfe, 0xbf, 0x8b, 0x9f, 0x6f, 0xee, 0x29, 0x39, 0xb6, 0x26, 0x48,
     0x6a, 0x12, 0x24, 0x8c, 0x0d, 0xab, 0x52, 0x8b, 0x92, 0x62, 0xea, 0x65, 0x2b, 0x86, 0x33, 0x26,
 ];
+
+/// SHA-256 identity of the pinned Verus `0.2026.11.02.8bf68ee` x86-linux archive.
+const LINUX_X86_64_SHA256: [u8; 32] = [
+    0xf3, 0xa0, 0x11, 0x92, 0x92, 0xdf, 0x88, 0x55, 0xe4, 0x43, 0x5d, 0xa8, 0x13, 0x0b, 0xee, 0x18,
+    0x73, 0xb0, 0xe6, 0xa6, 0x0c, 0x30, 0x6a, 0xcc, 0xf8, 0x1a, 0x08, 0xea, 0x68, 0x7b, 0xba, 0x3c,
+];
+
+/// Select the pinned Verus release archive for the given `(os, arch)` host.
+fn verus_target(os: &str, arch: &str) -> Result<VerusTarget, ScriptError> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok(VerusTarget {
+            url: "https://github.com/verus-lang/verus/releases/download/release/0.2026.11.02.8bf68ee/verus-0.2026.11.02.8bf68ee-arm64-macos.zip",
+            sha256: MACOS_ARM64_SHA256,
+            dir_name: "verus-arm64-macos",
+        }),
+        ("linux", "x86_64") => Ok(VerusTarget {
+            url: "https://github.com/verus-lang/verus/releases/download/release/0.2026.11.02.8bf68ee/verus-0.2026.11.02.8bf68ee-x86-linux.zip",
+            sha256: LINUX_X86_64_SHA256,
+            dir_name: "verus-x86-linux",
+        }),
+        _ => Err(io::Error::other(format!(
+            "bootstrap currently supports Apple Silicon macOS (macos/aarch64) and Linux x86_64 (linux/x86_64) only; unsupported host `{os}/{arch}`"
+        ))
+        .into()),
+    }
+}
 
 /// Reject an archive whose complete byte stream does not match its pinned digest.
 fn verify_archive(mut reader: impl io::Read, expected: [u8; 32]) -> Result<(), ScriptError> {
@@ -48,25 +82,28 @@ fn verify_archive(mut reader: impl io::Read, expected: [u8; 32]) -> Result<(), S
 /// Install and check the pinned Verus, Rust 1.99.1, and verusfmt 0.7.4 tools under `.tools/`.
 fn bootstrap() -> Result<(), ScriptError> {
     enter_repository()?;
-    if env::consts::OS != "macos" || env::consts::ARCH != "aarch64" {
-        return Err(
-            io::Error::other("bootstrap currently supports Apple Silicon macOS only").into(),
-        );
-    }
+    let target = verus_target(env::consts::OS, env::consts::ARCH)?;
     let archive = tempfile::NamedTempFile::new()?;
     run(Command::new("curl")
-        .args([
-            "-fL",
-            "https://github.com/verus-lang/verus/releases/download/release/0.2026.11.02.8bf68ee/verus-0.2026.11.02.8bf68ee-arm64-macos.zip",
-            "-o",
-        ])
+        .args(["-fL", target.url, "-o"])
         .arg(archive.path()))?;
-    verify_archive(fs::File::open(archive.path())?, ARCHIVE_SHA256)?;
+    verify_archive(fs::File::open(archive.path())?, target.sha256)?;
     fs::create_dir_all(".tools")?;
     run(Command::new("unzip")
         .arg("-qo")
         .arg(archive.path())
         .args(["-d", ".tools"]))?;
+    if !Path::new(".tools")
+        .join(target.dir_name)
+        .join("cargo-verus")
+        .is_file()
+    {
+        return Err(io::Error::other(format!(
+            "expected extracted Verus binary under .tools/{}/cargo-verus",
+            target.dir_name
+        ))
+        .into());
+    }
     run(Command::new("rustup").args([
         "toolchain",
         "install",
@@ -97,6 +134,51 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    mod verus_target {
+        use super::super::{LINUX_X86_64_SHA256, MACOS_ARM64_SHA256, verus_target};
+
+        #[test]
+        fn selects_macos_arm64_archive() {
+            let target = verus_target("macos", "aarch64").expect("macos/aarch64 supported");
+            assert!(
+                target
+                    .url
+                    .ends_with("verus-0.2026.11.02.8bf68ee-arm64-macos.zip")
+            );
+            assert_eq!(target.sha256, MACOS_ARM64_SHA256);
+            assert_eq!(target.dir_name, "verus-arm64-macos");
+        }
+
+        #[test]
+        fn selects_linux_x86_64_archive() {
+            let target = verus_target("linux", "x86_64").expect("linux/x86_64 supported");
+            assert!(
+                target
+                    .url
+                    .ends_with("verus-0.2026.11.02.8bf68ee-x86-linux.zip")
+            );
+            assert_eq!(target.sha256, LINUX_X86_64_SHA256);
+            assert_eq!(target.dir_name, "verus-x86-linux");
+        }
+
+        #[test]
+        fn rejects_unsupported_host() {
+            for (os, arch) in [
+                ("macos", "x86_64"),
+                ("linux", "aarch64"),
+                ("windows", "x86_64"),
+            ] {
+                let err = verus_target(os, arch)
+                    .expect_err("unsupported host must fail")
+                    .to_string();
+                assert!(
+                    err.contains(&format!("unsupported host `{os}/{arch}`")),
+                    "unexpected error for {os}/{arch}: {err}"
+                );
+            }
+        }
+    }
+
     mod verify_archive {
         use super::super::verify_archive;
         use std::{

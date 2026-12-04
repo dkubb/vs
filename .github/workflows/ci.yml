@@ -15,23 +15,39 @@ env:
 
 jobs:
   gates:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: Install just and cargo-binstall
+      - name: Install pinned CI CLI tools
         uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-binstall
-      - name: Install mado
-        run: cargo binstall --no-confirm mado@0.3.0
+          tool: just@1.58.0,cargo-binstall,cargo-deny@0.20.2
+      - name: Install pinned mado and rust-script
+        run: cargo binstall --no-confirm mado@0.3.1 rust-script@0.36.0
+      - name: Cache Verus and verusfmt tools
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: vs-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-verus') }}
+      - name: Bootstrap Verus and verusfmt
+        run: |
+          if [ ! -x .tools/verus-x86-linux/verus ] || [ ! -x .tools/verus-x86-linux/cargo-verus ] || [ ! -x .tools/bin/verusfmt ]; then
+            scripts/bootstrap-verus
+          fi
+      - name: Prefetch downstream fixture dependencies
+        run: cargo fetch --locked --manifest-path tests/verus_downstream/Cargo.toml
       - name: Run gates
         run: just ci
+      - name: Check dependencies with cargo-deny
+        run: |
+          cargo deny --config .cargo/deny.toml check
+          cargo deny --config .cargo/deny.toml --all-features check
 
   coverage:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: "nightly-2026-09-03"
     steps:
@@ -42,20 +58,18 @@ jobs:
       - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov,cargo-nextest
+          tool: cargo-llvm-cov@0.8.7,cargo-nextest@0.9.122
       - name: Run coverage
         run: cargo coverage
 
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: "1.99.1"
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust 1.99.1
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.99.1"
+        run: rustup toolchain install 1.99.1 --profile minimal
       - uses: Swatinem/rust-cache@v2
       - name: Check no-default-features on MSRV
         run: cargo check -p vs-core --no-default-features

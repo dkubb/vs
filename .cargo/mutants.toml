@@ -6,6 +6,10 @@
 # never match.
 
 all_features = true
+# Workspace `[workspace.lints.rust] warnings = "deny"` would otherwise reject
+# replaced-body mutants as `unviable` via `unused_variables`/`dead_code` lints
+# instead of letting runtime tests kill them.
+cap_lints = true
 
 examine_globs = [
   "crates/vs-core/src/kernel/*.rs",
