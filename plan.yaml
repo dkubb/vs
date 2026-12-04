@@ -735,16 +735,18 @@ tasks:
 - id: DM-06
   title: Subagent re-audit of vs using updated data-modelling (2026-12-v3)
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md to re-audit /Users/dkubb/workspace/dkubb/vs at current main across contracts, state-space minimization opportunities, TCB boundaries, exclusivity, coverage, and mutation/negative-control gates.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-05
   git_branch: dkubb/audit/dm-06-data-modelling-reaudit
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-06
+  git_base_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
+  git_head_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
 - id: DM-07
   title: Owner review of DM-06 re-audit findings and next refinement cycle decision
   description: Present prioritized evidence-backed DM-06 audit findings to owner for review; for any agreed improvements, plan and execute vs refinements, fold new lessons back into data-modelling, and repeat from DM-06.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-06
