@@ -710,10 +710,14 @@ tasks:
 - id: DM-04
   title: 'Apply data-modelling refinement #5: foreign-carrier bounds, quotient vs. representation models, fail-closed allowlists, and decidable-subdomain TCB splits'
   description: 'Update skills/data-modelling/references/representation-and-collections.md (§2), construction-and-evidence.md (§3–§4), verification-and-mutation.md (§4), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: audit actual smart-constructor infimum/supremum with endpoint ± 1 checks instead of trusting named MIN/MAX constants, separate quotient Eq/Ord from representation-sensitive models before deriving injective order traits, prefer positive allowlists over denylists on non-exhaustive foreign enums, and split finite decidable subdomains out of TCB bridges for axiom-free algebraic closure proofs.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 0baad3d78ddd6f0dd235cb1df61b4af658de4b5f
+  git_head_revision: 666d4fa752854af418045ecc689b8f9c52429918
 - id: DM-05
   title: Consolidate remaining vs project learnings into data-modelling (2026-12-v3), validate, and commit
   description: Fold remaining cross-project lessons from the 47-task vs redesign into skills/data-modelling (feature-gated generic impl coverage/mutation visibility under unified features, target carrier-width well-formedness on subtyping edges, non-generic helper extraction for branch-coverage hygiene, non-coincident boundary witnesses for arithmetic mutants), bump metadata.version to 2026-12-v3, and verify mado check and just validate-skills in /Users/dkubb/workspace/dkubb/skills-data-modelling.
