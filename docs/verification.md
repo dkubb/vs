@@ -16,10 +16,27 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
 - **Crate opt-in:** `crates/vs-core/Cargo.toml` sets
   `[package.metadata.verus] verify = true`.
 - **Gate command:** `scripts/verify` (invoked by `just verify` and `just ci`)
-  runs isolated in `target/verus`, cleans project artifacts before verification,
-  enforces `verus_syn` AST proof hygiene and lower-to-higher layer-import
-  acyclicity, runs `cargo verus verify --locked --offline` across all feature
-  profiles, and rejects zero verified project library bodies.
+  enforces crate opt-in, runs `verus_syn` AST proof hygiene and lower-to-higher
+  layer-import acyclicity, and then executes all isolated Verus jobs
+  concurrently across a bounded worker pool (default `4` workers, configurable
+  via `VS_VERIFY_JOBS`, clamped to `1..=jobs`): all 10 `vs-core` feature
+  profiles (`default`, `hex`, `serde`, `proptest`, `url`, `chrono`, `decimal`,
+  `unicode`, `regex,literals`, `all-features`) in dedicated
+  `target/verus/profile-<sanitized-label>` directories (each running a fresh
+  `cargo clean --package vs-core` before `cargo verus verify --locked --offline`),
+  the 7 active verbatim `docs/ARCHITECTURE.md` blocks in
+  `target/verus/arch-blocks`, and the standalone `tests/verus_downstream`
+  fixture crate (`default` and `all-features`) in
+  `target/verus/downstream-default` and `target/verus/downstream-all-features`
+  (each running a fresh `cargo clean --package verus_downstream`). Each job's
+  stdout/stderr is buffered and flushed deterministically in job order, and any
+  failure or zero verified project library bodies fails the gate.
+- **Isolated mutation testing (`just mutants`):** runs
+  `cargo mutants --workspace --no-shuffle -j 2` (accepting extra CLI flags via
+  positional arguments) with `env -u CARGO_TARGET_DIR` and
+  `TMPDIR="$PWD/target/mutants-tmp"` so parallel workers never share a target
+  directory (preventing Cargo's 1-second mtime freshness false-`MISSED` race)
+  even when invoked from a worktree with `CARGO_TARGET_DIR` exported.
 - **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
   `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
   (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100%

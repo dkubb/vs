@@ -23,12 +23,20 @@ use vstd::prelude::*;
 mod support;
 
 use std::{
-    env, fs,
+    collections::BTreeSet,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
 };
-use support::{ScriptError, enter_repository, finish, run};
+use support::{ScriptError, enter_repository, finish};
 use verus_syn::{
     Attribute, Expr, ExprCall, ExprField, ExprStruct, File, FnMode, ImplItem, ImplItemConst,
     ImplItemFn, Item, ItemImpl, ItemMacro, Member, Path as SynPath, Publish, Signature, TraitItem,
@@ -36,11 +44,18 @@ use verus_syn::{
     visit::{self, Visit},
 };
 
+/// Default bounded worker count for concurrent Verus verification jobs.
+const DEFAULT_VERIFY_JOBS: usize = 4;
+
 /// Feature profiles verified for `vs-core` per `docs/ARCHITECTURE.md` (`ARC-TC-01`).
 const VERIFY_PROFILES: &[(&str, &[&str])] = &[
     ("default", &["--no-default-features"]),
     ("hex", &["--no-default-features", "--features", "hex"]),
     ("serde", &["--no-default-features", "--features", "serde"]),
+    (
+        "proptest",
+        &["--no-default-features", "--features", "proptest"],
+    ),
     ("url", &["--no-default-features", "--features", "url"]),
     ("chrono", &["--no-default-features", "--features", "chrono"]),
     (
@@ -55,6 +70,12 @@ const VERIFY_PROFILES: &[(&str, &[&str])] = &[
         "regex,literals",
         &["--no-default-features", "--features", "regex,literals"],
     ),
+    ("all-features", &["--all-features"]),
+];
+
+/// Feature profiles verified for `tests/verus_downstream` when present (`ARC-L3-01`).
+const DOWNSTREAM_PROFILES: &[(&str, &[&str])] = &[
+    ("default", &["--no-default-features"]),
     ("all-features", &["--all-features"]),
 ];
 
@@ -102,6 +123,144 @@ fn entry() -> Result<(), ScriptError> {
     verify()
 }
 
+/// A single isolated Verus verification unit executed by the bounded worker pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VerifyJob {
+    VsCoreProfile {
+        label: &'static str,
+        flags: &'static [&'static str],
+        target_dir: PathBuf,
+    },
+    ArchBlocks {
+        target_dir: PathBuf,
+    },
+    DownstreamProfile {
+        downstream_dir: PathBuf,
+        label: &'static str,
+        flags: &'static [&'static str],
+        target_dir: PathBuf,
+    },
+}
+
+impl VerifyJob {
+    fn display_name(&self) -> String {
+        match self {
+            Self::VsCoreProfile { label, .. } => format!("vs-core:{label}"),
+            Self::ArchBlocks { .. } => String::from("arch-blocks"),
+            Self::DownstreamProfile { label, .. } => format!("verus_downstream:{label}"),
+        }
+    }
+
+    fn target_dir(&self) -> &Path {
+        match self {
+            Self::VsCoreProfile { target_dir, .. }
+            | Self::ArchBlocks { target_dir }
+            | Self::DownstreamProfile { target_dir, .. } => target_dir,
+        }
+    }
+}
+
+/// Buffered result of executing a single `VerifyJob`.
+struct JobOutcome {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    error: Option<String>,
+}
+
+/// Sanitize a profile label into a path-safe target subdirectory suffix.
+fn sanitize_profile_label(label: &str) -> String {
+    label
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Resolve the bounded worker count from `VS_VERIFY_JOBS`, clamped to `1..=job_count`.
+fn resolve_verify_jobs(raw: Option<&str>, job_count: usize) -> Result<usize, ScriptError> {
+    if job_count == 0 {
+        return Ok(0);
+    }
+    let requested = match raw {
+        None => DEFAULT_VERIFY_JOBS,
+        Some(value) => {
+            let trimmed = value.trim();
+            let parsed = trimmed.parse::<usize>().map_err(|_| {
+                io::Error::other(format!(
+                    "invalid VS_VERIFY_JOBS `{value}`: expected a positive integer >= 1"
+                ))
+            })?;
+            if parsed == 0 {
+                return Err(io::Error::other(format!(
+                    "invalid VS_VERIFY_JOBS `{value}`: expected a positive integer >= 1"
+                ))
+                .into());
+            }
+            parsed
+        }
+    };
+    Ok(requested.clamp(1, job_count))
+}
+
+/// Assemble the deterministic ordered list of isolated Verus verification jobs.
+fn build_verify_jobs(target_dir: &Path, downstream_dir: Option<&Path>) -> Vec<VerifyJob> {
+    let mut jobs = Vec::with_capacity(
+        VERIFY_PROFILES.len()
+            + 1
+            + if downstream_dir.is_some() {
+                DOWNSTREAM_PROFILES.len()
+            } else {
+                0
+            },
+    );
+    for &(label, flags) in VERIFY_PROFILES {
+        let dir_name = format!("profile-{}", sanitize_profile_label(label));
+        jobs.push(VerifyJob::VsCoreProfile {
+            label,
+            flags,
+            target_dir: target_dir.join(dir_name),
+        });
+    }
+    jobs.push(VerifyJob::ArchBlocks {
+        target_dir: target_dir.join("arch-blocks"),
+    });
+    if let Some(ds_dir) = downstream_dir {
+        for &(label, flags) in DOWNSTREAM_PROFILES {
+            let dir_name = format!("downstream-{}", sanitize_profile_label(label));
+            jobs.push(VerifyJob::DownstreamProfile {
+                downstream_dir: ds_dir.to_path_buf(),
+                label,
+                flags,
+                target_dir: target_dir.join(dir_name),
+            });
+        }
+    }
+    jobs
+}
+
+/// Verify at runtime that every scheduled job owns a distinct target directory
+/// so concurrent workers can never collide on Cargo lock/artifact state.
+fn ensure_unique_target_dirs(jobs: &[VerifyJob]) -> Result<(), ScriptError> {
+    let mut seen = BTreeSet::new();
+    for job in jobs {
+        let dir = job.target_dir();
+        if !seen.insert(dir) {
+            return Err(io::Error::other(format!(
+                "duplicate target directory `{}` for verification job `{}`",
+                dir.display(),
+                job.display_name()
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Check every opted-in crate with AST hygiene, layer-import audit, and Verus.
 fn verify() -> Result<(), ScriptError> {
     let root = enter_repository()?;
@@ -110,11 +269,22 @@ fn verify() -> Result<(), ScriptError> {
         return Err(io::Error::other("run scripts/bootstrap-verus first").into());
     }
 
-    // 1. Confirm `vs-core` explicitly opts into Verus verification.
+    // 1. Confirm `vs-core` (and `verus_downstream`, if present) explicitly opt
+    //    into Verus verification before launching any worker threads.
     let vs_core_manifest = root.join("crates/vs-core/Cargo.toml");
     check_crate_verus_opt_in(&vs_core_manifest, "vs-core")?;
 
-    // 2. AST hygiene + layer-import audit across all `vs-core` Rust sources.
+    let downstream_dir = root.join("tests/verus_downstream");
+    let downstream_manifest = downstream_dir.join("Cargo.toml");
+    let active_downstream = if downstream_manifest.is_file() {
+        check_crate_verus_opt_in(&downstream_manifest, "verus_downstream")?;
+        Some(downstream_dir.as_path())
+    } else {
+        None
+    };
+
+    // 2. AST hygiene + layer-import audit across all `vs-core` (and downstream)
+    //    Rust sources.
     let audit_errors = audit_repository(&root)?;
     if !audit_errors.is_empty() {
         let joined = audit_errors.join("\n");
@@ -124,97 +294,228 @@ fn verify() -> Result<(), ScriptError> {
         .into());
     }
 
-    // 3. Prepare PATH with pinned `.tools/verus-arm64-macos` first.
+    // 3. Prepare PATH with pinned `.tools/verus-arm64-macos` first and resolve
+    //    the bounded worker pool size (`VS_VERIFY_JOBS`, default 4).
     let mut paths = vec![verus.clone()];
     if let Some(path) = env::var_os("PATH") {
         paths.extend(env::split_paths(&path));
     }
     let path = env::join_paths(paths).map_err(io::Error::other)?;
     let target_dir = root.join("target/verus");
-
-    // 4. Verify `vs-core` across every required feature profile.
-    for &(label, flags) in VERIFY_PROFILES {
-        run(Command::new("cargo")
-            .env("CARGO_TARGET_DIR", &target_dir)
-            .args(["clean", "--package", "vs-core"]))?;
-
-        let mut cmd = Command::new("cargo");
-        cmd.env("PATH", &path)
-            .env("CARGO_TARGET_DIR", &target_dir)
-            .args([
-                "verus",
-                "verify",
-                "--locked",
-                "--offline",
-                "-p",
-                "vs-core",
-            ])
-            .args(flags)
-            .arg("--lib");
-
-        let output = cmd.output()?;
-        io::stdout().write_all(&output.stdout)?;
-        io::stderr().write_all(&output.stderr)?;
-        if !output.status.success() {
-            return Err(io::Error::other(format!(
-                "Verus library verification failed for vs-core profile `{label}`"
-            ))
+    let jobs = build_verify_jobs(&target_dir, active_downstream);
+    ensure_unique_target_dirs(&jobs)?;
+    let raw_jobs_env = match env::var("VS_VERIFY_JOBS") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err(io::Error::other(
+                "invalid VS_VERIFY_JOBS: environment variable is not valid UTF-8",
+            )
             .into());
         }
-        if !has_verified_project_body(&output.stdout) {
-            return Err(io::Error::other(format!(
-                "Verus reported no verified project library bodies for vs-core profile `{label}`"
-            ))
-            .into());
+    };
+    let worker_count = resolve_verify_jobs(raw_jobs_env.as_deref(), jobs.len())?;
+
+    // 4. Run all isolated Verus jobs (`vs-core` profiles, active verbatim
+    //    `docs/ARCHITECTURE.md` blocks, and `tests/verus_downstream` profiles)
+    //    concurrently across the bounded worker pool, buffering each job's
+    //    output and flushing deterministically in job order.
+    let next_idx = AtomicUsize::new(0);
+    let any_failed = AtomicBool::new(false);
+    let outcomes: Mutex<Vec<Option<JobOutcome>>> =
+        Mutex::new((0..jobs.len()).map(|_| None).collect());
+
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let jobs_ref = &jobs;
+            let root_ref = &root;
+            let verus_ref = &verus;
+            let path_ref = path.as_os_str();
+            let next_idx_ref = &next_idx;
+            let any_failed_ref = &any_failed;
+            let outcomes_ref = &outcomes;
+            scope.spawn(move || {
+                loop {
+                    if any_failed_ref.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let idx = next_idx_ref.fetch_add(1, Ordering::AcqRel);
+                    let Some(job) = jobs_ref.get(idx) else {
+                        break;
+                    };
+                    let outcome = execute_verify_job(job, root_ref, verus_ref, path_ref);
+                    if outcome.error.is_some() {
+                        any_failed_ref.store(true, Ordering::Release);
+                    }
+                    let mut guard = outcomes_ref
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard[idx] = Some(outcome);
+                }
+            });
+        }
+    });
+
+    let completed = outcomes
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let had_failure = any_failed.load(Ordering::Acquire);
+    let total_jobs = jobs.len();
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    let mut errors = Vec::new();
+
+    for (idx, (job, slot)) in jobs.iter().zip(completed).enumerate() {
+        let Some(outcome) = slot else {
+            if !had_failure {
+                errors.push(format!(
+                    "internal error: verification job `{}` did not execute",
+                    job.display_name()
+                ));
+            }
+            continue;
+        };
+        writeln!(
+            stdout,
+            "==> [{}/{}] {}",
+            idx + 1,
+            total_jobs,
+            job.display_name()
+        )?;
+        stdout.write_all(&outcome.stdout)?;
+        stderr.write_all(&outcome.stderr)?;
+        if let Some(err) = outcome.error {
+            errors.push(err);
         }
     }
+    stdout.flush()?;
+    stderr.flush()?;
 
-    // 5. Verify active verbatim Rust blocks from `docs/ARCHITECTURE.md` (all 7
-    //    blocks active: Layer 0 `ARC-L0-01`/`ARC-L0-02`, Layer 1 `ARC-L1-01`/
-    //    `ARC-L1-04`, and Layer 2 `ARC-L2-02`).
-    verify_architecture_blocks(&root, &verus, &target_dir)?;
-
-    // 6. Verify separate downstream consumer fixture crate when present
-    //    (both `default` and `all-features` profiles, `ARC-L3-01`).
-    let downstream_dir = root.join("tests/verus_downstream");
-    let downstream_manifest = downstream_dir.join("Cargo.toml");
-    if downstream_manifest.is_file() {
-        check_crate_verus_opt_in(&downstream_manifest, "verus_downstream")?;
-        let ds_target = target_dir.join("downstream");
-        for &(label, flags) in &[
-            ("default", &["--no-default-features"][..]),
-            ("all-features", &["--all-features"][..]),
-        ] {
-            run(Command::new("cargo")
-                .current_dir(&downstream_dir)
-                .env("CARGO_TARGET_DIR", &ds_target)
-                .args(["clean", "--package", "verus_downstream"]))?;
-            let output = Command::new("cargo")
-                .current_dir(&downstream_dir)
-                .env("PATH", &path)
-                .env("CARGO_TARGET_DIR", &ds_target)
-                .args(["verus", "verify", "--locked", "--offline"])
-                .args(flags)
-                .arg("--lib")
-                .output()?;
-            io::stdout().write_all(&output.stdout)?;
-            io::stderr().write_all(&output.stderr)?;
-            if !output.status.success() {
-                return Err(io::Error::other(format!(
-                    "Verus verification failed for tests/verus_downstream profile `{label}`"
-                ))
-                .into());
-            }
-            if !has_verified_project_body(&output.stdout) {
-                return Err(io::Error::other(format!(
-                    "Verus reported no verified project library bodies for tests/verus_downstream profile `{label}`"
-                ))
-                .into());
-            }
-        }
+    if !errors.is_empty() {
+        return Err(io::Error::other(errors.join("\n")).into());
     }
 
     Ok(())
+}
+
+/// Execute a single isolated `VerifyJob`, capturing stdout/stderr without
+/// interleaving across concurrent workers.
+fn execute_verify_job(job: &VerifyJob, root: &Path, verus_dir: &Path, path: &OsStr) -> JobOutcome {
+    match job {
+        VerifyJob::VsCoreProfile {
+            label,
+            flags,
+            target_dir,
+        } => run_cargo_verus_job(
+            root,
+            path,
+            target_dir,
+            "vs-core",
+            &["-p", "vs-core"],
+            flags,
+            &format!("vs-core profile `{label}`"),
+            "Verus library verification failed",
+        ),
+        VerifyJob::ArchBlocks { target_dir } => {
+            verify_architecture_blocks(root, verus_dir, target_dir)
+        }
+        VerifyJob::DownstreamProfile {
+            downstream_dir,
+            label,
+            flags,
+            target_dir,
+        } => run_cargo_verus_job(
+            downstream_dir,
+            path,
+            target_dir,
+            "verus_downstream",
+            &[],
+            flags,
+            &format!("tests/verus_downstream profile `{label}`"),
+            "Verus verification failed",
+        ),
+    }
+}
+
+/// Clean `clean_package` in `target_dir` to guarantee fresh verification, then
+/// run `cargo verus verify --locked --offline` and reject failures or zero
+/// verified project bodies.
+#[allow(clippy::too_many_arguments)]
+fn run_cargo_verus_job(
+    work_dir: &Path,
+    path: &OsStr,
+    target_dir: &Path,
+    clean_package: &str,
+    package_args: &[&str],
+    feature_flags: &[&str],
+    subject: &str,
+    fail_prefix: &str,
+) -> JobOutcome {
+    let clean_output = match Command::new("cargo")
+        .current_dir(work_dir)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .args(["clean", "--package", clean_package])
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) => {
+            return JobOutcome {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                error: Some(format!(
+                    "failed to spawn `cargo clean --package {clean_package}` for {subject}: {err}"
+                )),
+            };
+        }
+    };
+    if !clean_output.status.success() {
+        return JobOutcome {
+            stdout: clean_output.stdout,
+            stderr: clean_output.stderr,
+            error: Some(format!(
+                "`cargo clean --package {clean_package}` failed for {subject}: {}",
+                clean_output.status
+            )),
+        };
+    }
+
+    let output = match Command::new("cargo")
+        .current_dir(work_dir)
+        .env("PATH", path)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .args(["verus", "verify", "--locked", "--offline"])
+        .args(package_args)
+        .args(feature_flags)
+        .arg("--lib")
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) => {
+            return JobOutcome {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                error: Some(format!(
+                    "failed to spawn `cargo verus verify` for {subject}: {err}"
+                )),
+            };
+        }
+    };
+
+    let error = if !output.status.success() {
+        Some(format!("{fail_prefix} for {subject}"))
+    } else if !has_verified_project_body(&output.stdout) {
+        Some(format!(
+            "Verus reported no verified project library bodies for {subject}"
+        ))
+    } else {
+        None
+    };
+
+    JobOutcome {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        error,
+    }
 }
 
 /// Confirm the crate at `manifest_path` sets `[package.metadata.verus] verify = true`.
@@ -734,22 +1035,30 @@ const ACTIVE_ARCH_SECTIONS: &[&str] = &[
 ];
 
 /// Extract and Verus-verify the active verbatim Rust blocks in `docs/ARCHITECTURE.md`.
-fn verify_architecture_blocks(
-    root: &Path,
-    verus_dir: &Path,
-    target_dir: &Path,
-) -> Result<(), ScriptError> {
-    let arch = fs::read_to_string(root.join("docs/ARCHITECTURE.md"))?;
+fn verify_architecture_blocks(root: &Path, verus_dir: &Path, arch_dir: &Path) -> JobOutcome {
+    let arch = match fs::read_to_string(root.join("docs/ARCHITECTURE.md")) {
+        Ok(content) => content,
+        Err(err) => {
+            return JobOutcome {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                error: Some(format!("failed to read docs/ARCHITECTURE.md: {err}")),
+            };
+        }
+    };
     let active_blocks: Vec<ArchRustBlock> = extract_architecture_rust_blocks(&arch)
         .into_iter()
         .filter(|b| ACTIVE_ARCH_SECTIONS.contains(&b.section.as_str()))
         .collect();
     if active_blocks.len() < 7 {
-        return Err(io::Error::other(format!(
-            "expected at least 7 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-01, ARC-L1-04, ARC-L2-02) in docs/ARCHITECTURE.md, found {}",
-            active_blocks.len()
-        ))
-        .into());
+        return JobOutcome {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            error: Some(format!(
+                "expected at least 7 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-01, ARC-L1-04, ARC-L2-02) in docs/ARCHITECTURE.md, found {}",
+                active_blocks.len()
+            )),
+        };
     }
 
     let mut harness = String::from(
@@ -872,29 +1181,62 @@ impl Model for Schema {
     }
     harness.push_str("\nfn main() {}\n");
 
-    let arch_dir = target_dir.join("arch-blocks");
-    fs::create_dir_all(&arch_dir)?;
+    if let Err(err) = fs::create_dir_all(arch_dir) {
+        return JobOutcome {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            error: Some(format!(
+                "failed to create arch-blocks directory {}: {err}",
+                arch_dir.display()
+            )),
+        };
+    }
     let harness_path = arch_dir.join("active_arch_blocks.rs");
-    fs::write(&harness_path, harness)?;
+    if let Err(err) = fs::write(&harness_path, harness) {
+        return JobOutcome {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            error: Some(format!(
+                "failed to write arch-blocks harness {}: {err}",
+                harness_path.display()
+            )),
+        };
+    }
 
-    let output = Command::new(verus_dir.join("verus"))
+    let output = match Command::new(verus_dir.join("verus"))
+        .current_dir(arch_dir)
         .arg(&harness_path)
-        .output()?;
-    io::stdout().write_all(&output.stdout)?;
-    io::stderr().write_all(&output.stderr)?;
-    if !output.status.success() {
-        return Err(io::Error::other(
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) => {
+            return JobOutcome {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                error: Some(format!(
+                    "failed to spawn Verus for active docs/ARCHITECTURE.md blocks: {err}"
+                )),
+            };
+        }
+    };
+
+    let error = if !output.status.success() {
+        Some(String::from(
             "Verus verification failed for active verbatim docs/ARCHITECTURE.md blocks",
-        )
-        .into());
-    }
-    if !has_verified_project_body(&output.stdout) {
-        return Err(io::Error::other(
+        ))
+    } else if !has_verified_project_body(&output.stdout) {
+        Some(String::from(
             "Verus reported no verified bodies for active docs/ARCHITECTURE.md blocks",
-        )
-        .into());
+        ))
+    } else {
+        None
+    };
+
+    JobOutcome {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        error,
     }
-    Ok(())
 }
 
 /// A verbatim fenced Rust block extracted from `docs/ARCHITECTURE.md`.
@@ -936,9 +1278,73 @@ fn extract_architecture_rust_blocks(markdown: &str) -> Vec<ArchRustBlock> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_ARCH_SECTIONS, audit_source_file, extract_architecture_rust_blocks,
-        has_verified_project_body,
+        ACTIVE_ARCH_SECTIONS, DEFAULT_VERIFY_JOBS, VERIFY_PROFILES, VerifyJob, audit_source_file,
+        build_verify_jobs, ensure_unique_target_dirs, extract_architecture_rust_blocks,
+        has_verified_project_body, resolve_verify_jobs, sanitize_profile_label,
     };
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn verify_profiles_include_proptest_and_unique_isolated_targets() {
+        assert_eq!(VERIFY_PROFILES.len(), 10);
+        assert!(VERIFY_PROFILES.contains(&(
+            "proptest",
+            &["--no-default-features", "--features", "proptest"][..]
+        )));
+        assert_eq!(sanitize_profile_label("default"), "default");
+        assert_eq!(sanitize_profile_label("regex,literals"), "regex-literals");
+
+        let base = Path::new("/tmp/verus-test");
+        let jobs = build_verify_jobs(base, Some(Path::new("/tmp/repo/tests/verus_downstream")));
+        assert_eq!(jobs.len(), 13);
+        ensure_unique_target_dirs(&jobs).expect("built jobs must have distinct target dirs");
+
+        let dup = vec![
+            VerifyJob::ArchBlocks {
+                target_dir: PathBuf::from("/tmp/dup"),
+            },
+            VerifyJob::ArchBlocks {
+                target_dir: PathBuf::from("/tmp/dup"),
+            },
+        ];
+        assert!(ensure_unique_target_dirs(&dup).is_err());
+
+        let mut seen_targets = BTreeSet::new();
+        for job in &jobs {
+            let target = job.target_dir();
+            assert!(
+                target.starts_with(base) && target != base,
+                "job target dir must be a dedicated subdirectory: {}",
+                target.display()
+            );
+            assert!(
+                seen_targets.insert(target.to_path_buf()),
+                "duplicate job target dir: {}",
+                target.display()
+            );
+        }
+        assert!(seen_targets.contains(&base.join("profile-default")));
+        assert!(seen_targets.contains(&base.join("profile-proptest")));
+        assert!(seen_targets.contains(&base.join("profile-regex-literals")));
+        assert!(seen_targets.contains(&base.join("arch-blocks")));
+        assert!(seen_targets.contains(&base.join("downstream-default")));
+        assert!(seen_targets.contains(&base.join("downstream-all-features")));
+    }
+
+    #[test]
+    fn resolve_verify_jobs_clamps_valid_values_and_rejects_invalid() {
+        assert_eq!(resolve_verify_jobs(None, 13).unwrap(), DEFAULT_VERIFY_JOBS);
+        assert_eq!(resolve_verify_jobs(None, 2).unwrap(), 2);
+        assert_eq!(resolve_verify_jobs(Some("1"), 13).unwrap(), 1);
+        assert_eq!(resolve_verify_jobs(Some(" 6 "), 13).unwrap(), 6);
+        assert_eq!(resolve_verify_jobs(Some("99"), 13).unwrap(), 13);
+        assert_eq!(resolve_verify_jobs(None, 0).unwrap(), 0);
+        assert!(resolve_verify_jobs(Some("0"), 13).is_err());
+        assert!(resolve_verify_jobs(Some(""), 13).is_err());
+        assert!(resolve_verify_jobs(Some("abc"), 13).is_err());
+        assert!(resolve_verify_jobs(Some("-1"), 13).is_err());
+    }
 
     #[test]
     fn requires_a_nonzero_final_library_summary() {

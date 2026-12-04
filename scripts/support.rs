@@ -79,6 +79,7 @@ pub(super) fn finish(result: Result<(), ScriptError>) {
 }
 
 /// Execute a child with inherited standard streams and reject failure.
+#[allow(dead_code, reason = "Shared helper used by sibling script binaries")]
 pub(super) fn run(command: &mut Command) -> Result<(), ScriptError> {
     let status = command.status()?;
     if status.success() {

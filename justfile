@@ -38,8 +38,16 @@ verify-gate:
     cargo nextest run --test verify_gate --run-ignored only
 
 # Mutation testing over the verified surface scoped by .cargo/mutants.toml.
-mutants:
-    cargo mutants --workspace --no-shuffle -j 2
+# Unsets CARGO_TARGET_DIR and isolates TMPDIR inside target/mutants-tmp so
+# parallel workers never share a target directory (avoiding Cargo's 1-second
+# mtime freshness false-MISSED race) even when a worktree exports CARGO_TARGET_DIR.
+[positional-arguments]
+mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MUTANTS_TMP="$PWD/target/mutants-tmp"
+    mkdir -p "$MUTANTS_TMP"
+    exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo mutants --workspace --no-shuffle -j 2 "$@"
 
 # Unit, doc, and integration tests across the workspace.
 test:

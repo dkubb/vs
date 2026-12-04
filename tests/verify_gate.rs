@@ -276,9 +276,20 @@ impl VerifyGateFixture {
     fn cargo_check_vs_core_in_verus_target(&self) -> CommandResult {
         CommandResult::run(
             Command::new("cargo")
-                .args(["check", "--locked", "--offline", "-p", "vs-core", "--lib"])
+                .args([
+                    "check",
+                    "--locked",
+                    "--offline",
+                    "-p",
+                    "vs-core",
+                    "--no-default-features",
+                    "--lib",
+                ])
                 .current_dir(&self.repo)
-                .env("CARGO_TARGET_DIR", self.repo.join("target/verus")),
+                .env(
+                    "CARGO_TARGET_DIR",
+                    self.repo.join("target/verus/profile-default"),
+                ),
         )
     }
 }
