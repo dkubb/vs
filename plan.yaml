@@ -677,10 +677,14 @@ tasks:
 - id: DM-01
   title: 'Apply data-modelling refinements #1 & #2: lint-capped mutation triage, macro-blind proof negative controls, and TCB ledger cardinality'
   description: 'Update skills/data-modelling/references/verification-and-mutation.md (§4–§5) and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: require capping compiler warnings during mutation runs (cap_lints = true / --cap-lints warn) so lint errors do not misclassify real mutants as unviable, treat ''No mutants were viable'' as an incidental-failure red flag, pair syntactic mutators skipped by proof macros with formal negative-control proof suites, and require 1:1 TCB ledger cardinality reconciliation between live source sites and documentation.'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: cfdad0cd46f5d4692df27db460b79ede1e3156e5
+  git_head_revision: ff52886bf35e90a9e7186bef5b78dbdf88e32fc8
 - id: DM-02
   title: 'Apply data-modelling refinement #3: dual-mode macro consumer verification and post-monomorphisation gate testing'
   description: 'Update skills/data-modelling/references/construction-and-evidence.md (§3.2), verification-and-mutation.md (§4.1), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exercising every code-generating macro (declarative and proc-macro) inside an external verifier-enabled consumer crate with zero mirrored features, and testing post-monomorphisation compile-time const gates with full build/codegen rather than check-only passes.'
