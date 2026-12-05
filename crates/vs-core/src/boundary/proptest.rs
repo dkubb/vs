@@ -79,6 +79,7 @@ use core::time::Duration;
 use proptest::arbitrary::{Arbitrary, any};
 use proptest::prop_oneof;
 use proptest::strategy::{BoxedStrategy, Just, Strategy, Union};
+use vstd::prelude::*;
 
 /// Default practical length span above `lo` for unbounded string rules under
 /// [`SizeProfile::FULL_BOUNDARY`].
@@ -910,39 +911,2085 @@ impl Utf8WidthBuckets {
     }
 }
 
-fn mask_min_width(mask: u8) -> usize {
-    usize::try_from(mask.trailing_zeros())
-        .expect("trailing_zeros fits in usize")
-        .checked_add(1)
-        .expect("non-zero 4-bit width mask has trailing_zeros < 4")
+verus! {
+
+/// Whether 4-bit UTF-8 width mask `mask` includes scalar byte-width `w` (`1..=4`).
+pub open spec fn spec_mask_has_width(mask: u8, w: nat) -> bool {
+    1 <= w <= 4 && ((mask >> ((w - 1) as u8)) & 1u8) != 0
 }
 
-fn mask_max_width(mask: u8) -> usize {
-    8_usize
-        .checked_sub(usize::try_from(mask.leading_zeros()).expect("leading_zeros fits in usize"))
-        .expect("non-zero 4-bit width mask has leading_zeros < 8")
+/// Minimum UTF-8 byte-width (`1..=4`) present in non-zero 4-bit mask `mask`.
+pub open spec fn spec_mask_min_width(mask: u8) -> nat {
+    if (mask & 1u8) != 0 {
+        1
+    } else if (mask & 2u8) != 0 {
+        2
+    } else if (mask & 4u8) != 0 {
+        3
+    } else {
+        4
+    }
 }
 
-fn tail_widths_reachable(tail_mask: u8, m: usize, rem: usize) -> bool {
-    let t_min = u128::try_from(mask_min_width(tail_mask)).expect("width fits in u128");
-    let t_max = u128::try_from(mask_max_width(tail_mask)).expect("width fits in u128");
-    let m_u = u128::try_from(m).expect("usize fits in u128");
-    let rem_u = u128::try_from(rem).expect("usize fits in u128");
-    let min_b = m_u.checked_mul(t_min).expect("4 * usize::MAX fits in u128");
-    let max_b = m_u.checked_mul(t_max).expect("4 * usize::MAX fits in u128");
+/// Maximum UTF-8 byte-width (`1..=4`) present in non-zero 4-bit mask `mask`.
+pub open spec fn spec_mask_max_width(mask: u8) -> nat {
+    if (mask & 8u8) != 0 {
+        4
+    } else if (mask & 4u8) != 0 {
+        3
+    } else if (mask & 2u8) != 0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Number of widths (`1..=4`) enabled in 4-bit mask `mask`.
+pub open spec fn spec_mask_count(mask: u8) -> nat {
+    (if (mask & 1u8) != 0 {
+        1nat
+    } else {
+        0nat
+    }) + (if (mask & 2u8) != 0 {
+        1nat
+    } else {
+        0nat
+    }) + (if (mask & 4u8) != 0 {
+        1nat
+    } else {
+        0nat
+    }) + (if (mask & 8u8) != 0 {
+        1nat
+    } else {
+        0nat
+    })
+}
+
+/// Exact validity predicate for a 4-width UTF-8 count decomposition `[c0, c1, c2, c3]`.
+pub open spec fn spec_valid_utf8_width_decomp(
+    mask: u8,
+    m: nat,
+    rem: nat,
+    counts: [usize; 4],
+) -> bool {
+    &&& (counts[0] as nat) + (counts[1] as nat) + (counts[2] as nat) + (counts[3] as nat) == m
+    &&& (counts[0] as nat) + 2 * (counts[1] as nat) + 3 * (counts[2] as nat) + 4 * (
+    counts[3] as nat) == rem
+    &&& (counts[0] > 0 ==> (mask & 1u8) != 0)
+    &&& (counts[1] > 0 ==> (mask & 2u8) != 0)
+    &&& (counts[2] > 0 ==> (mask & 4u8) != 0)
+    &&& (counts[3] > 0 ==> (mask & 8u8) != 0)
+    &&& forall|i: int| 0 <= i < 4 && (#[trigger] counts[i]) > 0 ==> ((mask >> (i as u8)) & 1u8) != 0
+}
+
+/// Exact reachability predicate: `(m, rem)` is realizable by `mask` iff there
+/// exists a valid `[usize; 4]` width decomposition.
+pub open spec fn spec_tail_widths_reachable(mask: u8, m: nat, rem: nat) -> bool {
+    exists|counts: [usize; 4]| #[trigger] spec_valid_utf8_width_decomp(mask, m, rem, counts)
+}
+
+/// Closed-form arithmetic criterion proved equivalent to [`spec_tail_widths_reachable`].
+#[verifier::opaque]
+pub open spec fn spec_tail_widths_reachable_formula(mask: u8, m: nat, rem: nat) -> bool {
+    let t_min = spec_mask_min_width(mask);
+    let t_max = spec_mask_max_width(mask);
+    let min_b = m * t_min;
+    let max_b = m * t_max;
+    min_b <= rem <= max_b && {
+        let d = (rem - min_b) as nat;
+        let span = (max_b - min_b) as nat;
+        match mask {
+            0b0101u8 | 0b1010u8 => d % 2 == 0,
+            0b1001u8 => d % 3 == 0,
+            0b1011u8 => d + 1 != span,
+            0b1101u8 => d != 1,
+            _ => true,
+        }
+    }
+}
+
+/// Exact deterministic peel count computed by [`peel_width_count`].
+#[verifier::opaque]
+pub open spec fn spec_peel_width_count(
+    w: nat,
+    r_min: nat,
+    r_max: nat,
+    m: nat,
+    rem: nat,
+    seed: nat,
+) -> nat {
+    let (c_lo, c_hi) = if w == 1 {
+        let m_min = m * r_min;
+        let lo_num: nat = if m_min > rem {
+            (m_min - rem) as nat
+        } else {
+            0
+        };
+        let lo_den: nat = (r_min - w) as nat;
+        let hi_num: nat = (m * r_max - rem) as nat;
+        let hi_den: nat = (r_max - w) as nat;
+        (((lo_num + lo_den - 1) as nat) / lo_den, hi_num / hi_den)
+    } else {
+        let m_max = m * r_max;
+        let lo_num: nat = if rem > m_max {
+            (rem - m_max) as nat
+        } else {
+            0
+        };
+        let lo_den: nat = (w - r_max) as nat;
+        let hi_num: nat = (rem - m * r_min) as nat;
+        let hi_den: nat = (w - r_min) as nat;
+        (((lo_num + lo_den - 1) as nat) / lo_den, hi_num / hi_den)
+    };
+    let len: nat = (c_hi - c_lo + 1) as nat;
+    c_lo + (seed % len)
+}
+
+/// Functional specification of [`decompose_tail_widths`] starting from accumulator `(c0, c1, c2, c3)`.
+#[verifier::opaque]
+pub open spec fn spec_decompose_tail_widths_acc(
+    mask: u8,
+    m: nat,
+    rem: nat,
+    seeds: [usize; 2],
+    seed_idx: nat,
+    c0: usize,
+    c1: usize,
+    c2: usize,
+    c3: usize,
+) -> (usize, usize, usize, usize)
+    decreases
+            if seed_idx <= 2 {
+                (2 - seed_idx) as nat
+            } else {
+                0nat
+            },
+{
+    if 1 <= mask <= 15 && spec_mask_count(mask) >= 3 && seed_idx < 2 {
+        let w: nat = if mask == 0b1101u8 {
+            1
+        } else {
+            spec_mask_max_width(mask)
+        };
+        let w_idx: int = (w - 1) as int;
+        let bit: u8 = 1u8 << (w_idx as u8);
+        let rest: u8 = mask & !bit;
+        let r_min = spec_mask_min_width(rest);
+        let r_max = spec_mask_max_width(rest);
+        let c = #[verifier::truncate]
+        (spec_peel_width_count(w, r_min, r_max, m, rem, seeds[seed_idx as int] as nat) as usize);
+        spec_decompose_tail_widths_acc(
+            rest,
+            (m - (c as nat)) as nat,
+            (rem - (c as nat) * w) as nat,
+            seeds,
+            seed_idx + 1,
+            if w_idx == 0 {
+                c
+            } else {
+                c0
+            },
+            if w_idx == 1 {
+                c
+            } else {
+                c1
+            },
+            if w_idx == 2 {
+                c
+            } else {
+                c2
+            },
+            if w_idx == 3 {
+                c
+            } else {
+                c3
+            },
+        )
+    } else if 1 <= mask <= 15 {
+        let lo_w = spec_mask_min_width(mask);
+        let hi_w = spec_mask_max_width(mask);
+        let lo_idx: int = (lo_w - 1) as int;
+        let hi_idx: int = (hi_w - 1) as int;
+        if lo_w == hi_w {
+            let m_u = #[verifier::truncate]
+            (m as usize);
+            (
+                if lo_idx == 0 {
+                    m_u
+                } else {
+                    c0
+                },
+                if lo_idx == 1 {
+                    m_u
+                } else {
+                    c1
+                },
+                if lo_idx == 2 {
+                    m_u
+                } else {
+                    c2
+                },
+                if lo_idx == 3 {
+                    m_u
+                } else {
+                    c3
+                },
+            )
+        } else {
+            let diff = (hi_w - lo_w) as nat;
+            let c_hi = #[verifier::truncate]
+            ((((rem - m * lo_w) as nat) / diff) as usize);
+            let c_lo = #[verifier::truncate]
+            (((m - (c_hi as nat)) as nat) as usize);
+            (
+                if lo_idx == 0 {
+                    c_lo
+                } else if hi_idx == 0 {
+                    c_hi
+                } else {
+                    c0
+                },
+                if lo_idx == 1 {
+                    c_lo
+                } else if hi_idx == 1 {
+                    c_hi
+                } else {
+                    c1
+                },
+                if lo_idx == 2 {
+                    c_lo
+                } else if hi_idx == 2 {
+                    c_hi
+                } else {
+                    c2
+                },
+                if lo_idx == 3 {
+                    c_lo
+                } else if hi_idx == 3 {
+                    c_hi
+                } else {
+                    c3
+                },
+            )
+        }
+    } else {
+        (c0, c1, c2, c3)
+    }
+}
+
+/// Functional specification of [`decompose_tail_widths`].
+pub open spec fn spec_decompose_tail_widths(mask: u8, m: nat, rem: nat, seeds: [usize; 2]) -> (
+    usize,
+    usize,
+    usize,
+    usize,
+) {
+    spec_decompose_tail_widths_acc(mask, m, rem, seeds, 0, 0usize, 0usize, 0usize, 0usize)
+}
+
+proof fn lemma_mask_bits_props(mask: u8)
+    requires
+        1 <= mask <= 15,
+    ensures
+        ((mask >> 0u8) & 1u8 != 0) <==> ((mask & 1u8) != 0),
+        ((mask >> 1u8) & 1u8 != 0) <==> ((mask & 2u8) != 0),
+        ((mask >> 2u8) & 1u8 != 0) <==> ((mask & 4u8) != 0),
+        ((mask >> 3u8) & 1u8 != 0) <==> ((mask & 8u8) != 0),
+        ((mask & 1u8) != 0) || ((mask & 2u8) != 0) || ((mask & 4u8) != 0) || ((mask & 8u8) != 0),
+        (mask & 1u8 != 0) <==> (mask == 1 || mask == 3 || mask == 5 || mask == 7 || mask == 9
+            || mask == 11 || mask == 13 || mask == 15),
+        (mask & 2u8 != 0) <==> (mask == 2 || mask == 3 || mask == 6 || mask == 7 || mask == 10
+            || mask == 11 || mask == 14 || mask == 15),
+        (mask & 4u8 != 0) <==> (mask == 4 || mask == 5 || mask == 6 || mask == 7 || mask == 12
+            || mask == 13 || mask == 14 || mask == 15),
+        (mask & 8u8 != 0) <==> (mask == 8 || mask == 9 || mask == 10 || mask == 11 || mask == 12
+            || mask == 13 || mask == 14 || mask == 15),
+{
+    assert((((mask >> 0u8) & 1u8 != 0) <==> ((mask & 1u8) != 0)) && (((mask >> 1u8) & 1u8 != 0)
+        <==> ((mask & 2u8) != 0)) && (((mask >> 2u8) & 1u8 != 0) <==> ((mask & 4u8) != 0)) && (((
+    mask >> 3u8) & 1u8 != 0) <==> ((mask & 8u8) != 0)) && (((mask & 1u8) != 0) || ((mask & 2u8)
+        != 0) || ((mask & 4u8) != 0) || ((mask & 8u8) != 0)) && (((mask & 1u8) != 0) <==> (mask
+        == 1u8 || mask == 3u8 || mask == 5u8 || mask == 7u8 || mask == 9u8 || mask == 11u8 || mask
+        == 13u8 || mask == 15u8)) && (((mask & 2u8) != 0) <==> (mask == 2u8 || mask == 3u8 || mask
+        == 6u8 || mask == 7u8 || mask == 10u8 || mask == 11u8 || mask == 14u8 || mask == 15u8)) && (
+    ((mask & 4u8) != 0) <==> (mask == 4u8 || mask == 5u8 || mask == 6u8 || mask == 7u8 || mask
+        == 12u8 || mask == 13u8 || mask == 14u8 || mask == 15u8)) && (((mask & 8u8) != 0) <==> (mask
+        == 8u8 || mask == 9u8 || mask == 10u8 || mask == 11u8 || mask == 12u8 || mask == 13u8
+        || mask == 14u8 || mask == 15u8))) by (bit_vector)
+        requires
+            1 <= mask <= 15,
+    ;
+}
+
+proof fn lemma_ceil_div3_le_floor_div2(r: int)
+    requires
+        r >= 0,
+        r != 1,
+    ensures
+        (r + 2) / 3 <= r / 2,
+{
+    let q = r / 6;
+    let rem = r % 6;
+    assert(r == 6 * q + rem && 0 <= rem < 6);
+    if q == 0 {
+        assert(rem == 0 || rem == 2 || rem == 3 || rem == 4 || rem == 5);
+    } else {
+        assert(q >= 1);
+    }
+}
+
+proof fn lemma_tail_widths_reachable_sound(mask: u8, m: usize, rem: usize)
+    requires
+        1 <= mask <= 15,
+        spec_tail_widths_reachable(mask, m as nat, rem as nat),
+    ensures
+        spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+{
+    reveal(spec_tail_widths_reachable_formula);
+    lemma_mask_bits_props(mask);
+    let counts: [usize; 4] = choose|counts: [usize; 4]| #[trigger]
+        spec_valid_utf8_width_decomp(mask, m as nat, rem as nat, counts);
+    let c0 = counts[0];
+    let c1 = counts[1];
+    let c2 = counts[2];
+    let c3 = counts[3];
+    assert((c0 as nat) + (c1 as nat) + (c2 as nat) + (c3 as nat) == m as nat);
+    assert((c0 as nat) + 2 * (c1 as nat) + 3 * (c2 as nat) + 4 * (c3 as nat) == rem as nat);
+    let t_min = spec_mask_min_width(mask);
+    let t_max = spec_mask_max_width(mask);
+    lemma_mul_small_u128(m as u128, t_min as u128);
+    lemma_mul_small_u128(m as u128, t_max as u128);
+    assert((m as nat) * t_min <= (rem as nat) && (rem as nat) <= (m as nat) * t_max);
+    let d = ((rem as nat) - (m as nat) * t_min) as nat;
+    let span = ((m as nat) * t_max - (m as nat) * t_min) as nat;
+    if mask == 0b0101u8 {
+        assert(c1 == 0 && c3 == 0 && t_min == 1);
+        assert(d == 2 * (c2 as nat));
+    } else if mask == 0b1010u8 {
+        assert(c0 == 0 && c2 == 0 && t_min == 2);
+        assert(d == 2 * (c3 as nat));
+    } else if mask == 0b1001u8 {
+        assert(c1 == 0 && c2 == 0 && t_min == 1);
+        assert(d == 3 * (c3 as nat));
+    } else if mask == 0b1011u8 {
+        assert(c2 == 0 && t_min == 1 && t_max == 4);
+        assert(span - d == 3 * (c0 as nat) + 2 * (c1 as nat));
+    } else if mask == 0b1101u8 {
+        assert(c1 == 0 && t_min == 1 && t_max == 4);
+        assert(d == 2 * (c2 as nat) + 3 * (c3 as nat));
+    }
+}
+
+proof fn lemma_array4_valid(mask: u8, m: nat, rem: nat, counts: [usize; 4])
+    requires
+        1 <= mask <= 15,
+        (counts[0] as nat) + (counts[1] as nat) + (counts[2] as nat) + (counts[3] as nat) == m,
+        (counts[0] as nat) + 2 * (counts[1] as nat) + 3 * (counts[2] as nat) + 4 * (
+        counts[3] as nat) == rem,
+        counts[0] > 0 ==> (mask & 1u8) != 0,
+        counts[1] > 0 ==> (mask & 2u8) != 0,
+        counts[2] > 0 ==> (mask & 4u8) != 0,
+        counts[3] > 0 ==> (mask & 8u8) != 0,
+    ensures
+        spec_valid_utf8_width_decomp(mask, m, rem, counts),
+{
+    lemma_mask_bits_props(mask);
+    assert forall|i: int| 0 <= i < 4 && (#[trigger] counts[i]) > 0 implies ((mask >> (i as u8))
+        & 1u8) != 0 by {
+        if i == 0 {
+            assert(counts[0] > 0);
+        } else if i == 1 {
+            assert(counts[1] > 0);
+        } else if i == 2 {
+            assert(counts[2] > 0);
+        } else {
+            assert(i == 3 && counts[3] > 0);
+        }
+    };
+}
+
+proof fn lemma_witness_valid(
+    mask: u8,
+    m: usize,
+    rem: usize,
+    c0: usize,
+    c1: usize,
+    c2: usize,
+    c3: usize,
+)
+    requires
+        1 <= mask <= 15,
+        (c0 as nat) + (c1 as nat) + (c2 as nat) + (c3 as nat) == m as nat,
+        (c0 as nat) + 2 * (c1 as nat) + 3 * (c2 as nat) + 4 * (c3 as nat) == rem as nat,
+        c0 > 0 ==> (mask & 1u8) != 0,
+        c1 > 0 ==> (mask & 2u8) != 0,
+        c2 > 0 ==> (mask & 4u8) != 0,
+        c3 > 0 ==> (mask & 8u8) != 0,
+    ensures
+        spec_valid_utf8_width_decomp(mask, m as nat, rem as nat, [c0, c1, c2, c3]),
+        spec_tail_widths_reachable(mask, m as nat, rem as nat),
+{
+    lemma_mask_bits_props(mask);
+    let counts = [c0, c1, c2, c3];
+    assert forall|i: int| 0 <= i < 4 && (#[trigger] counts[i]) > 0 implies ((mask >> (i as u8))
+        & 1u8) != 0 by {
+        if i == 0 {
+            assert(counts[0] == c0);
+        } else if i == 1 {
+            assert(counts[1] == c1);
+        } else if i == 2 {
+            assert(counts[2] == c2);
+        } else {
+            assert(i == 3 && counts[3] == c3);
+        }
+    };
+    assert(spec_valid_utf8_width_decomp(mask, m as nat, rem as nat, [c0, c1, c2, c3]));
+}
+
+proof fn lemma_tail_widths_reachable_complete_ge3(mask: u8, m: usize, rem: usize)
+    requires
+        mask == 0b0111u8 || mask == 0b1011u8 || mask == 0b1101u8 || mask == 0b1110u8 || mask
+            == 0b1111u8,
+        spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+    ensures
+        spec_tail_widths_reachable(mask, m as nat, rem as nat),
+{
+    reveal(spec_tail_widths_reachable_formula);
+    lemma_mask_bits_props(mask);
+    let t_min = spec_mask_min_width(mask);
+    let t_max = spec_mask_max_width(mask);
+    let min_b = (m as nat) * t_min;
+    let max_b = (m as nat) * t_max;
+    let d = ((rem as nat) - min_b) as nat;
+    if mask == 0b0111u8 {
+        assert(d <= 2 * (m as nat));
+        if d <= m as nat {
+            lemma_witness_valid(
+                mask,
+                m,
+                rem,
+                ((m as nat) - d) as usize,
+                d as usize,
+                0usize,
+                0usize,
+            );
+        } else {
+            lemma_witness_valid(
+                mask,
+                m,
+                rem,
+                0usize,
+                (2 * (m as nat) - d) as usize,
+                (d - (m as nat)) as usize,
+                0usize,
+            );
+        }
+    } else if mask == 0b1110u8 {
+        assert(d <= 2 * (m as nat));
+        if d <= m as nat {
+            lemma_witness_valid(
+                mask,
+                m,
+                rem,
+                0usize,
+                ((m as nat) - d) as usize,
+                d as usize,
+                0usize,
+            );
+        } else {
+            lemma_witness_valid(
+                mask,
+                m,
+                rem,
+                0usize,
+                0usize,
+                (2 * (m as nat) - d) as usize,
+                (d - (m as nat)) as usize,
+            );
+        }
+    } else if mask == 0b1011u8 {
+        let r = (max_b - (rem as nat)) as nat;
+        assert(r != 1 && r <= 3 * (m as nat));
+        if r % 3 == 0 {
+            let c0 = (r / 3) as usize;
+            let c3 = ((m as nat) - (c0 as nat)) as usize;
+            lemma_witness_valid(mask, m, rem, c0, 0usize, 0usize, c3);
+        } else if r % 3 == 2 {
+            let c0 = ((r - 2) / 3) as usize;
+            let c3 = ((m as nat) - (c0 as nat) - 1) as usize;
+            lemma_witness_valid(mask, m, rem, c0, 1usize, 0usize, c3);
+        } else {
+            assert(r >= 4);
+            let c0 = ((r - 4) / 3) as usize;
+            let c3 = ((m as nat) - (c0 as nat) - 2) as usize;
+            lemma_witness_valid(mask, m, rem, c0, 2usize, 0usize, c3);
+        }
+    } else if mask == 0b1101u8 {
+        assert(d != 1 && d <= 3 * (m as nat));
+        if d % 3 == 0 {
+            let c3 = (d / 3) as usize;
+            let c0 = ((m as nat) - (c3 as nat)) as usize;
+            lemma_witness_valid(mask, m, rem, c0, 0usize, 0usize, c3);
+        } else if d % 3 == 2 {
+            let c3 = ((d - 2) / 3) as usize;
+            let c0 = ((m as nat) - (c3 as nat) - 1) as usize;
+            lemma_witness_valid(mask, m, rem, c0, 0usize, 1usize, c3);
+        } else {
+            assert(d >= 4);
+            let c3 = ((d - 4) / 3) as usize;
+            let c0 = ((m as nat) - (c3 as nat) - 2) as usize;
+            lemma_witness_valid(mask, m, rem, c0, 0usize, 2usize, c3);
+        }
+    } else {
+        assert(mask == 0b1111u8);
+        assert(d <= 3 * (m as nat));
+        if d <= m as nat {
+            lemma_witness_valid(
+                mask,
+                m,
+                rem,
+                ((m as nat) - d) as usize,
+                d as usize,
+                0usize,
+                0usize,
+            );
+        } else if d <= 2 * (m as nat) {
+            lemma_witness_valid(
+                mask,
+                m,
+                rem,
+                0usize,
+                (2 * (m as nat) - d) as usize,
+                (d - (m as nat)) as usize,
+                0usize,
+            );
+        } else {
+            lemma_witness_valid(
+                mask,
+                m,
+                rem,
+                0usize,
+                0usize,
+                (3 * (m as nat) - d) as usize,
+                (d - 2 * (m as nat)) as usize,
+            );
+        }
+    }
+}
+
+proof fn lemma_tail_widths_reachable_complete(mask: u8, m: usize, rem: usize)
+    requires
+        1 <= mask <= 15,
+        spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+    ensures
+        spec_tail_widths_reachable(mask, m as nat, rem as nat),
+{
+    if mask == 0b0111u8 || mask == 0b1011u8 || mask == 0b1101u8 || mask == 0b1110u8 || mask
+        == 0b1111u8 {
+        lemma_tail_widths_reachable_complete_ge3(mask, m, rem);
+        return;
+    }
+    reveal(spec_tail_widths_reachable_formula);
+    lemma_mask_bits_props(mask);
+    let t_min = spec_mask_min_width(mask);
+    let min_b = (m as nat) * t_min;
+    let d = ((rem as nat) - min_b) as nat;
+    if mask == 0b0001u8 {
+        lemma_witness_valid(mask, m, rem, m, 0usize, 0usize, 0usize);
+    } else if mask == 0b0010u8 {
+        lemma_witness_valid(mask, m, rem, 0usize, m, 0usize, 0usize);
+    } else if mask == 0b0100u8 {
+        lemma_witness_valid(mask, m, rem, 0usize, 0usize, m, 0usize);
+    } else if mask == 0b1000u8 {
+        lemma_witness_valid(mask, m, rem, 0usize, 0usize, 0usize, m);
+    } else if mask == 0b0011u8 {
+        assert(d <= m as nat);
+        lemma_witness_valid(mask, m, rem, ((m as nat) - d) as usize, d as usize, 0usize, 0usize);
+    } else if mask == 0b0110u8 {
+        assert(d <= m as nat);
+        lemma_witness_valid(mask, m, rem, 0usize, ((m as nat) - d) as usize, d as usize, 0usize);
+    } else if mask == 0b1100u8 {
+        assert(d <= m as nat);
+        lemma_witness_valid(mask, m, rem, 0usize, 0usize, ((m as nat) - d) as usize, d as usize);
+    } else if mask == 0b0101u8 {
+        assert(d <= 2 * (m as nat) && d % 2 == 0);
+        lemma_witness_valid(
+            mask,
+            m,
+            rem,
+            ((m as nat) - (d / 2)) as usize,
+            0usize,
+            (d / 2) as usize,
+            0usize,
+        );
+    } else if mask == 0b1010u8 {
+        assert(d <= 2 * (m as nat) && d % 2 == 0);
+        lemma_witness_valid(
+            mask,
+            m,
+            rem,
+            0usize,
+            ((m as nat) - (d / 2)) as usize,
+            0usize,
+            (d / 2) as usize,
+        );
+    } else {
+        assert(mask == 0b1001u8);
+        assert(d <= 3 * (m as nat) && d % 3 == 0);
+        lemma_witness_valid(
+            mask,
+            m,
+            rem,
+            ((m as nat) - (d / 3)) as usize,
+            0usize,
+            0usize,
+            (d / 3) as usize,
+        );
+    }
+}
+
+const fn mask_min_width(mask: u8) -> (w: usize)
+    requires
+        1 <= mask <= 15,
+    ensures
+        w as nat == spec_mask_min_width(mask),
+        1 <= w <= 4,
+{
+    if (mask & 1) != 0 {
+        1
+    } else if (mask & 2) != 0 {
+        2
+    } else if (mask & 4) != 0 {
+        3
+    } else {
+        4
+    }
+}
+
+const fn mask_max_width(mask: u8) -> (w: usize)
+    requires
+        1 <= mask <= 15,
+    ensures
+        w as nat == spec_mask_max_width(mask),
+        1 <= w <= 4,
+{
+    if (mask & 8) != 0 {
+        4
+    } else if (mask & 4) != 0 {
+        3
+    } else if (mask & 2) != 0 {
+        2
+    } else {
+        1
+    }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "Verus proves 4-bit popcount sum is bounded by 4 <= u8::MAX"
+)]
+const fn mask_popcount(mask: u8) -> (count: u8)
+    requires
+        1 <= mask <= 15,
+    ensures
+        count as nat == spec_mask_count(mask),
+        1 <= count <= 4,
+{
+    proof {
+        lemma_mask_bits_props(mask);
+        assert(((mask & 1u8) <= 1u8) && (((mask >> 1u8) & 1u8) <= 1u8) && (((mask >> 2u8) & 1u8)
+            <= 1u8) && (((mask >> 3u8) & 1u8) <= 1u8)) by (bit_vector);
+    }
+    (mask & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1) + ((mask >> 3) & 1)
+}
+
+proof fn lemma_mul_small_u128(x: u128, k: u128)
+    requires
+        x <= usize::MAX as u128,
+        1 <= k <= 4,
+    ensures
+        (x as int) * (k as int) <= u128::MAX as int,
+        k == 1 ==> (x as int) * (k as int) == x as int,
+        k == 2 ==> (x as int) * (k as int) == 2 * (x as int),
+        k == 3 ==> (x as int) * (k as int) == 3 * (x as int),
+        k == 4 ==> (x as int) * (k as int) == 4 * (x as int),
+{
+    assert((usize::MAX as int) <= (u64::MAX as int));
+    assert((x as int) * (k as int) <= 4 * (u64::MAX as int)) by (nonlinear_arith)
+        requires
+            0 <= x <= u64::MAX,
+            1 <= k <= 4,
+    ;
+    if k == 1 {
+        assert((x as int) * 1 == x as int) by (nonlinear_arith);
+    } else if k == 2 {
+        assert((x as int) * 2 == 2 * (x as int)) by (nonlinear_arith);
+    } else if k == 3 {
+        assert((x as int) * 3 == 3 * (x as int)) by (nonlinear_arith);
+    } else {
+        assert((x as int) * 4 == 4 * (x as int)) by (nonlinear_arith);
+    }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::integer_division_remainder_used,
+    clippy::manual_is_multiple_of,
+    reason = "Verus proves all u128 widening and arithmetic overflow-free for all m, rem: usize"
+)]
+const fn tail_widths_reachable(tail_mask: u8, m: usize, rem: usize) -> (ok: bool)
+    requires
+        1 <= tail_mask <= 15,
+    ensures
+        ok <==> spec_tail_widths_reachable(tail_mask, m as nat, rem as nat),
+{
+    let t_min = mask_min_width(tail_mask) as u128;
+    let t_max = mask_max_width(tail_mask) as u128;
+    let m_u = m as u128;
+    let rem_u = rem as u128;
+    proof {
+        lemma_mul_small_u128(m_u, t_min);
+        lemma_mul_small_u128(m_u, t_max);
+    }
+    let min_b = m_u * t_min;
+    let max_b = m_u * t_max;
     if rem_u < min_b || rem_u > max_b {
+        proof {
+            if spec_tail_widths_reachable(tail_mask, m as nat, rem as nat) {
+                lemma_tail_widths_reachable_sound(tail_mask, m, rem);
+                reveal(spec_tail_widths_reachable_formula);
+            }
+        }
         return false;
     }
-    let d = rem_u.checked_sub(min_b).expect("rem_u >= min_b");
-    let span = max_b.checked_sub(min_b).expect("max_b >= min_b");
-    match tail_mask {
-        0b0101 | 0b1010 => d.checked_rem(2) == Some(0),
-        0b1001 => d.checked_rem(3) == Some(0),
-        0b1011 => d.checked_add(1) != Some(span),
+    let d = rem_u - min_b;
+    let span = max_b - min_b;
+    let ok = match tail_mask {
+        0b0101 | 0b1010 => (d % 2) == 0,
+        0b1001 => (d % 3) == 0,
+        0b1011 => d + 1 != span,
         0b1101 => d != 1,
         _ => true,
+    };
+    proof {
+        reveal(spec_tail_widths_reachable_formula);
+        if ok {
+            lemma_tail_widths_reachable_complete(tail_mask, m, rem);
+        } else if spec_tail_widths_reachable(tail_mask, m as nat, rem as nat) {
+            lemma_tail_widths_reachable_sound(tail_mask, m, rem);
+        }
+    }
+    ok
+}
+
+proof fn lemma_div_by_1(n: int, d: int)
+    requires
+        d == 1,
+    ensures
+        n / d == n,
+{
+    assert(n / d == n) by (nonlinear_arith)
+        requires
+            d == 1,
+    ;
+}
+
+proof fn lemma_div_by_2(n: int, d: int)
+    requires
+        d == 2,
+    ensures
+        n / d == n / 2,
+{
+    assert(n / d == n / 2) by (nonlinear_arith)
+        requires
+            d == 2,
+    ;
+}
+
+proof fn lemma_div_by_3(n: int, d: int)
+    requires
+        d == 3,
+    ensures
+        n / d == n / 3,
+{
+    assert(n / d == n / 3) by (nonlinear_arith)
+        requires
+            d == 3,
+    ;
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "Verus proves b > 0 before division"
+)]
+const fn div_u128(a: u128, b: u128) -> (q: u128)
+    requires
+        b > 0,
+    ensures
+        q as int == (a as int) / (b as int),
+{
+    a / b
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "Verus proves b > 0 before division"
+)]
+const fn div_usize(a: usize, b: usize) -> (q: usize)
+    requires
+        b > 0,
+    ensures
+        q as int == (a as int) / (b as int),
+{
+    a / b
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division_remainder_used,
+    reason = "Verus proves b > 0 before remainder"
+)]
+const fn rem_usize(a: usize, b: usize) -> (r: usize)
+    requires
+        b > 0,
+    ensures
+        r < b,
+        r as nat == (a as nat) % (b as nat),
+{
+    a % b
+}
+
+/// Valid `(w, r_min, r_max, m, rem)` precondition for the 5 peel configurations
+/// reached by [`decompose_tail_widths`].
+#[verifier::opaque]
+pub open spec fn spec_peel_precond(w: nat, r_min: nat, r_max: nat, m: nat, rem: nat) -> bool {
+    (w == 4 && r_min == 1 && r_max == 3 && m <= rem && rem <= 4 * m) || (w == 3 && r_min == 1
+        && r_max == 2 && m <= rem && rem <= 3 * m) || (w == 4 && r_min == 2 && r_max == 3 && 2 * m
+        <= rem && rem <= 4 * m) || (w == 4 && r_min == 1 && r_max == 2 && m <= rem && rem <= 4 * m
+        && rem + 1 != 4 * m) || (w == 1 && r_min == 3 && r_max == 4 && m <= rem && rem <= 4 * m
+        && rem != m + 1)
+}
+
+proof fn lemma_peel_precond_basic(w: usize, r_min: usize, r_max: usize, m: usize, rem: usize)
+    requires
+        spec_peel_precond(w as nat, r_min as nat, r_max as nat, m as nat, rem as nat),
+    ensures
+        1 <= w <= 4,
+        1 <= r_min < r_max <= 4,
+        (w == 1) ==> (r_min == 3 && r_max == 4 && (m as nat) <= (rem as nat) && (rem as nat) <= 4
+            * (m as nat)),
+        (w != 1) ==> (r_max < w && (m as nat) * (r_min as nat) <= (rem as nat)),
+        (m as int) * (r_min as int) <= u128::MAX as int,
+        (m as int) * (r_max as int) <= u128::MAX as int,
+{
+    reveal(spec_peel_precond);
+    lemma_mul_small_u128(m as u128, r_min as u128);
+    lemma_mul_small_u128(m as u128, r_max as u128);
+}
+
+proof fn lemma_peel_bounds_w1(m: usize, rem: usize, c_lo_u: u128, c_hi_u: u128)
+    requires
+        spec_peel_precond(1, 3, 4, m as nat, rem as nat),
+        c_lo_u as int == (if 3 * (m as int) > (rem as int) {
+            (3 * (m as int) - (rem as int) + 1) / 2
+        } else {
+            0
+        }),
+        c_hi_u as int == (4 * (m as int) - (rem as int)) / 3,
+    ensures
+        c_lo_u <= c_hi_u,
+        c_hi_u <= m as u128,
+        c_hi_u - c_lo_u < usize::MAX as u128,
+{
+    reveal(spec_peel_precond);
+    if 3 * (m as int) > (rem as int) {
+        let d = (rem as int) - (m as int);
+        lemma_ceil_div3_le_floor_div2(d);
+        assert(c_lo_u as int == (m as int) - d / 2) by (nonlinear_arith)
+            requires
+                d == (rem as int) - (m as int),
+                3 * (m as int) > (rem as int),
+                c_lo_u as int == (3 * (m as int) - (rem as int) + 1) / 2,
+        ;
+        assert(c_hi_u as int == (m as int) - (d + 2) / 3) by (nonlinear_arith)
+            requires
+                d == (rem as int) - (m as int),
+                c_hi_u as int == (4 * (m as int) - (rem as int)) / 3,
+        ;
+    }
+    assert(c_lo_u <= c_hi_u && c_hi_u <= m as u128);
+    assert(c_hi_u - c_lo_u < usize::MAX as u128);
+}
+
+proof fn lemma_peel_bounds_hi(
+    w: usize,
+    r_min: usize,
+    r_max: usize,
+    m: usize,
+    rem: usize,
+    c_lo_u: u128,
+    c_hi_u: u128,
+)
+    requires
+        w != 1,
+        spec_peel_precond(w as nat, r_min as nat, r_max as nat, m as nat, rem as nat),
+        c_lo_u as int == (if (rem as int) > (m as int) * (r_max as int) {
+            ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                - r_max) as int)
+        } else {
+            0
+        }),
+        c_hi_u as int == ((rem as int) - (m as int) * (r_min as int)) / ((w - r_min) as int),
+    ensures
+        c_lo_u <= c_hi_u,
+        c_hi_u <= m as u128,
+        c_hi_u - c_lo_u < usize::MAX as u128,
+{
+    reveal(spec_peel_precond);
+    if w == 4 && r_min == 1 && r_max == 2 {
+        assert(c_hi_u as int == ((rem as int) - (m as int)) / 3) by (nonlinear_arith)
+            requires
+                w == 4 && r_min == 1 && r_max == 2,
+                c_hi_u as int == ((rem as int) - (m as int) * (r_min as int)) / ((w
+                    - r_min) as int),
+        ;
+        if (rem as int) > 2 * (m as int) {
+            let r = 4 * (m as int) - (rem as int);
+            lemma_ceil_div3_le_floor_div2(r);
+            assert(c_lo_u as int == (m as int) - r / 2) by (nonlinear_arith)
+                requires
+                    w == 4 && r_min == 1 && r_max == 2,
+                    r == 4 * (m as int) - (rem as int),
+                    (rem as int) > 2 * (m as int),
+                    c_lo_u as int == ((rem as int) - (m as int) * (r_max as int) + ((w
+                        - r_max) as int) - 1) / ((w - r_max) as int),
+            ;
+            assert(c_hi_u as int == (m as int) - (r + 2) / 3) by (nonlinear_arith)
+                requires
+                    r == 4 * (m as int) - (rem as int),
+                    c_hi_u as int == ((rem as int) - (m as int)) / 3,
+            ;
+        }
+    } else if w == 4 && r_min == 1 && r_max == 3 {
+        assert(c_lo_u <= c_hi_u && c_hi_u <= m as u128) by (nonlinear_arith)
+            requires
+                w == 4 && r_min == 1 && r_max == 3,
+                (m as int) <= (rem as int) <= 4 * (m as int),
+                c_lo_u as int == (if (rem as int) > (m as int) * (r_max as int) {
+                    ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                        - r_max) as int)
+                } else {
+                    0
+                }),
+                c_hi_u as int == ((rem as int) - (m as int) * (r_min as int)) / ((w
+                    - r_min) as int),
+        ;
+    } else if w == 3 && r_min == 1 && r_max == 2 {
+        assert(c_lo_u <= c_hi_u && c_hi_u <= m as u128) by (nonlinear_arith)
+            requires
+                w == 3 && r_min == 1 && r_max == 2,
+                (m as int) <= (rem as int) <= 3 * (m as int),
+                c_lo_u as int == (if (rem as int) > (m as int) * (r_max as int) {
+                    ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                        - r_max) as int)
+                } else {
+                    0
+                }),
+                c_hi_u as int == ((rem as int) - (m as int) * (r_min as int)) / ((w
+                    - r_min) as int),
+        ;
+    } else {
+        assert(c_lo_u <= c_hi_u && c_hi_u <= m as u128) by (nonlinear_arith)
+            requires
+                w == 4 && r_min == 2 && r_max == 3,
+                2 * (m as int) <= (rem as int) <= 4 * (m as int),
+                c_lo_u as int == (if (rem as int) > (m as int) * (r_max as int) {
+                    ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                        - r_max) as int)
+                } else {
+                    0
+                }),
+                c_hi_u as int == ((rem as int) - (m as int) * (r_min as int)) / ((w
+                    - r_min) as int),
+        ;
+    }
+    assert(c_lo_u <= c_hi_u && c_hi_u <= m as u128);
+    assert(c_hi_u - c_lo_u < usize::MAX as u128);
+}
+
+proof fn lemma_peel_res_valid(
+    w: usize,
+    r_min: usize,
+    r_max: usize,
+    m: usize,
+    rem: usize,
+    c_lo_u: u128,
+    c_hi_u: u128,
+    res: usize,
+)
+    requires
+        spec_peel_precond(w as nat, r_min as nat, r_max as nat, m as nat, rem as nat),
+        w == 1 ==> (c_lo_u as int == (if 3 * (m as int) > (rem as int) {
+            (3 * (m as int) - (rem as int) + 1) / 2
+        } else {
+            0
+        }) && c_hi_u as int == (4 * (m as int) - (rem as int)) / 3),
+        w != 1 ==> (c_lo_u as int == (if (rem as int) > (m as int) * (r_max as int) {
+            ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                - r_max) as int)
+        } else {
+            0
+        }) && c_hi_u as int == ((rem as int) - (m as int) * (r_min as int)) / ((w - r_min) as int)),
+        c_lo_u <= res as u128 <= c_hi_u <= m as u128,
+    ensures
+        res <= m,
+        (res as nat) * (w as nat) <= rem as nat,
+        ((m - res) as nat) * (r_min as nat) <= ((rem as nat) - (res as nat) * (w as nat)),
+        ((rem as nat) - (res as nat) * (w as nat)) <= ((m - res) as nat) * (r_max as nat),
+{
+    reveal(spec_peel_precond);
+    if w == 1 {
+        assert((res as int) * (w as int) <= (rem as int) && ((m - res) as int) * (r_min as int) <= (
+        (rem as int) - (res as int) * (w as int)) && ((rem as int) - (res as int) * (w as int)) <= (
+        (m - res) as int) * (r_max as int)) by (nonlinear_arith)
+            requires
+                w == 1 && r_min == 3 && r_max == 4,
+                (m as int) <= (rem as int) <= 4 * (m as int),
+                c_lo_u as int == (if 3 * (m as int) > (rem as int) {
+                    (3 * (m as int) - (rem as int) + 1) / 2
+                } else {
+                    0
+                }),
+                c_hi_u as int == (4 * (m as int) - (rem as int)) / 3,
+                c_lo_u <= res as u128 <= c_hi_u <= m as u128,
+        ;
+    } else {
+        assert((res as int) * (w as int) <= (rem as int) && ((m - res) as int) * (r_min as int) <= (
+        (rem as int) - (res as int) * (w as int)) && ((rem as int) - (res as int) * (w as int)) <= (
+        (m - res) as int) * (r_max as int)) by (nonlinear_arith)
+            requires
+                1 <= r_min < r_max < w <= 4,
+                (m as int) * (r_min as int) <= (rem as int) <= (m as int) * (w as int),
+                c_lo_u as int == (if (rem as int) > (m as int) * (r_max as int) {
+                    ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                        - r_max) as int)
+                } else {
+                    0
+                }),
+                c_hi_u as int == ((rem as int) - (m as int) * (r_min as int)) / ((w
+                    - r_min) as int),
+                c_lo_u <= res as u128 <= c_hi_u <= m as u128,
+        ;
     }
 }
+
+proof fn lemma_peel_matches_spec(
+    w: usize,
+    r_min: usize,
+    r_max: usize,
+    m: usize,
+    rem: usize,
+    seed: usize,
+    c_lo: usize,
+    c_hi: usize,
+    res: usize,
+)
+    requires
+        spec_peel_precond(w as nat, r_min as nat, r_max as nat, m as nat, rem as nat),
+        w == 1 ==> (c_lo as int == (if 3 * (m as int) > (rem as int) {
+            (3 * (m as int) - (rem as int) + 1) / 2
+        } else {
+            0
+        }) && c_hi as int == (4 * (m as int) - (rem as int)) / 3),
+        w != 1 ==> (c_lo as int == (if (rem as int) > (m as int) * (r_max as int) {
+            ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                - r_max) as int)
+        } else {
+            0
+        }) && c_hi as int == ((rem as int) - (m as int) * (r_min as int)) / ((w - r_min) as int)),
+        c_lo <= c_hi,
+        c_hi - c_lo < usize::MAX,
+        res as nat == (c_lo as nat) + ((seed as nat) % (((c_hi - c_lo) + 1) as nat)),
+    ensures
+        res as nat == spec_peel_width_count(
+            w as nat,
+            r_min as nat,
+            r_max as nat,
+            m as nat,
+            rem as nat,
+            seed as nat,
+        ),
+{
+    reveal(spec_peel_precond);
+    reveal(spec_peel_width_count);
+    if w == 1 {
+        let m_min = (m as nat) * (r_min as nat);
+        let lo_num: nat = if m_min > (rem as nat) {
+            (m_min - (rem as nat)) as nat
+        } else {
+            0
+        };
+        let lo_den: nat = (r_min - w) as nat;
+        let hi_num: nat = ((m as nat) * (r_max as nat) - (rem as nat)) as nat;
+        let hi_den: nat = (r_max - w) as nat;
+        assert((((lo_num + lo_den - 1) as nat) / lo_den) == c_lo as nat) by (nonlinear_arith)
+            requires
+                w == 1 && r_min == 3 && r_max == 4,
+                m_min == (m as nat) * (r_min as nat),
+                lo_num == if m_min > (rem as nat) {
+                    (m_min - (rem as nat)) as nat
+                } else {
+                    0
+                },
+                lo_den == (r_min - w) as nat,
+                c_lo as int == (if 3 * (m as int) > (rem as int) {
+                    (3 * (m as int) - (rem as int) + 1) / 2
+                } else {
+                    0
+                }),
+        ;
+        assert((hi_num / hi_den) == c_hi as nat) by (nonlinear_arith)
+            requires
+                w == 1 && r_min == 3 && r_max == 4,
+                hi_num == ((m as nat) * (r_max as nat) - (rem as nat)) as nat,
+                hi_den == (r_max - w) as nat,
+                c_hi as int == (4 * (m as int) - (rem as int)) / 3,
+        ;
+    } else {
+        let m_max = (m as nat) * (r_max as nat);
+        let lo_num: nat = if (rem as nat) > m_max {
+            ((rem as nat) - m_max) as nat
+        } else {
+            0
+        };
+        let lo_den: nat = (w - r_max) as nat;
+        assert((((lo_num + lo_den - 1) as nat) / lo_den) == c_lo as nat) by (nonlinear_arith)
+            requires
+                1 <= r_min < r_max < w <= 4,
+                m_max == (m as nat) * (r_max as nat),
+                lo_num == if (rem as nat) > m_max {
+                    ((rem as nat) - m_max) as nat
+                } else {
+                    0
+                },
+                lo_den == (w - r_max) as nat,
+                c_lo as int == (if (rem as int) > (m as int) * (r_max as int) {
+                    ((rem as int) - (m as int) * (r_max as int) + ((w - r_max) as int) - 1) / ((w
+                        - r_max) as int)
+                } else {
+                    0
+                }),
+        ;
+    }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    reason = "Verus proves all u128/usize arithmetic and casts overflow-free and exact"
+)]
+const fn peel_width_count(
+    w: usize,
+    r_min: usize,
+    r_max: usize,
+    m: usize,
+    rem: usize,
+    seed: usize,
+) -> (c: usize)
+    requires
+        spec_peel_precond(w as nat, r_min as nat, r_max as nat, m as nat, rem as nat),
+    ensures
+        c as nat == spec_peel_width_count(
+            w as nat,
+            r_min as nat,
+            r_max as nat,
+            m as nat,
+            rem as nat,
+            seed as nat,
+        ),
+        c <= m,
+        (c as nat) * (w as nat) <= rem as nat,
+        ((m - c) as nat) * (r_min as nat) <= ((rem as nat) - (c as nat) * (w as nat)),
+        ((rem as nat) - (c as nat) * (w as nat)) <= ((m - c) as nat) * (r_max as nat),
+{
+    proof {
+        lemma_peel_precond_basic(w, r_min, r_max, m, rem);
+    }
+    let w_u = w as u128;
+    let r_min_u = r_min as u128;
+    let r_max_u = r_max as u128;
+    let m_u = m as u128;
+    let rem_u = rem as u128;
+    let (c_lo_u, c_hi_u) = if w == 1 {
+        let m_min = m_u * r_min_u;
+        let lo_den = r_min_u - w_u;
+        let hi_num = m_u * r_max_u - rem_u;
+        let hi_den = r_max_u - w_u;
+        let lo_v = if m_min > rem_u {
+            div_u128((m_min - rem_u) - 1, lo_den) + 1
+        } else {
+            0
+        };
+        let hi_v = div_u128(hi_num, hi_den);
+        proof {
+            if m_min > rem_u {
+                lemma_div_by_2((m_min as int) - (rem_u as int) - 1, lo_den as int);
+                assert(((m_min as int) - (rem_u as int) - 1) / 2 + 1 == ((m_min as int) - (
+                rem_u as int) + 1) / 2) by (nonlinear_arith)
+                    requires
+                        m_min > rem_u,
+                ;
+            }
+            lemma_div_by_3(hi_num as int, hi_den as int);
+            lemma_peel_bounds_w1(m, rem, lo_v, hi_v);
+        }
+        (lo_v, hi_v)
+    } else {
+        let m_max = m_u * r_max_u;
+        let lo_den = w_u - r_max_u;
+        let hi_num = rem_u - m_u * r_min_u;
+        let hi_den = w_u - r_min_u;
+        let lo_v = if rem_u > m_max {
+            div_u128((rem_u - m_max) - 1, lo_den) + 1
+        } else {
+            0
+        };
+        let hi_v = div_u128(hi_num, hi_den);
+        proof {
+            if rem_u > m_max {
+                if lo_den == 1 {
+                    lemma_div_by_1((rem_u as int) - (m_max as int) - 1, lo_den as int);
+                } else {
+                    lemma_div_by_2((rem_u as int) - (m_max as int) - 1, lo_den as int);
+                }
+                assert(((rem_u as int) - (m_max as int) - 1) / (lo_den as int) + 1 == ((
+                rem_u as int) - (m_max as int) + (lo_den as int) - 1) / (lo_den as int))
+                    by (nonlinear_arith)
+                    requires
+                        rem_u > m_max,
+                        lo_den == 1 || lo_den == 2,
+                ;
+            }
+            lemma_peel_bounds_hi(w, r_min, r_max, m, rem, lo_v, hi_v);
+        }
+        (lo_v, hi_v)
+    };
+    let c_lo = c_lo_u as usize;
+    let c_hi = c_hi_u as usize;
+    let len = (c_hi - c_lo) + 1;
+    let offset = rem_usize(seed, len);
+    let res = c_lo + offset;
+    proof {
+        assert(c_lo <= res && res <= c_hi);
+        lemma_peel_res_valid(w, r_min, r_max, m, rem, c_lo_u, c_hi_u, res);
+        lemma_peel_matches_spec(w, r_min, r_max, m, rem, seed, c_lo, c_hi, res);
+    }
+    res
+}
+
+proof fn lemma_peel_mask_step(
+    orig_mask: u8,
+    mask: u8,
+    w_idx: usize,
+    bit: u8,
+    rest: u8,
+    m: usize,
+    rem: usize,
+)
+    requires
+        1 <= orig_mask <= 15,
+        1 <= mask <= 15,
+        (mask & !orig_mask) == 0u8,
+        spec_mask_count(mask) >= 3,
+        spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+        w_idx as nat == (if mask == 0b1101u8 {
+            1nat
+        } else {
+            spec_mask_max_width(mask)
+        }) - 1,
+        bit == (1u8 << (w_idx as u8)),
+        rest == (mask & !bit),
+    ensures
+        1 <= rest <= 15,
+        spec_mask_count(rest) + 1 == spec_mask_count(mask),
+        (rest & !orig_mask) == 0u8,
+        spec_peel_precond(
+            (w_idx + 1) as nat,
+            spec_mask_min_width(rest),
+            spec_mask_max_width(rest),
+            m as nat,
+            rem as nat,
+        ),
+        rest == 0b0011u8 || rest == 0b0110u8 || rest == 0b1100u8 || rest == 0b0111u8,
+        ((mask & 1u8) == 0 ==> (rest & 1u8) == 0),
+        ((mask & 2u8) == 0 ==> (rest & 2u8) == 0),
+        ((mask & 4u8) == 0 ==> (rest & 4u8) == 0),
+        ((mask & 8u8) == 0 ==> (rest & 8u8) == 0),
+        w_idx == 0 ==> ((orig_mask & 1u8) != 0 && (mask & 1u8) != 0 && (rest & 1u8) == 0),
+        w_idx == 1 ==> ((orig_mask & 2u8) != 0 && (mask & 2u8) != 0 && (rest & 2u8) == 0),
+        w_idx == 2 ==> ((orig_mask & 4u8) != 0 && (mask & 4u8) != 0 && (rest & 4u8) == 0),
+        w_idx == 3 ==> ((orig_mask & 8u8) != 0 && (mask & 8u8) != 0 && (rest & 8u8) == 0),
+{
+    reveal(spec_peel_precond);
+    reveal(spec_tail_widths_reachable_formula);
+    lemma_mask_bits_props(mask);
+    assert(mask == 0b0111u8 || mask == 0b1011u8 || mask == 0b1101u8 || mask == 0b1110u8 || mask
+        == 0b1111u8);
+    let wu = w_idx as u8;
+    assert((mask == 0b0111u8 ==> wu == 2u8 && bit == 4u8 && rest == 0b0011u8) && (mask == 0b1011u8
+        ==> wu == 3u8 && bit == 8u8 && rest == 0b0011u8) && (mask == 0b1101u8 ==> wu == 0u8 && bit
+        == 1u8 && rest == 0b1100u8) && (mask == 0b1110u8 ==> wu == 3u8 && bit == 8u8 && rest
+        == 0b0110u8) && (mask == 0b1111u8 ==> wu == 3u8 && bit == 8u8 && rest == 0b0111u8))
+        by (bit_vector)
+        requires
+            (mask == 0b0111u8 && wu == 2u8) || (mask == 0b1011u8 && wu == 3u8) || (mask == 0b1101u8
+                && wu == 0u8) || (mask == 0b1110u8 && wu == 3u8) || (mask == 0b1111u8 && wu == 3u8),
+            bit == (1u8 << wu),
+            rest == (mask & !bit),
+    ;
+    lemma_mask_bits_props(rest);
+    assert(((rest & !orig_mask) == 0u8) && ((mask & 1u8) == 0 ==> (rest & 1u8) == 0) && ((mask
+        & 2u8) == 0 ==> (rest & 2u8) == 0) && ((mask & 4u8) == 0 ==> (rest & 4u8) == 0) && ((mask
+        & 8u8) == 0 ==> (rest & 8u8) == 0) && ((orig_mask & 1u8) == 0 ==> (mask & 1u8) == 0) && ((
+    orig_mask & 2u8) == 0 ==> (mask & 2u8) == 0) && ((orig_mask & 4u8) == 0 ==> (mask & 4u8) == 0)
+        && ((orig_mask & 8u8) == 0 ==> (mask & 8u8) == 0)) by (bit_vector)
+        requires
+            (mask & !orig_mask) == 0u8,
+            rest == (mask & !bit),
+    ;
+}
+
+proof fn lemma_mask_subset_bits(orig_mask: u8, mask: u8)
+    requires
+        1 <= orig_mask <= 15,
+        1 <= mask <= 15,
+        (mask & !orig_mask) == 0u8,
+    ensures
+        spec_mask_min_width(mask) <= spec_mask_max_width(mask),
+        ((orig_mask & 1u8) == 0 ==> (mask & 1u8) == 0),
+        ((orig_mask & 2u8) == 0 ==> (mask & 2u8) == 0),
+        ((orig_mask & 4u8) == 0 ==> (mask & 4u8) == 0),
+        ((orig_mask & 8u8) == 0 ==> (mask & 8u8) == 0),
+        spec_mask_min_width(mask) == 1 ==> (mask & 1u8) != 0 && (orig_mask & 1u8) != 0,
+        spec_mask_min_width(mask) == 2 ==> (mask & 2u8) != 0 && (orig_mask & 2u8) != 0,
+        spec_mask_min_width(mask) == 3 ==> (mask & 4u8) != 0 && (orig_mask & 4u8) != 0,
+        spec_mask_min_width(mask) == 4 ==> (mask & 8u8) != 0 && (orig_mask & 8u8) != 0,
+        spec_mask_max_width(mask) == 1 ==> (mask & 1u8) != 0 && (orig_mask & 1u8) != 0,
+        spec_mask_max_width(mask) == 2 ==> (mask & 2u8) != 0 && (orig_mask & 2u8) != 0,
+        spec_mask_max_width(mask) == 3 ==> (mask & 4u8) != 0 && (orig_mask & 4u8) != 0,
+        spec_mask_max_width(mask) == 4 ==> (mask & 8u8) != 0 && (orig_mask & 8u8) != 0,
+{
+    lemma_mask_bits_props(mask);
+    assert(((orig_mask & 1u8) == 0 ==> (mask & 1u8) == 0) && ((orig_mask & 2u8) == 0 ==> (mask
+        & 2u8) == 0) && ((orig_mask & 4u8) == 0 ==> (mask & 4u8) == 0) && ((orig_mask & 8u8) == 0
+        ==> (mask & 8u8) == 0)) by (bit_vector)
+        requires
+            (mask & !orig_mask) == 0u8,
+    ;
+}
+
+proof fn lemma_peel_rest_formula(rest: u8, next_m: usize, next_rem: usize)
+    requires
+        rest == 0b0011u8 || rest == 0b0110u8 || rest == 0b1100u8 || rest == 0b0111u8,
+        (next_m as nat) * spec_mask_min_width(rest) <= next_rem as nat,
+        (next_rem as nat) <= (next_m as nat) * spec_mask_max_width(rest),
+    ensures
+        spec_tail_widths_reachable_formula(rest, next_m as nat, next_rem as nat),
+{
+    reveal(spec_tail_widths_reachable_formula);
+}
+
+proof fn lemma_single_width_exact(mask: u8, m: usize, rem: usize, lo_w: usize)
+    requires
+        1 <= mask <= 15,
+        lo_w as nat == spec_mask_min_width(mask),
+        lo_w as nat == spec_mask_max_width(mask),
+        spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+    ensures
+        (rem as nat) == (m as nat) * (lo_w as nat),
+{
+    reveal(spec_tail_widths_reachable_formula);
+}
+
+proof fn lemma_two_width_exact(mask: u8, m: usize, rem: usize, lo_w: usize, hi_w: usize)
+    requires
+        1 <= mask <= 15,
+        spec_mask_count(mask) < 3,
+        lo_w as nat == spec_mask_min_width(mask),
+        hi_w as nat == spec_mask_max_width(mask),
+        lo_w < hi_w,
+        spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+    ensures
+        (m as nat) * (lo_w as nat) <= rem as nat,
+        (rem as nat) <= (m as nat) * (hi_w as nat),
+        ({
+            let diff = (hi_w - lo_w) as nat;
+            let c_hi = (((rem as nat) - (m as nat) * (lo_w as nat)) as nat) / diff;
+            c_hi <= m as nat && ((m as nat) - c_hi) * (lo_w as nat) + c_hi * (hi_w as nat)
+                == rem as nat
+        }),
+{
+    reveal(spec_tail_widths_reachable_formula);
+    lemma_mask_bits_props(mask);
+    assert(mask == 0b0011u8 || mask == 0b0101u8 || mask == 0b0110u8 || mask == 0b1001u8 || mask
+        == 0b1010u8 || mask == 0b1100u8);
+    let diff = (hi_w - lo_w) as nat;
+    let d = ((rem as nat) - (m as nat) * (lo_w as nat)) as nat;
+    assert(d % diff == 0);
+    assert(d / diff <= m as nat && ((m as nat) - (d / diff)) * (lo_w as nat) + (d / diff) * (
+    hi_w as nat) == rem as nat) by (nonlinear_arith)
+        requires
+            1 <= lo_w < hi_w <= 4,
+            diff == (hi_w - lo_w) as nat,
+            (m as nat) * (lo_w as nat) <= rem as nat,
+            (rem as nat) <= (m as nat) * (hi_w as nat),
+            d == ((rem as nat) - (m as nat) * (lo_w as nat)) as nat,
+            d % diff == 0,
+    ;
+}
+
+proof fn lemma_decompose_acc_step(
+    mask: u8,
+    m: nat,
+    rem: nat,
+    seeds: [usize; 2],
+    seed_idx: nat,
+    c0: usize,
+    c1: usize,
+    c2: usize,
+    c3: usize,
+    w: nat,
+    rest: u8,
+    c: usize,
+)
+    requires
+        1 <= mask <= 15,
+        spec_mask_count(mask) >= 3,
+        seed_idx < 2,
+        w == if mask == 0b1101u8 {
+            1nat
+        } else {
+            spec_mask_max_width(mask)
+        },
+        rest == (mask & !(1u8 << ((w - 1) as u8))),
+        c as nat == spec_peel_width_count(
+            w,
+            spec_mask_min_width(rest),
+            spec_mask_max_width(rest),
+            m,
+            rem,
+            seeds[seed_idx as int] as nat,
+        ),
+    ensures
+        spec_decompose_tail_widths_acc(mask, m, rem, seeds, seed_idx, c0, c1, c2, c3)
+            == spec_decompose_tail_widths_acc(
+            rest,
+            (m - (c as nat)) as nat,
+            (rem - (c as nat) * w) as nat,
+            seeds,
+            seed_idx + 1,
+            if w == 1 {
+                c
+            } else {
+                c0
+            },
+            if w == 2 {
+                c
+            } else {
+                c1
+            },
+            if w == 3 {
+                c
+            } else {
+                c2
+            },
+            if w == 4 {
+                c
+            } else {
+                c3
+            },
+        ),
+{
+    reveal_with_fuel(spec_decompose_tail_widths_acc, 1);
+}
+
+proof fn lemma_decompose_acc_base_single(
+    mask: u8,
+    m: usize,
+    rem: nat,
+    seeds: [usize; 2],
+    seed_idx: nat,
+    c0: usize,
+    c1: usize,
+    c2: usize,
+    c3: usize,
+)
+    requires
+        1 <= mask <= 15,
+        spec_mask_count(mask) < 3,
+        spec_mask_min_width(mask) == spec_mask_max_width(mask),
+    ensures
+        ({
+            let lo_w = spec_mask_min_width(mask);
+            spec_decompose_tail_widths_acc(mask, m as nat, rem, seeds, seed_idx, c0, c1, c2, c3)
+                == (
+                if lo_w == 1 {
+                    m
+                } else {
+                    c0
+                },
+                if lo_w == 2 {
+                    m
+                } else {
+                    c1
+                },
+                if lo_w == 3 {
+                    m
+                } else {
+                    c2
+                },
+                if lo_w == 4 {
+                    m
+                } else {
+                    c3
+                },
+            )
+        }),
+{
+    reveal_with_fuel(spec_decompose_tail_widths_acc, 1);
+}
+
+proof fn lemma_decompose_acc_base_pair(
+    mask: u8,
+    m: usize,
+    rem: usize,
+    seeds: [usize; 2],
+    seed_idx: nat,
+    c0: usize,
+    c1: usize,
+    c2: usize,
+    c3: usize,
+    c_lo: usize,
+    c_hi: usize,
+)
+    requires
+        1 <= mask <= 15,
+        spec_mask_count(mask) < 3,
+        spec_mask_min_width(mask) < spec_mask_max_width(mask),
+        c_hi as nat == (((rem as nat) - (m as nat) * spec_mask_min_width(mask)) as nat) / ((
+        spec_mask_max_width(mask) - spec_mask_min_width(mask)) as nat),
+        c_lo as nat == (m as nat) - (c_hi as nat),
+    ensures
+        ({
+            let lo_w = spec_mask_min_width(mask);
+            let hi_w = spec_mask_max_width(mask);
+            spec_decompose_tail_widths_acc(
+                mask,
+                m as nat,
+                rem as nat,
+                seeds,
+                seed_idx,
+                c0,
+                c1,
+                c2,
+                c3,
+            ) == (
+                if lo_w == 1 {
+                    c_lo
+                } else if hi_w == 1 {
+                    c_hi
+                } else {
+                    c0
+                },
+                if lo_w == 2 {
+                    c_lo
+                } else if hi_w == 2 {
+                    c_hi
+                } else {
+                    c1
+                },
+                if lo_w == 3 {
+                    c_lo
+                } else if hi_w == 3 {
+                    c_hi
+                } else {
+                    c2
+                },
+                if lo_w == 4 {
+                    c_lo
+                } else if hi_w == 4 {
+                    c_hi
+                } else {
+                    c3
+                },
+            )
+        }),
+{
+    reveal_with_fuel(spec_decompose_tail_widths_acc, 1);
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves idx < 4 before indexing the 4-element width-count array"
+)]
+const fn set_width_count(counts: &mut [usize; 4], idx: usize, val: usize)
+    requires
+        idx < 4,
+    ensures
+        final(counts)[0] == if idx == 0 {
+            val
+        } else {
+            old(counts)[0]
+        },
+        final(counts)[1] == if idx == 1 {
+            val
+        } else {
+            old(counts)[1]
+        },
+        final(counts)[2] == if idx == 2 {
+            val
+        } else {
+            old(counts)[2]
+        },
+        final(counts)[3] == if idx == 3 {
+            val
+        } else {
+            old(counts)[3]
+        },
+{
+    counts[idx] = val;
+}
+
+proof fn lemma_single_width_sums(
+    orig_mask: u8,
+    mask: u8,
+    orig_m: nat,
+    orig_rem: nat,
+    m: usize,
+    rem: usize,
+    lo_w: usize,
+    prev_c0: usize,
+    prev_c1: usize,
+    prev_c2: usize,
+    prev_c3: usize,
+    c0: usize,
+    c1: usize,
+    c2: usize,
+    c3: usize,
+)
+    requires
+        1 <= orig_mask <= 15,
+        1 <= mask <= 15,
+        (mask & !orig_mask) == 0u8,
+        1 <= lo_w <= 4,
+        lo_w as nat == spec_mask_min_width(mask),
+        lo_w as nat == spec_mask_max_width(mask),
+        (rem as nat) == (m as nat) * (lo_w as nat),
+        (prev_c0 as nat) + (prev_c1 as nat) + (prev_c2 as nat) + (prev_c3 as nat) + (m as nat)
+            == orig_m,
+        (prev_c0 as nat) + 2 * (prev_c1 as nat) + 3 * (prev_c2 as nat) + 4 * (prev_c3 as nat) + (
+        rem as nat) == orig_rem,
+        prev_c0 > 0 ==> ((orig_mask & 1u8) != 0 && (mask & 1u8) == 0),
+        prev_c1 > 0 ==> ((orig_mask & 2u8) != 0 && (mask & 2u8) == 0),
+        prev_c2 > 0 ==> ((orig_mask & 4u8) != 0 && (mask & 4u8) == 0),
+        prev_c3 > 0 ==> ((orig_mask & 8u8) != 0 && (mask & 8u8) == 0),
+        c0 == if lo_w == 1 {
+            m
+        } else {
+            prev_c0
+        },
+        c1 == if lo_w == 2 {
+            m
+        } else {
+            prev_c1
+        },
+        c2 == if lo_w == 3 {
+            m
+        } else {
+            prev_c2
+        },
+        c3 == if lo_w == 4 {
+            m
+        } else {
+            prev_c3
+        },
+    ensures
+        (c0 as nat) + (c1 as nat) + (c2 as nat) + (c3 as nat) == orig_m,
+        (c0 as nat) + 2 * (c1 as nat) + 3 * (c2 as nat) + 4 * (c3 as nat) == orig_rem,
+        c0 > 0 ==> (orig_mask & 1u8) != 0,
+        c1 > 0 ==> (orig_mask & 2u8) != 0,
+        c2 > 0 ==> (orig_mask & 4u8) != 0,
+        c3 > 0 ==> (orig_mask & 8u8) != 0,
+{
+    lemma_mask_subset_bits(orig_mask, mask);
+    lemma_mul_small_u128(m as u128, lo_w as u128);
+}
+
+proof fn lemma_two_width_sums(
+    orig_mask: u8,
+    mask: u8,
+    orig_m: nat,
+    orig_rem: nat,
+    m: usize,
+    rem: usize,
+    lo_w: usize,
+    hi_w: usize,
+    c_lo: usize,
+    c_hi: usize,
+    prev_c0: usize,
+    prev_c1: usize,
+    prev_c2: usize,
+    prev_c3: usize,
+    c0: usize,
+    c1: usize,
+    c2: usize,
+    c3: usize,
+)
+    requires
+        1 <= orig_mask <= 15,
+        1 <= mask <= 15,
+        (mask & !orig_mask) == 0u8,
+        1 <= lo_w < hi_w <= 4,
+        lo_w as nat == spec_mask_min_width(mask),
+        hi_w as nat == spec_mask_max_width(mask),
+        (c_lo as nat) + (c_hi as nat) == m as nat,
+        (c_lo as nat) * (lo_w as nat) + (c_hi as nat) * (hi_w as nat) == rem as nat,
+        (prev_c0 as nat) + (prev_c1 as nat) + (prev_c2 as nat) + (prev_c3 as nat) + (m as nat)
+            == orig_m,
+        (prev_c0 as nat) + 2 * (prev_c1 as nat) + 3 * (prev_c2 as nat) + 4 * (prev_c3 as nat) + (
+        rem as nat) == orig_rem,
+        prev_c0 > 0 ==> ((orig_mask & 1u8) != 0 && (mask & 1u8) == 0),
+        prev_c1 > 0 ==> ((orig_mask & 2u8) != 0 && (mask & 2u8) == 0),
+        prev_c2 > 0 ==> ((orig_mask & 4u8) != 0 && (mask & 4u8) == 0),
+        prev_c3 > 0 ==> ((orig_mask & 8u8) != 0 && (mask & 8u8) == 0),
+        c0 == if hi_w == 1 {
+            c_hi
+        } else if lo_w == 1 {
+            c_lo
+        } else {
+            prev_c0
+        },
+        c1 == if hi_w == 2 {
+            c_hi
+        } else if lo_w == 2 {
+            c_lo
+        } else {
+            prev_c1
+        },
+        c2 == if hi_w == 3 {
+            c_hi
+        } else if lo_w == 3 {
+            c_lo
+        } else {
+            prev_c2
+        },
+        c3 == if hi_w == 4 {
+            c_hi
+        } else if lo_w == 4 {
+            c_lo
+        } else {
+            prev_c3
+        },
+    ensures
+        (c0 as nat) + (c1 as nat) + (c2 as nat) + (c3 as nat) == orig_m,
+        (c0 as nat) + 2 * (c1 as nat) + 3 * (c2 as nat) + 4 * (c3 as nat) == orig_rem,
+        c0 > 0 ==> (orig_mask & 1u8) != 0,
+        c1 > 0 ==> (orig_mask & 2u8) != 0,
+        c2 > 0 ==> (orig_mask & 4u8) != 0,
+        c3 > 0 ==> (orig_mask & 8u8) != 0,
+{
+    lemma_mask_subset_bits(orig_mask, mask);
+    lemma_mul_small_u128(c_lo as u128, lo_w as u128);
+    lemma_mul_small_u128(c_hi as u128, hi_w as u128);
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::branches_sharing_code,
+    clippy::semicolon_if_nothing_returned,
+    clippy::too_many_arguments,
+    reason = "Verus proves arithmetic overflow-free, erases Ghost(...) parameters, and formats proof blocks without trailing semicolons"
+)]
+const fn finish_tail_widths(
+    counts: &mut [usize; 4],
+    mask: u8,
+    m: usize,
+    rem: usize,
+    Ghost(orig_mask): Ghost<u8>,
+    Ghost(orig_m): Ghost<nat>,
+    Ghost(orig_rem): Ghost<nat>,
+    Ghost(seeds): Ghost<[usize; 2]>,
+    Ghost(seed_idx): Ghost<nat>,
+)
+    requires
+        1 <= orig_mask <= 15,
+        1 <= mask <= 15,
+        (mask & !orig_mask) == 0u8,
+        spec_mask_count(mask) < 3,
+        spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+        (old(counts)[0] as nat) + (old(counts)[1] as nat) + (old(counts)[2] as nat) + (old(
+            counts,
+        )[3] as nat) + (m as nat) == orig_m,
+        (old(counts)[0] as nat) + 2 * (old(counts)[1] as nat) + 3 * (old(counts)[2] as nat) + 4 * (
+        old(counts)[3] as nat) + (rem as nat) == orig_rem,
+        old(counts)[0] > 0 ==> ((orig_mask & 1u8) != 0 && (mask & 1u8) == 0),
+        old(counts)[1] > 0 ==> ((orig_mask & 2u8) != 0 && (mask & 2u8) == 0),
+        old(counts)[2] > 0 ==> ((orig_mask & 4u8) != 0 && (mask & 4u8) == 0),
+        old(counts)[3] > 0 ==> ((orig_mask & 8u8) != 0 && (mask & 8u8) == 0),
+        spec_decompose_tail_widths_acc(
+            mask,
+            m as nat,
+            rem as nat,
+            seeds,
+            seed_idx,
+            old(counts)[0],
+            old(counts)[1],
+            old(counts)[2],
+            old(counts)[3],
+        ) == spec_decompose_tail_widths(orig_mask, orig_m, orig_rem, seeds),
+    ensures
+        (final(counts)[0] as nat) + (final(counts)[1] as nat) + (final(counts)[2] as nat) + (
+        final(counts)[3] as nat) == orig_m,
+        (final(counts)[0] as nat) + 2 * (final(counts)[1] as nat) + 3 * (final(counts)[2] as nat)
+            + 4 * (final(counts)[3] as nat) == orig_rem,
+        final(counts)[0] > 0 ==> (orig_mask & 1u8) != 0,
+        final(counts)[1] > 0 ==> (orig_mask & 2u8) != 0,
+        final(counts)[2] > 0 ==> (orig_mask & 4u8) != 0,
+        final(counts)[3] > 0 ==> (orig_mask & 8u8) != 0,
+        (final(counts)[0], final(counts)[1], final(counts)[2], final(counts)[3])
+            == spec_decompose_tail_widths(orig_mask, orig_m, orig_rem, seeds),
+{
+    let lo_w = mask_min_width(mask);
+    let hi_w = mask_max_width(mask);
+    let lo_idx = lo_w - 1;
+    let hi_idx = hi_w - 1;
+    let ghost prev_c0 = counts[0];
+    let ghost prev_c1 = counts[1];
+    let ghost prev_c2 = counts[2];
+    let ghost prev_c3 = counts[3];
+    proof {
+        lemma_mask_subset_bits(orig_mask, mask);
+    }
+    if lo_w == hi_w {
+        set_width_count(counts, lo_idx, m);
+        proof {
+            lemma_single_width_exact(mask, m, rem, lo_w);
+            lemma_single_width_sums(
+                orig_mask,
+                mask,
+                orig_m,
+                orig_rem,
+                m,
+                rem,
+                lo_w,
+                prev_c0,
+                prev_c1,
+                prev_c2,
+                prev_c3,
+                counts[0],
+                counts[1],
+                counts[2],
+                counts[3],
+            );
+            lemma_decompose_acc_base_single(
+                mask,
+                m,
+                rem as nat,
+                seeds,
+                seed_idx,
+                prev_c0,
+                prev_c1,
+                prev_c2,
+                prev_c3,
+            );
+        }
+    } else {
+        let diff = hi_w - lo_w;
+        proof {
+            lemma_mul_small_u128(m as u128, lo_w as u128);
+            lemma_mul_small_u128(m as u128, hi_w as u128);
+            lemma_two_width_exact(mask, m, rem, lo_w, hi_w);
+        }
+        let c_hi = div_usize(rem - m * lo_w, diff);
+        let c_lo = m - c_hi;
+        set_width_count(counts, lo_idx, c_lo);
+        set_width_count(counts, hi_idx, c_hi);
+        proof {
+            lemma_two_width_sums(
+                orig_mask,
+                mask,
+                orig_m,
+                orig_rem,
+                m,
+                rem,
+                lo_w,
+                hi_w,
+                c_lo,
+                c_hi,
+                prev_c0,
+                prev_c1,
+                prev_c2,
+                prev_c3,
+                counts[0],
+                counts[1],
+                counts[2],
+                counts[3],
+            );
+            lemma_decompose_acc_base_pair(
+                mask,
+                m,
+                rem,
+                seeds,
+                seed_idx,
+                prev_c0,
+                prev_c1,
+                prev_c2,
+                prev_c3,
+                c_lo,
+                c_hi,
+            );
+        }
+    }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::unreachable,
+    reason = "Verus proves mask bounds, array indices (< 4, < 2), overflow freedom, adds ghost invariants, and erases Ghost(...)"
+)]
+fn decompose_tail_widths(mut mask: u8, mut m: usize, mut rem: usize, seeds: [usize; 2]) -> (counts:
+    [usize; 4])
+    requires
+        1 <= mask <= 15,
+        spec_tail_widths_reachable(mask, m as nat, rem as nat),
+    ensures
+        spec_valid_utf8_width_decomp(mask, m as nat, rem as nat, counts),
+        (counts[0], counts[1], counts[2], counts[3]) == spec_decompose_tail_widths(
+            mask,
+            m as nat,
+            rem as nat,
+            seeds,
+        ),
+{
+    let ghost orig_mask = mask;
+    let ghost orig_m = m as nat;
+    let ghost orig_rem = rem as nat;
+    let mut counts = [0_usize;4];
+    let mut seed_idx = 0_usize;
+    proof {
+        lemma_tail_widths_reachable_sound(mask, m, rem);
+        assert(((mask & !orig_mask) == 0u8) && (((mask & 1u8) != 0) || ((mask & 2u8) != 0) || ((mask
+            & 4u8) != 0) || ((mask & 8u8) != 0))) by (bit_vector)
+            requires
+                1 <= mask <= 15,
+                mask == orig_mask,
+        ;
+        assert(counts[0] == 0 && counts[1] == 0 && counts[2] == 0 && counts[3] == 0);
+    }
+    while mask_popcount(mask) >= 3
+        invariant
+            1 <= orig_mask <= 15,
+            1 <= mask <= 15,
+            (mask & !orig_mask) == 0u8,
+            spec_mask_count(mask) + (seed_idx as nat) == spec_mask_count(orig_mask),
+            spec_mask_count(mask) >= 1,
+            seed_idx <= 2,
+            spec_tail_widths_reachable_formula(mask, m as nat, rem as nat),
+            (counts[0] as nat) + (counts[1] as nat) + (counts[2] as nat) + (counts[3] as nat) + (
+            m as nat) == orig_m,
+            (counts[0] as nat) + 2 * (counts[1] as nat) + 3 * (counts[2] as nat) + 4 * (
+            counts[3] as nat) + (rem as nat) == orig_rem,
+            counts[0] > 0 ==> ((orig_mask & 1u8) != 0 && (mask & 1u8) == 0),
+            counts[1] > 0 ==> ((orig_mask & 2u8) != 0 && (mask & 2u8) == 0),
+            counts[2] > 0 ==> ((orig_mask & 4u8) != 0 && (mask & 4u8) == 0),
+            counts[3] > 0 ==> ((orig_mask & 8u8) != 0 && (mask & 8u8) == 0),
+            spec_decompose_tail_widths_acc(
+                mask,
+                m as nat,
+                rem as nat,
+                seeds,
+                seed_idx as nat,
+                counts[0],
+                counts[1],
+                counts[2],
+                counts[3],
+            ) == spec_decompose_tail_widths(orig_mask, orig_m, orig_rem, seeds),
+        decreases spec_mask_count(mask),
+    {
+        let w = if mask == 0b1101 {
+            1
+        } else {
+            mask_max_width(mask)
+        };
+        let w_idx = w - 1;
+        let bit = 1_u8 << (w_idx as u8);
+        let rest = mask & !bit;
+        proof {
+            lemma_peel_mask_step(orig_mask, mask, w_idx, bit, rest, m, rem);
+        }
+        let r_min = mask_min_width(rest);
+        let r_max = mask_max_width(rest);
+        let seed = seeds[seed_idx];
+        let c = peel_width_count(w, r_min, r_max, m, rem, seed);
+        let ghost prev_c0 = counts[0];
+        let ghost prev_c1 = counts[1];
+        let ghost prev_c2 = counts[2];
+        let ghost prev_c3 = counts[3];
+        proof {
+            lemma_mul_small_u128(c as u128, w as u128);
+        }
+        set_width_count(&mut counts, w_idx, c);
+        let next_m = m - c;
+        let next_rem = rem - (c * w);
+        proof {
+            lemma_peel_rest_formula(rest, next_m, next_rem);
+            lemma_decompose_acc_step(
+                mask,
+                m as nat,
+                rem as nat,
+                seeds,
+                seed_idx as nat,
+                prev_c0,
+                prev_c1,
+                prev_c2,
+                prev_c3,
+                w as nat,
+                rest,
+                c,
+            );
+        }
+        m = next_m;
+        rem = next_rem;
+        mask = rest;
+        seed_idx += 1;
+    }
+    finish_tail_widths(
+        &mut counts,
+        mask,
+        m,
+        rem,
+        Ghost(orig_mask),
+        Ghost(orig_m),
+        Ghost(orig_rem),
+        Ghost(seeds),
+        Ghost(seed_idx as nat),
+    );
+    proof {
+        lemma_array4_valid(orig_mask, orig_m, orig_rem, counts);
+    }
+    counts
+}
+
+} // verus!
 
 const fn tail_count(char_count: usize) -> usize {
     char_count
@@ -1075,115 +3122,6 @@ fn exact_nonempty_byte_bounds(
     let exact_max =
         largest_reachable_byte_len(head_mask, tail_mask, m_lo, m_hi, exact_min, coupled_hi);
     Some((exact_min, exact_max))
-}
-
-fn peel_width_count(
-    w: usize,
-    r_min: usize,
-    r_max: usize,
-    m: usize,
-    rem: usize,
-    seed: usize,
-) -> usize {
-    let w_u = u128::try_from(w).expect("width fits in u128");
-    let r_min_u = u128::try_from(r_min).expect("width fits in u128");
-    let r_max_u = u128::try_from(r_max).expect("width fits in u128");
-    let m_u = u128::try_from(m).expect("usize fits in u128");
-    let rem_u = u128::try_from(rem).expect("usize fits in u128");
-    let (c_lo_u, c_hi_u) = if w == 1 {
-        let m_min = m_u.checked_mul(r_min_u).expect("fits in u128");
-        let lo_num = m_min
-            .max(rem_u)
-            .checked_sub(rem_u)
-            .expect("m_min.max(rem_u) >= rem_u");
-        let lo_den = r_min_u.checked_sub(w_u).expect("w < r_min");
-        let hi_num = m_u
-            .checked_mul(r_max_u)
-            .expect("fits in u128")
-            .checked_sub(rem_u)
-            .expect("reachable tail guarantees rem <= m * r_max");
-        let hi_den = r_max_u.checked_sub(w_u).expect("r_max > w");
-        (
-            lo_num.div_ceil(lo_den),
-            hi_num.checked_div(hi_den).expect("hi_den >= 1"),
-        )
-    } else {
-        let m_max = m_u.checked_mul(r_max_u).expect("fits in u128");
-        let lo_num = rem_u
-            .max(m_max)
-            .checked_sub(m_max)
-            .expect("rem_u.max(m_max) >= m_max");
-        let lo_den = w_u.checked_sub(r_max_u).expect("w > r_max");
-        let hi_num = rem_u
-            .checked_sub(m_u.checked_mul(r_min_u).expect("fits in u128"))
-            .expect("reachable tail guarantees rem >= m * r_min");
-        let hi_den = w_u.checked_sub(r_min_u).expect("w > r_min");
-        (
-            lo_num.div_ceil(lo_den),
-            hi_num.checked_div(hi_den).expect("hi_den >= 1"),
-        )
-    };
-    let c_lo = usize::try_from(c_lo_u).expect("c_lo <= m fits in usize");
-    let c_hi = usize::try_from(c_hi_u).expect("c_hi <= m fits in usize");
-    let len = c_hi
-        .checked_sub(c_lo)
-        .expect("reachable tail guarantees c_lo <= c_hi")
-        .checked_add(1)
-        .expect("count range fits in usize");
-    let offset = seed.checked_rem(len).expect("len >= 1");
-    c_lo.checked_add(offset)
-        .expect("c_lo + offset <= c_hi fits in usize")
-}
-
-fn decompose_tail_widths(
-    mut mask: u8,
-    mut m: usize,
-    mut rem: usize,
-    seeds: [usize; 2],
-) -> [usize; 4] {
-    let mut counts = [0_usize; 4];
-    let mut seed_idx = 0_usize;
-    while mask.count_ones() >= 3 {
-        let w = if mask == 0b1101 {
-            1
-        } else {
-            mask_max_width(mask)
-        };
-        let w_idx = w.checked_sub(1).expect("width >= 1");
-        let bit = 1_u8
-            .checked_shl(u32::try_from(w_idx).expect("w_idx < 4"))
-            .expect("w_idx < 4");
-        let rest = mask & !bit;
-        let r_min = mask_min_width(rest);
-        let r_max = mask_max_width(rest);
-        let seed = *seeds.get(seed_idx).expect("at most 2 peels for 4 widths");
-        let c = peel_width_count(w, r_min, r_max, m, rem, seed);
-        *counts.get_mut(w_idx).expect("w_idx < 4") = c;
-        m = m.checked_sub(c).expect("c <= m");
-        rem = rem
-            .checked_sub(c.checked_mul(w).expect("c * w <= rem"))
-            .expect("c * w <= rem");
-        mask = rest;
-        seed_idx = seed_idx.checked_add(1).expect("seed_idx < 2");
-    }
-    let lo_w = mask_min_width(mask);
-    let hi_w = mask_max_width(mask);
-    let lo_idx = lo_w.checked_sub(1).expect("width >= 1");
-    let hi_idx = hi_w.checked_sub(1).expect("width >= 1");
-    if lo_w == hi_w {
-        *counts.get_mut(lo_idx).expect("lo_idx < 4") = m;
-    } else {
-        let diff = hi_w.checked_sub(lo_w).expect("hi_w > lo_w");
-        let c_hi = rem
-            .checked_sub(m.checked_mul(lo_w).expect("m * lo_w <= rem"))
-            .expect("rem >= m * lo_w")
-            .checked_div(diff)
-            .expect("diff >= 1");
-        let c_lo = m.checked_sub(c_hi).expect("c_hi <= m");
-        *counts.get_mut(lo_idx).expect("lo_idx < 4") = c_lo;
-        *counts.get_mut(hi_idx).expect("hi_idx < 4") = c_hi;
-    }
-    counts
 }
 
 fn assemble_width_partitioned_string(

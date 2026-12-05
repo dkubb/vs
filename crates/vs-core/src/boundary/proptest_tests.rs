@@ -2685,6 +2685,33 @@ fn width_reachability_and_decomposition_match_brute_force_for_all_15_masks() {
 }
 
 #[test]
+fn width_reachability_and_decomposition_extreme_usize_bounds() {
+    assert!(tail_widths_reachable(0b0001, usize::MAX, usize::MAX));
+    assert!(!tail_widths_reachable(0b0010, usize::MAX, usize::MAX));
+    assert_eq!(
+        decompose_tail_widths(0b0001, usize::MAX, usize::MAX, [0, 0]),
+        [usize::MAX, 0, 0, 0]
+    );
+    assert!(tail_widths_reachable(0b1111, usize::MAX, usize::MAX));
+    assert_eq!(
+        decompose_tail_widths(0b1111, usize::MAX, usize::MAX, [7, 13]),
+        [usize::MAX, 0, 0, 0]
+    );
+    let half = usize::MAX >> 1;
+    assert!(tail_widths_reachable(0b1101, half, usize::MAX));
+    let extreme_134 = decompose_tail_widths(0b1101, half, usize::MAX, [3, 5]);
+    assert_eq!(extreme_134.iter().sum::<usize>(), half);
+    assert_eq!(
+        extreme_134
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| (i + 1) * c)
+            .sum::<usize>(),
+        usize::MAX
+    );
+}
+
+#[test]
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_t03_chars_5_bytes_1_4_panics_loudly() {
     drop(any::<Refined<String, And<LenChars<5, 5>, LenBytes<1, 4>>>>());
