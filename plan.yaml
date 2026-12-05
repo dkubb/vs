@@ -978,14 +978,14 @@ tasks:
 - id: FIX-13
   title: Fix coupled LenChars∩LenBytes bounds/SizeProfile clamping and constructive multi-byte UTF-8 generation (T-03, T-04)
   description: Close T-03 (exact coupled byte-length bounds and reachability in strategy_from_mixed_str_intersection before SizeProfile clamping, plus collapsing cross-unit empty-string intersections in Schema::intersect) and T-04 (constructive width-partitioned UTF-8 {2,3,4}-byte decomposition in str_bytes_multibyte_strategy with 0 local rejects). Verify 100.00% 4-axis coverage, 0 missed mutants, and Verus verification.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-13
   git_branch: dkubb/fix/fix-13-coupled-str-bounds-and-multibyte-gen
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-13
   git_base_revision: 3dce0d59e5c340aa0619ca2acbb48589702c0563
-  git_head_revision: 3dce0d59e5c340aa0619ca2acbb48589702c0563
+  git_head_revision: c23ea8e7249528753d16647c5be2404cda328000
 - id: DM-14
   title: Update data-modelling skill to 2026-12-v6 with DM-12 and FIX-12..13 learnings
   description: Fold the 2 approved DM-12 skill refinements (fail-closed conditional-attribute parsing & transitive module/extern-crate alias banning in static proof-hygiene auditors; coupled-unit clamping safety before SizeProfile caps) plus any new lessons from FIX-12..FIX-13 into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v6, verify mado check and just validate-skills).
