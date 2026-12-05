@@ -118,15 +118,16 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   mutants — 107 caught, 26 unviable, 0 missed) alongside `crates/vs-core/src/`
   (`FIX-06`: full `boundary/testing.rs` + `boundary/proptest.rs` sweep closed
   at 856/856 — 288 caught, 568 unviable, 0 missed, 0 timeouts).
-- **Verus-aware mutation testing (`just verus-mutants`, `VERUS-MUT-02`):**
+- **Verus-aware mutation testing (`just verus-mutants`, `VERUS-MUT-02`, `FM-01`):**
   complements `cargo-mutants` inside `verus! { ... }` executable bodies via
   `cargo-verus-mutants` (`v0.3.2`), scoped by `.verus-mutants.toml`
   (`include_packages = ["vs-core"]`, excluding `target/`, `tests/`, and
-  `**/*_witnesses.rs`, discovering `2,369` exec mutants and `55` `dead-refusal`
-  redundancy probes across `vs-core`) and guarded by the empty accepted-survivor
-  ratchet `.verus-mutants-baseline.toml`. `just verus-mutants` unsets
-  `CARGO_TARGET_DIR`, isolates worker sandboxes under
-  `target/verus-mutants-tmp`, defaults to
+  `**/*_witnesses.rs`, discovering `2,396` exec mutants and `54` `dead-refusal`
+  redundancy probes across `vs-core`) and guarded by the accepted-survivor
+  ratchet `.verus-mutants-baseline.toml` (`8` triaged equivalent entries across
+  `boundary/float.rs`, `algebra/char_set.rs`, and `algebra/schema.rs`).
+  `just verus-mutants` unsets `CARGO_TARGET_DIR`, isolates worker sandboxes
+  under `target/verus-mutants-tmp`, defaults to
   `run --baseline .verus-mutants-baseline.toml` (supporting `--file`,
   `--in-diff`, `--operator`, `--redundancy`, and `list`), and routes each
   oracle call through the zero-compile bash wrapper
@@ -137,16 +138,20 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   with `--verify-module` for exec mutants and whole-package verification for
   redundancy operators). `.github/workflows/verus-mutants.yml` runs both the
   `dead-refusal` sweep and the exec campaign weekly (`cron: "0 8 * * 1"`) and
-  on `workflow_dispatch` on pinned `ubuntu-24.04`. Full `vs-core`
-  `dead-refusal` sweep
-  (`just verus-mutants --redundancy --operator dead-refusal --jobs 4`) closed
-  at **55/55 killed by proof** (all 55 in-body `assertion` kills, 0 redundant,
-  0 survived, 0 invalid, 0 timeouts, 0 infrastructure failures across
-  `algebra/{char_set,schema,total_map}.rs`, `boundary/{float,url}.rs`, and
-  `primitive/{collection,map,path,string}.rs`), confirming zero provably dead
-  `return Err(...)` / `return None` refusal branches in verified `vs-core`
-  code; `just verus-mutants --file crates/vs-core/src/kernel/laws.rs` closed at
-  **1/1 killed by proof**.
+  on `workflow_dispatch` on pinned `ubuntu-24.04`. The `FM-01` core sweep
+  covered all `1,918` pre-fix mutants (`998` exec + `920` redundancy across
+  `kernel/*.rs`, `boundary/float.rs`, `algebra/total_map.rs`,
+  `algebra/char_set.rs`, and `algebra/schema.rs`) with `0` timeouts and `0`
+  infrastructure failures: `10/18` raw exec survivors were eliminated or killed
+  by tightening `i64_sign_and_abs_exec`, `TotalMap::try_new`'s `decreases`
+  measure, `fuse_int_intervals`, `cmp_string_vecs`, `cmp_branch_items`,
+  `LabelSet::try_from_strs`, and two `schema.rs` proof witnesses; `10` unused
+  private `requires` clauses (`drain_slots`, `6` `char_set.rs` helpers,
+  `fuse_two_schemas`) and `2` redundant `ensures` clauses
+  (`i64_sign_and_abs_exec`) were removed; `lemma_insert_label_at_preserves`
+  rlimit sensitivity was fixed; a `compile_fail` doctest was added for
+  `InClosedRange::schema`; and the remaining `8` provably equivalent exec
+  survivors were recorded in `.verus-mutants-baseline.toml`.
 - **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
   `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
   (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100.00%

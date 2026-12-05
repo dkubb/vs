@@ -1,10 +1,10 @@
 # Accepted-survivor baseline for `cargo-verus-mutants` (v0.3.2).
 #
-# Currently empty: zero surviving exec mutants are accepted.
-# Any unlisted survivor fails the run and prints a ready-to-edit `[[mutant]]`
-# block. Entries outside a `--file`, `--in-diff`, `--operator`, or `--limit`
-# scope are ignored by `cargo-verus-mutants`'s baseline evaluator, while
-# entries that no longer survive or no longer exist fail as stale ratchets.
+# Every entry below is a triaged provably-equivalent (or Verus-equivalent
+# ordinary-Rust compile-time gate) exec mutant discovered during the FM-01
+# core sweep. Any unlisted survivor fails the run and prints a ready-to-edit
+# `[[mutant]]` block; stale entries that no longer survive or no longer exist
+# fail as stale ratchets.
 #
 # Schema:
 # [[mutant]]
@@ -16,3 +16,75 @@
 # reason = "why the mutant is equivalent" # required when status = "equivalent"
 # # owner = "handle" # required when status = "open"
 # # original = "expr" # optional disambiguator
+
+[[mutant]]
+file = "crates/vs-core/src/boundary/float.rs"
+function = "refine"
+operator = "delete-executable-statement"
+original = "force_gate::<\n            FloatRangeGate<MIN_NUMERATOR, MIN_DENOMINATOR, MAX_NUMERATOR, MAX_DENOMINATOR>,\n        >();"
+replacement = "();"
+status = "equivalent"
+reason = "Verus-equivalent because Rule::refine already requires Self::rule_wf(); enforced in ordinary Rust by const FloatRangeGate::VALID and killed by compile_fail doctests in float.rs."
+
+[[mutant]]
+file = "crates/vs-core/src/boundary/float.rs"
+function = "schema"
+operator = "delete-executable-statement"
+original = "force_gate::<\n            FloatRangeGate<MIN_NUMERATOR, MIN_DENOMINATOR, MAX_NUMERATOR, MAX_DENOMINATOR>,\n        >();"
+replacement = "();"
+status = "equivalent"
+reason = "Verus-equivalent because SchemaRule::schema already requires Self::rule_wf(); enforced in ordinary Rust by const FloatRangeGate::VALID and killed by the schema compile_fail doctest in float.rs."
+
+[[mutant]]
+file = "crates/vs-core/src/algebra/char_set.rs"
+function = "push_or_merge_range"
+operator = "replace-relational-operator"
+original = ">"
+replacement = ">="
+status = "equivalent"
+reason = "Equivalent max tie-break on Copy char values: when *range.hi() == *last.hi(), both branches yield the identical char."
+
+[[mutant]]
+file = "crates/vs-core/src/algebra/char_set.rs"
+function = "union"
+operator = "replace-relational-operator"
+original = "<="
+replacement = "<"
+status = "equivalent"
+reason = "Equivalent merge tie-break when *lhs[i].lo() == *rhs[j].lo(): merging either interval first yields the identical canonical Vec<CharRange>."
+
+[[mutant]]
+file = "crates/vs-core/src/algebra/schema.rs"
+function = "max_opt_i128"
+operator = "replace-relational-operator"
+original = ">="
+replacement = ">"
+status = "equivalent"
+reason = "Equivalent max tie-break on Copy i128 values: when x == y, both branches yield the identical i128."
+
+[[mutant]]
+file = "crates/vs-core/src/algebra/schema.rs"
+function = "min_opt_i128"
+operator = "replace-relational-operator"
+original = "<="
+replacement = "<"
+status = "equivalent"
+reason = "Equivalent min tie-break on Copy i128 values: when x == y, both branches yield the identical i128."
+
+[[mutant]]
+file = "crates/vs-core/src/algebra/schema.rs"
+function = "fuse_int_intervals"
+operator = "replace-relational-operator"
+original = "<"
+replacement = "<="
+status = "equivalent"
+reason = "Equivalent symmetric decimal-scale tie-break when s1 == s2: diff == 0 and swapping (a, b) yields identical max/min bounds."
+
+[[mutant]]
+file = "crates/vs-core/src/algebra/schema.rs"
+function = "union_pair"
+operator = "replace-integer-literal"
+original = "2"
+replacement = "0"
+status = "equivalent"
+reason = "Equivalent pre-allocation hint Vec::with_capacity(2) vs Vec::with_capacity(0): functional behavior and vstd model are identical."
