@@ -819,7 +819,7 @@ tasks:
 - id: FIX-07
   title: 'Fix F-06 mechanical 1:1 TCB ledger cardinality in scripts/verify, super:: layer audit, and verify-gate in CI'
   description: 'Harden scripts/verify to ban assume/admit/axiom/assume_specification/unsafe even in TCB files, ban Refined::from_proven in boundary/*, allow #[coverage(off)] only on kernel/laws.rs::unwrap_proved_some, normalize super:: relative imports in layer-import auditing, and enforce exact 1:1 TCB ledger cardinality reconciliation synced with docs/verification.md. Add negative controls in tests/verify_gate.rs, add pinned ubuntu-24.04 verify-gate job in .github/workflows/ci.yml (zero latest tags), and sync docs/verification.md for FIX-01/FIX-03.'
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-01
@@ -828,6 +828,8 @@ tasks:
   - FIX-04
   - FIX-05
   - FIX-06
+  git_branch: dkubb/fix/fix-07-tcb-cardinality-and-ci
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-07
 - id: VERUS-MUT-01
   title: Download, investigate, and test Verus-aware cargo-mutants tool
   description: Identify the Verus-aware cargo-mutants port/tool (checking local cargo/workspace history and upstream Verus ecosystem repos), download/install it, investigate its compatibility with vs's pinned Verus 0.2026.11.02.8bf68ee and Rust 1.99.1 toolchain (including verus! { ... } block mutation and spec/proof/exec operators), run a bounded pilot against crates/vs-core, and report feasibility, signal-to-noise, and integration recommendations.
