@@ -241,6 +241,44 @@ pub enum IpOctets {
     V6([u8; 16]),
 }
 
+/// Exact logical model of a `core::net::SocketAddr` (IPv4 or IPv6).
+///
+/// Mirrors `core::net::SocketAddr` 1:1 (`V4(ip, port)` and
+/// `V6(ip, port, flowinfo, scope_id)`) so IPv4 addresses cannot carry
+/// spurious `flowinfo`/`scope_id` fields in specification state and
+/// `VerifiedEq`/`VerifiedOrd` agree exactly with Rust's `PartialEq`/`Ord`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketAddrModel {
+    /// An IPv4 socket address (`ipv4`, `port`).
+    V4 {
+        /// Four IPv4 octets.
+        ipv4: [u8; 4],
+        /// 16-bit port number.
+        port: u16,
+    },
+    /// An IPv6 socket address (`ipv6`, `port`, `flowinfo`, `scope_id`).
+    V6 {
+        /// Sixteen IPv6 octets.
+        ipv6: [u8; 16],
+        /// 16-bit port number.
+        port: u16,
+        /// IPv6 flow information (traffic class and flow label).
+        flowinfo: u32,
+        /// IPv6 scope identifier.
+        scope_id: u32,
+    },
+}
+
+impl SocketAddrModel {
+    /// Extract the IP address octets from a [`SocketAddrModel`].
+    pub open spec fn ip_octets(self) -> IpOctets {
+        match self {
+            Self::V4 { ipv4, port: _ } => IpOctets::V4(ipv4),
+            Self::V6 { ipv6, port: _, flowinfo: _, scope_id: _ } => IpOctets::V6(ipv6),
+        }
+    }
+}
+
 /// Uninterpreted logical projection of an `IpAddr` to its octets.
 pub uninterp spec fn spec_ip_octets(addr: IpAddr) -> IpOctets;
 
@@ -249,6 +287,14 @@ pub uninterp spec fn spec_socket_ip(addr: SocketAddr) -> IpAddr;
 
 /// Uninterpreted port projection of a `SocketAddr`.
 pub uninterp spec fn spec_socket_port(addr: SocketAddr) -> u16;
+
+/// Uninterpreted IPv6 flow information projection of a `SocketAddr`
+/// (`0` for `SocketAddr::V4`, `v6.flowinfo()` for `SocketAddr::V6`).
+pub uninterp spec fn spec_socket_flowinfo(addr: SocketAddr) -> u32;
+
+/// Uninterpreted IPv6 scope identifier projection of a `SocketAddr`
+/// (`0` for `SocketAddr::V4`, `v6.scope_id()` for `SocketAddr::V6`).
+pub uninterp spec fn spec_socket_scope_id(addr: SocketAddr) -> u32;
 
 /// Extract the exact IPv4 or IPv6 octets from an `IpAddr`.
 #[verifier::external_body]
@@ -281,6 +327,32 @@ pub(crate) const fn socket_addr_port(addr: SocketAddr) -> (port: u16)
         port == spec_socket_port(addr),
 {
     addr.port()
+}
+
+/// Extract the IPv6 flow information from a `SocketAddr` (`0` for IPv4).
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn socket_addr_flowinfo(addr: SocketAddr) -> (flowinfo: u32)
+    ensures
+        flowinfo == spec_socket_flowinfo(addr),
+{
+    match addr {
+        SocketAddr::V4(_) => 0,
+        SocketAddr::V6(v6) => v6.flowinfo(),
+    }
+}
+
+/// Extract the IPv6 scope identifier from a `SocketAddr` (`0` for IPv4).
+#[verifier::external_body]
+#[inline]
+pub(crate) const fn socket_addr_scope_id(addr: SocketAddr) -> (scope_id: u32)
+    ensures
+        scope_id == spec_socket_scope_id(addr),
+{
+    match addr {
+        SocketAddr::V4(_) => 0,
+        SocketAddr::V6(v6) => v6.scope_id(),
+    }
 }
 
 // ─── Bit-level f64 projections (linked to vstd::prelude::f64_to_bits) ─
@@ -470,8 +542,9 @@ mod tests {
     use super::{
         AlwaysValidGate, IpOctets, RuleMarker, box_str_as_str, btree_map_pop_first, char_from_u32,
         duration_as_secs, duration_new, duration_subsec_nanos, f64_from_bits_exec,
-        f64_to_bits_exec, force_gate, ip_to_octets, socket_addr_ip, socket_addr_port,
-        string_into_boxed_str, vec_push_within_capacity, vec_try_reserve,
+        f64_to_bits_exec, force_gate, ip_to_octets, socket_addr_flowinfo, socket_addr_ip,
+        socket_addr_port, socket_addr_scope_id, string_into_boxed_str, vec_push_within_capacity,
+        vec_try_reserve,
     };
 
     #[test]
@@ -528,10 +601,14 @@ mod tests {
             IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2))
         );
         assert_eq!(socket_addr_port(sock4), 8080);
+        assert_eq!(socket_addr_flowinfo(sock4), 0);
+        assert_eq!(socket_addr_scope_id(sock4), 0);
 
-        let sock6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 0));
+        let sock6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 7, 9));
         assert_eq!(socket_addr_ip(sock6), v6);
         assert_eq!(socket_addr_port(sock6), 443);
+        assert_eq!(socket_addr_flowinfo(sock6), 7);
+        assert_eq!(socket_addr_scope_id(sock6), 9);
     }
 
     #[test]

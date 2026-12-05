@@ -7,9 +7,12 @@
 //! ordering uses Layer 1 `NonNanCanonicalF64`.
 
 use crate::kernel::traits::{Model, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd};
-use crate::trusted_std::{IpOctets, box_str_clone};
+use crate::trusted_std::{IpOctets, SocketAddrModel, box_str_clone};
 #[cfg(verus_only)]
-use crate::trusted_std::{spec_duration_nanos, spec_ip_octets, spec_socket_ip, spec_socket_port};
+use crate::trusted_std::{
+    spec_duration_nanos, spec_ip_octets, spec_socket_flowinfo, spec_socket_ip, spec_socket_port,
+    spec_socket_scope_id,
+};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -405,10 +408,18 @@ impl VerifiedClone for IpAddr {
 }
 
 impl Model for SocketAddr {
-    type M = (IpOctets, u16);
+    type M = SocketAddrModel;
 
-    open spec fn model(&self) -> (IpOctets, u16) {
-        (spec_ip_octets(spec_socket_ip(*self)), spec_socket_port(*self))
+    open spec fn model(&self) -> SocketAddrModel {
+        match spec_ip_octets(spec_socket_ip(*self)) {
+            IpOctets::V4(ipv4) => SocketAddrModel::V4 { ipv4, port: spec_socket_port(*self) },
+            IpOctets::V6(ipv6) => SocketAddrModel::V6 {
+                ipv6,
+                port: spec_socket_port(*self),
+                flowinfo: spec_socket_flowinfo(*self),
+                scope_id: spec_socket_scope_id(*self),
+            },
+        }
     }
 }
 

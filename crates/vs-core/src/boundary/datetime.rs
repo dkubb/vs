@@ -979,6 +979,14 @@ const _: () = {
         DateTime::<Utc>::from_timestamp(DATETIME_MAX_SECS + 1, 0).is_none(),
         "DATETIME_MAX_SECS must be the exact upper whole-second bound",
     );
+    assert!(
+        DateTime::<Utc>::from_timestamp(DATETIME_MAX_SECS, 1_999_999_999).is_some(),
+        "DATETIME_MAX_SECS leap-second supremum (1_999_999_999 ns) must be representable in chrono::DateTime<Utc>",
+    );
+    assert!(
+        DateTime::<Utc>::from_timestamp(DATETIME_MAX_SECS, 2_000_000_000).is_none(),
+        "DATETIME_MAX_SECS sub-second overflow (2_000_000_000 ns) must be unrepresentable in chrono::DateTime<Utc>",
+    );
 };
 
 #[inline]

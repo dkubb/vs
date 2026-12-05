@@ -5,10 +5,10 @@
 //!
 //! - Model-faithful [`VerifiedEq`] and strict total [`VerifiedOrd`] for
 //!   [`core::net::IpAddr`] and [`core::net::SocketAddr`], built purely above
-//!   [`crate::trusted_std`]'s octet and port projections with zero additional
-//!   TCB bridges. (`SocketAddr::model` projects `(IpOctets, u16)`, comparing
-//!   addresses lexicographically by `(ip, port)` and ignoring IPv6
-//!   `flowinfo`/`scope_id`.)
+//!   [`crate::trusted_std`]'s octet, port, flowinfo, and scope-ID projections
+//!   (`SocketAddr::model` projects [`crate::trusted_std::SocketAddrModel`],
+//!   matching Rust's exact `PartialEq`/`Ord` order
+//!   `V4(ip, port) < V6(ip, port, flowinfo, scope_id)`).
 //! - Pure-filter IP rules [`NonLoopback`], [`NonUnspecified`], and
 //!   [`NonMulticast`], plus [`HostPort<R>`] lifting any `R: PureFilter<IpAddr>`
 //!   onto [`SocketAddr`] without mutating ports, IPv6 flow info, or scope IDs.
@@ -18,7 +18,12 @@ use crate::kernel::sealed::PureSealed;
 use crate::kernel::traits::{
     Model, Rule, SpecRule, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd,
 };
-use crate::trusted_std::{IpOctets, RuleMarker, ip_to_octets, socket_addr_ip, socket_addr_port};
+#[cfg(verus_only)]
+use crate::trusted_std::SocketAddrModel;
+use crate::trusted_std::{
+    IpOctets, RuleMarker, ip_to_octets, socket_addr_flowinfo, socket_addr_ip, socket_addr_port,
+    socket_addr_scope_id,
+};
 use core::cmp::Ordering;
 use core::error::Error;
 use core::fmt::{self, Display, Formatter};
@@ -264,46 +269,140 @@ impl VerifiedOrd for IpAddr {
     }
 }
 
+/// Strict total ordering on [`SocketAddrModel`] matching `core::net::SocketAddr::Ord`
+/// (`V4(ip, port) < V6(ip, port, flowinfo, scope_id)`, lexicographical within each family).
+pub open spec fn spec_socket_addr_lt(a: SocketAddrModel, b: SocketAddrModel) -> bool {
+    match (a, b) {
+        (
+            SocketAddrModel::V4 { ipv4: _, port: _ },
+            SocketAddrModel::V6 { ipv6: _, port: _, flowinfo: _, scope_id: _ },
+        ) => true,
+        (
+            SocketAddrModel::V6 { ipv6: _, port: _, flowinfo: _, scope_id: _ },
+            SocketAddrModel::V4 { ipv4: _, port: _ },
+        ) => false,
+        (
+            SocketAddrModel::V4 { ipv4: x, port: p1 },
+            SocketAddrModel::V4 { ipv4: y, port: p2 },
+        ) => spec_bytes_lt_from(x@, y@, 0) || (x == y && p1 < p2),
+        (
+            SocketAddrModel::V6 { ipv6: x, port: p1, flowinfo: f1, scope_id: s1 },
+            SocketAddrModel::V6 { ipv6: y, port: p2, flowinfo: f2, scope_id: s2 },
+        ) => spec_bytes_lt_from(x@, y@, 0) || (x == y && p1 < p2) || (x == y && p1 == p2 && f1 < f2)
+            || (x == y && p1 == p2 && f1 == f2 && s1 < s2),
+    }
+}
+
 impl VerifiedEq for SocketAddr {
     #[inline]
     fn verified_eq(&self, other: &Self) -> (eq: bool) {
-        let ip1 = socket_addr_ip(*self);
-        let ip2 = socket_addr_ip(*other);
-        ip1.verified_eq(&ip2) && socket_addr_port(*self) == socket_addr_port(*other)
+        let p1 = socket_addr_port(*self);
+        let p2 = socket_addr_port(*other);
+        match (ip_to_octets(socket_addr_ip(*self)), ip_to_octets(socket_addr_ip(*other))) {
+            (IpOctets::V4(a), IpOctets::V4(b)) => bytes_eq(&a, &b) && p1 == p2,
+            (IpOctets::V6(a), IpOctets::V6(b)) => {
+                bytes_eq(&a, &b) && p1 == p2 && socket_addr_flowinfo(*self) == socket_addr_flowinfo(
+                    *other,
+                ) && socket_addr_scope_id(*self) == socket_addr_scope_id(*other)
+            },
+            (IpOctets::V4(_), IpOctets::V6(_)) | (IpOctets::V6(_), IpOctets::V4(_)) => false,
+        }
     }
 }
 
 impl VerifiedOrd for SocketAddr {
-    open spec fn spec_lt(a: (IpOctets, u16), b: (IpOctets, u16)) -> bool {
-        spec_ip_octets_lt(a.0, b.0) || (a.0 == b.0 && a.1 < b.1)
+    open spec fn spec_lt(a: SocketAddrModel, b: SocketAddrModel) -> bool {
+        spec_socket_addr_lt(a, b)
     }
 
-    proof fn lemma_ord_irreflexive(a: (IpOctets, u16)) {
-        <IpAddr as VerifiedOrd>::lemma_ord_irreflexive(a.0);
-    }
-
-    proof fn lemma_ord_transitive(a: (IpOctets, u16), b: (IpOctets, u16), c: (IpOctets, u16)) {
-        if spec_ip_octets_lt(a.0, b.0) && spec_ip_octets_lt(b.0, c.0) {
-            <IpAddr as VerifiedOrd>::lemma_ord_transitive(a.0, b.0, c.0);
+    proof fn lemma_ord_irreflexive(a: SocketAddrModel) {
+        match a {
+            SocketAddrModel::V4 { ipv4: x, port: _ } => lemma_bytes_lt_irreflexive(x@, 0),
+            SocketAddrModel::V6 { ipv6: x, port: _, flowinfo: _, scope_id: _ } => {
+                lemma_bytes_lt_irreflexive(x@, 0);
+            },
         }
     }
 
-    proof fn lemma_ord_total(a: (IpOctets, u16), b: (IpOctets, u16)) {
-        <IpAddr as VerifiedOrd>::lemma_ord_total(a.0, b.0);
+    proof fn lemma_ord_transitive(a: SocketAddrModel, b: SocketAddrModel, c: SocketAddrModel) {
+        match (a, b, c) {
+            (
+                SocketAddrModel::V4 { ipv4: x, port: _ },
+                SocketAddrModel::V4 { ipv4: y, port: _ },
+                SocketAddrModel::V4 { ipv4: z, port: _ },
+            ) => {
+                if spec_bytes_lt_from(x@, y@, 0) && spec_bytes_lt_from(y@, z@, 0) {
+                    lemma_bytes_lt_transitive(x@, y@, z@, 0);
+                }
+            },
+            (
+                SocketAddrModel::V6 { ipv6: x, port: _, flowinfo: _, scope_id: _ },
+                SocketAddrModel::V6 { ipv6: y, port: _, flowinfo: _, scope_id: _ },
+                SocketAddrModel::V6 { ipv6: z, port: _, flowinfo: _, scope_id: _ },
+            ) => {
+                if spec_bytes_lt_from(x@, y@, 0) && spec_bytes_lt_from(y@, z@, 0) {
+                    lemma_bytes_lt_transitive(x@, y@, z@, 0);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    proof fn lemma_ord_total(a: SocketAddrModel, b: SocketAddrModel) {
+        match (a, b) {
+            (
+                SocketAddrModel::V4 { ipv4: x, port: _ },
+                SocketAddrModel::V4 { ipv4: y, port: _ },
+            ) => {
+                lemma_bytes_lt_total(x@, y@, 0);
+                if !spec_bytes_lt_from(x@, y@, 0) && !spec_bytes_lt_from(y@, x@, 0) {
+                    assert(x@ =~= y@);
+                    lemma_array_eq_from_view(x, y);
+                }
+            },
+            (
+                SocketAddrModel::V6 { ipv6: x, port: _, flowinfo: _, scope_id: _ },
+                SocketAddrModel::V6 { ipv6: y, port: _, flowinfo: _, scope_id: _ },
+            ) => {
+                lemma_bytes_lt_total(x@, y@, 0);
+                if !spec_bytes_lt_from(x@, y@, 0) && !spec_bytes_lt_from(y@, x@, 0) {
+                    assert(x@ =~= y@);
+                    lemma_array_eq_from_view(x, y);
+                }
+            },
+            _ => {},
+        }
     }
 
     #[inline]
     fn verified_cmp(&self, other: &Self) -> (ord: Ordering) {
-        let ip1 = socket_addr_ip(*self);
-        let ip2 = socket_addr_ip(*other);
-        match ip1.verified_cmp(&ip2) {
-            Ordering::Equal => {
-                let p1 = socket_addr_port(*self);
-                let p2 = socket_addr_port(*other);
-                p1.verified_cmp(&p2)
+        match (ip_to_octets(socket_addr_ip(*self)), ip_to_octets(socket_addr_ip(*other))) {
+            (IpOctets::V4(a), IpOctets::V4(b)) => match bytes_cmp(&a, &b) {
+                Ordering::Equal => socket_addr_port(*self).verified_cmp(&socket_addr_port(*other)),
+                Ordering::Less => Ordering::Less,
+                Ordering::Greater => Ordering::Greater,
             },
-            Ordering::Less => Ordering::Less,
-            Ordering::Greater => Ordering::Greater,
+            (IpOctets::V6(a), IpOctets::V6(b)) => match bytes_cmp(&a, &b) {
+                Ordering::Equal => match socket_addr_port(*self).verified_cmp(
+                    &socket_addr_port(*other),
+                ) {
+                    Ordering::Equal => match socket_addr_flowinfo(*self).verified_cmp(
+                        &socket_addr_flowinfo(*other),
+                    ) {
+                        Ordering::Equal => socket_addr_scope_id(*self).verified_cmp(
+                            &socket_addr_scope_id(*other),
+                        ),
+                        Ordering::Less => Ordering::Less,
+                        Ordering::Greater => Ordering::Greater,
+                    },
+                    Ordering::Less => Ordering::Less,
+                    Ordering::Greater => Ordering::Greater,
+                },
+                Ordering::Less => Ordering::Less,
+                Ordering::Greater => Ordering::Greater,
+            },
+            (IpOctets::V4(_), IpOctets::V6(_)) => Ordering::Less,
+            (IpOctets::V6(_), IpOctets::V4(_)) => Ordering::Greater,
         }
     }
 }
@@ -742,29 +841,29 @@ impl<R: PureFilter<IpAddr>> SpecRule<SocketAddr> for HostPort<R> {
         true
     }
 
-    open spec fn spec_admits(raw: (IpOctets, u16)) -> bool {
-        R::spec_admits(raw.0)
+    open spec fn spec_admits(raw: SocketAddrModel) -> bool {
+        R::spec_admits(raw.ip_octets())
     }
 
-    open spec fn spec_canon(raw: (IpOctets, u16)) -> (IpOctets, u16) {
+    open spec fn spec_canon(raw: SocketAddrModel) -> SocketAddrModel {
         raw
     }
 
-    open spec fn spec_carried(val: (IpOctets, u16)) -> bool {
-        R::spec_admits(val.0)
+    open spec fn spec_carried(val: SocketAddrModel) -> bool {
+        R::spec_admits(val.ip_octets())
     }
 
-    open spec fn spec_error(raw: (IpOctets, u16)) -> <R::Error as Model>::M {
-        R::spec_error(raw.0)
+    open spec fn spec_error(raw: SocketAddrModel) -> <R::Error as Model>::M {
+        R::spec_error(raw.ip_octets())
     }
 
-    proof fn lemma_canon_carried(raw: (IpOctets, u16)) {
+    proof fn lemma_canon_carried(raw: SocketAddrModel) {
     }
 
-    proof fn lemma_carried_admits(val: (IpOctets, u16)) {
+    proof fn lemma_carried_admits(val: SocketAddrModel) {
     }
 
-    proof fn lemma_carried_idempotent(val: (IpOctets, u16)) {
+    proof fn lemma_carried_idempotent(val: SocketAddrModel) {
     }
 }
 
@@ -784,7 +883,7 @@ impl<R: PureFilter<IpAddr>> PureSealed<SocketAddr> for HostPort<R> {
 }
 
 impl<R: PureFilter<IpAddr>> PureFilter<SocketAddr> for HostPort<R> {
-    proof fn lemma_pure_filter(x: (IpOctets, u16)) {
+    proof fn lemma_pure_filter(x: SocketAddrModel) {
     }
 }
 
@@ -812,6 +911,8 @@ impl Error for NetError {}
 )]
 mod tests {
     use alloc::string::ToString as _;
+    use alloc::vec;
+    use alloc::vec::Vec;
     use core::cmp::Ordering;
     use core::error::Error as _;
     use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
@@ -819,6 +920,7 @@ mod tests {
     use crate::composition::And;
     use crate::kernel::carrier::Refined;
     use crate::kernel::traits::{Rule as _, VerifiedClone as _, VerifiedEq as _, VerifiedOrd as _};
+    use crate::primitive::collection::{CollectionError, Distinct, IdentityKey, Sorted};
 
     use super::{HostPort, NetError, NonLoopback, NonMulticast, NonUnspecified};
 
@@ -848,19 +950,88 @@ mod tests {
 
     #[test]
     fn socket_addr_verified_eq_and_ord_cover_all_branches() {
-        let s1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 80);
-        let s2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 443);
-        let s3 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 80);
+        let v6_a = Ipv6Addr::new(0x2001, 0xDB8, 0, 0, 0, 0, 0, 1);
+        let v6_b = Ipv6Addr::new(0x2001, 0xDB8, 0, 0, 0, 0, 0, 2);
 
-        assert!(s1.verified_eq(&s1));
-        assert!(!s1.verified_eq(&s2));
-        assert!(!s1.verified_eq(&s3));
+        // Strictly increasing in Rust std's exact SocketAddr::Ord order:
+        // V4(ip, port) < V6(ip, port, flowinfo, scope_id).
+        let ladder = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 80),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 443),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 80),
+            SocketAddr::V6(SocketAddrV6::new(v6_a, 80, 0, 0)),
+            SocketAddr::V6(SocketAddrV6::new(v6_a, 80, 0, 1)),
+            SocketAddr::V6(SocketAddrV6::new(v6_a, 80, 1, 0)),
+            SocketAddr::V6(SocketAddrV6::new(v6_a, 80, 1, 1)),
+            SocketAddr::V6(SocketAddrV6::new(v6_a, 443, 0, 0)),
+            SocketAddr::V6(SocketAddrV6::new(v6_b, 80, 0, 0)),
+        ];
 
-        assert_eq!(s1.verified_cmp(&s1), Ordering::Equal);
-        assert_eq!(s1.verified_cmp(&s2), Ordering::Less);
-        assert_eq!(s2.verified_cmp(&s1), Ordering::Greater);
-        assert_eq!(s1.verified_cmp(&s3), Ordering::Less);
-        assert_eq!(s3.verified_cmp(&s1), Ordering::Greater);
+        for (i, x) in ladder.iter().enumerate() {
+            for (j, y) in ladder.iter().enumerate() {
+                assert_eq!(x.verified_eq(y), x == y);
+                assert_eq!(x.verified_eq(y), i == j);
+                assert_eq!(x.verified_cmp(y), x.cmp(y));
+                assert_eq!(x.verified_cmp(y), i.cmp(&j));
+            }
+        }
+    }
+
+    #[test]
+    fn socket_addr_v6_flowinfo_and_scope_id_compose_with_distinct_and_sorted() {
+        let v6 = Ipv6Addr::new(0xFE80, 0, 0, 0, 0, 0, 0, 1);
+
+        // Pair differing only in scope_id.
+        let scope_lo = SocketAddr::V6(SocketAddrV6::new(v6, 443, 5, 1));
+        let scope_hi = SocketAddr::V6(SocketAddrV6::new(v6, 443, 5, 2));
+        assert_eq!(scope_lo.verified_eq(&scope_hi), scope_lo == scope_hi);
+        assert_eq!(scope_lo.verified_cmp(&scope_hi), scope_lo.cmp(&scope_hi));
+        assert_eq!(scope_lo.verified_cmp(&scope_hi), Ordering::Less);
+        assert_eq!(scope_hi.verified_cmp(&scope_lo), Ordering::Greater);
+
+        let distinct_scope =
+            Refined::<Vec<SocketAddr>, Distinct>::try_new(vec![scope_lo, scope_hi]).unwrap();
+        assert_eq!(distinct_scope.as_inner().as_slice(), &[scope_lo, scope_hi]);
+        assert_eq!(
+            Refined::<Vec<SocketAddr>, Distinct>::try_new(vec![scope_lo, scope_lo]).unwrap_err(),
+            CollectionError::DuplicateKey { index: 1 },
+        );
+
+        let sorted_scope =
+            Refined::<Vec<SocketAddr>, Sorted<IdentityKey>>::try_new(vec![scope_lo, scope_hi])
+                .unwrap();
+        assert_eq!(sorted_scope.as_inner().as_slice(), &[scope_lo, scope_hi]);
+        assert_eq!(
+            Refined::<Vec<SocketAddr>, Sorted<IdentityKey>>::try_new(vec![scope_hi, scope_lo])
+                .unwrap_err(),
+            CollectionError::Unsorted { index: 1 },
+        );
+
+        // Pair differing only in flowinfo.
+        let flow_lo = SocketAddr::V6(SocketAddrV6::new(v6, 443, 1, 9));
+        let flow_hi = SocketAddr::V6(SocketAddrV6::new(v6, 443, 2, 9));
+        assert_eq!(flow_lo.verified_eq(&flow_hi), flow_lo == flow_hi);
+        assert_eq!(flow_lo.verified_cmp(&flow_hi), flow_lo.cmp(&flow_hi));
+        assert_eq!(flow_lo.verified_cmp(&flow_hi), Ordering::Less);
+        assert_eq!(flow_hi.verified_cmp(&flow_lo), Ordering::Greater);
+
+        let distinct_flow =
+            Refined::<Vec<SocketAddr>, Distinct>::try_new(vec![flow_lo, flow_hi]).unwrap();
+        assert_eq!(distinct_flow.as_inner().as_slice(), &[flow_lo, flow_hi]);
+        assert_eq!(
+            Refined::<Vec<SocketAddr>, Distinct>::try_new(vec![flow_lo, flow_lo]).unwrap_err(),
+            CollectionError::DuplicateKey { index: 1 },
+        );
+
+        let sorted_flow =
+            Refined::<Vec<SocketAddr>, Sorted<IdentityKey>>::try_new(vec![flow_lo, flow_hi])
+                .unwrap();
+        assert_eq!(sorted_flow.as_inner().as_slice(), &[flow_lo, flow_hi]);
+        assert_eq!(
+            Refined::<Vec<SocketAddr>, Sorted<IdentityKey>>::try_new(vec![flow_hi, flow_lo])
+                .unwrap_err(),
+            CollectionError::Unsorted { index: 1 },
+        );
     }
 
     #[test]
