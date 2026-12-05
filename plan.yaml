@@ -964,3 +964,39 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs
   git_base_revision: d454ebb075049982493341f00789c6a9216c56e8
   git_head_revision: 9671fe66d3666bdd3f6fc073ba74f30317213588
+- id: FIX-12
+  title: Harden scripts/verify against cfg_attr boolean literals and transitive alias smuggling + sync docs (T-01, T-02, T-05)
+  description: Close T-01 (fail-closed cfg_attr parser supporting Rust 1.88+ boolean predicates true/false/not/all/any), T-02 (ban UseTree::Rename under vstd/__vstd/verus_builtin, handle Item::ExternCrate aliasing/imports, and defense-in-depth forbidden leaf checks), and T-05 (update Pattern::ArbitraryRule anchor docs in docs/verification.md). Add unit tests in scripts/verify and live negative-control fixtures in tests/verify_gate.rs.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-13
+- id: FIX-13
+  title: Fix coupled LenChars∩LenBytes bounds/SizeProfile clamping and constructive multi-byte UTF-8 generation (T-03, T-04)
+  description: Close T-03 (exact coupled byte-length bounds and reachability in strategy_from_mixed_str_intersection before SizeProfile clamping, plus collapsing cross-unit empty-string intersections in Schema::intersect) and T-04 (constructive width-partitioned UTF-8 {2,3,4}-byte decomposition in str_bytes_multibyte_strategy with 0 local rejects). Verify 100.00% 4-axis coverage, 0 missed mutants, and Verus verification.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-13
+- id: DM-14
+  title: Update data-modelling skill to 2026-12-v6 with DM-12 and FIX-12..13 learnings
+  description: Fold the 2 approved DM-12 skill refinements (fail-closed conditional-attribute parsing & transitive module/extern-crate alias banning in static proof-hygiene auditors; coupled-unit clamping safety before SizeProfile caps) plus any new lessons from FIX-12..FIX-13 into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v6, verify mado check and just validate-skills).
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-12
+  - FIX-13
+- id: DM-15
+  title: Fourth independent data-modelling (2026-12-v6) re-audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v6) to verify T-01..T-05 closure, audit vs adversarially, and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-14
+- id: DM-16
+  title: 'Push verified main to Draft PR #1 and present DM-15 re-audit report to owner'
+  description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) and present DM-15 audit findings to owner for review.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-15
