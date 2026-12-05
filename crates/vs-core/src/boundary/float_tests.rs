@@ -68,6 +68,198 @@ fn float_trait_helpers_cover_f32_and_f64() {
 }
 
 #[test]
+fn from_ratio_single_rounding_kills_double_rounding_inversions_and_extremes() {
+    // Minimal f32 double-rounding witness:
+    // (2^24 + 3) / (2^24 + 1) = 16_777_219 / 16_777_217 < 16_777_221 / 16_777_218
+    // = (2^24 + 5) / (2^24 + 2); double-rounded `(num as f32) / (den as f32)`
+    // inverted order (`0x3f80_0002 > 0x3f80_0001`).
+    let f32_lo = <f32 as Float>::from_ratio(0x0100_0003, 0x0100_0001);
+    let f32_hi = <f32 as Float>::from_ratio(0x0100_0005, 0x0100_0002);
+    assert_eq!(f32_lo.to_bits(), 0x3f80_0001_u32);
+    assert_eq!(f32_hi.to_bits(), 0x3f80_0001_u32);
+    assert!(f32_lo <= f32_hi);
+
+    // Negative mirror of minimal f32 witness.
+    let f32_neg_lo = <f32 as Float>::from_ratio(-0x0100_0005, 0x0100_0002);
+    let f32_neg_hi = <f32 as Float>::from_ratio(-0x0100_0003, 0x0100_0001);
+    assert_eq!(f32_neg_lo.to_bits(), 0xbf80_0001_u32);
+    assert_eq!(f32_neg_hi.to_bits(), 0xbf80_0001_u32);
+    assert!(f32_neg_lo <= f32_neg_hi);
+
+    // Minimal f64 double-rounding witness:
+    // (2^53 + 3) / (2^53 + 1) = 9_007_199_254_740_995 / 9_007_199_254_740_993
+    // < (2^53 + 5) / (2^53 + 2) = 9_007_199_254_740_997 / 9_007_199_254_740_994.
+    let f64_lo = <f64 as Float>::from_ratio(0x0020_0000_0000_0003, 0x0020_0000_0000_0001);
+    let f64_hi = <f64 as Float>::from_ratio(0x0020_0000_0000_0005, 0x0020_0000_0000_0002);
+    assert_eq!(f64_lo.to_bits(), 0x3ff0_0000_0000_0001_u64);
+    assert_eq!(f64_hi.to_bits(), 0x3ff0_0000_0000_0001_u64);
+    assert!(f64_lo <= f64_hi);
+
+    // Negative mirror of minimal f64 witness.
+    let f64_neg_lo = <f64 as Float>::from_ratio(-0x0020_0000_0000_0005, 0x0020_0000_0000_0002);
+    let f64_neg_hi = <f64 as Float>::from_ratio(-0x0020_0000_0000_0003, 0x0020_0000_0000_0001);
+    assert_eq!(f64_neg_lo.to_bits(), 0xbff0_0000_0000_0001_u64);
+    assert_eq!(f64_neg_hi.to_bits(), 0xbff0_0000_0000_0001_u64);
+    assert!(f64_neg_lo <= f64_neg_hi);
+
+    // Zero numerator always maps to +0.0 regardless of denominator.
+    assert_eq!(<f64 as Float>::from_ratio(0, 1).to_bits(), 0_u64);
+    assert_eq!(<f64 as Float>::from_ratio(0, i64::MAX).to_bits(), 0_u64);
+    assert_eq!(<f32 as Float>::from_ratio(0, 1).to_bits(), 0_u32);
+    assert_eq!(<f32 as Float>::from_ratio(0, i64::MAX).to_bits(), 0_u32);
+
+    // Extreme signed magnitudes: i64::MIN / 1 (-2^63), i64::MAX / 1 (carry-out to +2^63),
+    // and +/- 1 / i64::MAX (normal +/- 2^-63).
+    assert_eq!(
+        <f64 as Float>::from_ratio(i64::MIN, 1).to_bits(),
+        0xc3e0_0000_0000_0000_u64
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(i64::MIN, 1).to_bits(),
+        0xdf00_0000_u32
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio(i64::MAX, 1).to_bits(),
+        0x43e0_0000_0000_0000_u64
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(i64::MAX, 1).to_bits(),
+        0x5f00_0000_u32
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio(1, i64::MAX).to_bits(),
+        0x3c00_0000_0000_0000_u64
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio(-1, i64::MAX).to_bits(),
+        0xbc00_0000_0000_0000_u64
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(1, i64::MAX).to_bits(),
+        0x2000_0000_u32
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(-1, i64::MAX).to_bits(),
+        0xa000_0000_u32
+    );
+}
+
+#[test]
+fn from_ratio_ties_to_even_carry_out_and_non_tie_rounding() {
+    // Exact halfway ties-to-even and mantissa carry-out rounding for f64.
+    assert_eq!(
+        <f64 as Float>::from_ratio((1_i64 << 53) + 1, 2).to_bits(),
+        0x4330_0000_0000_0000_u64,
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio((1_i64 << 53) + 3, 2).to_bits(),
+        0x4330_0000_0000_0002_u64,
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio((1_i64 << 54) - 1, 2).to_bits(),
+        0x4340_0000_0000_0000_u64,
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio(-((1_i64 << 54) - 1), 2).to_bits(),
+        0xc340_0000_0000_0000_u64,
+    );
+
+    // Exact halfway ties-to-even and mantissa carry-out rounding for f32.
+    assert_eq!(
+        <f32 as Float>::from_ratio((1_i64 << 24) + 1, 2).to_bits(),
+        0x4b00_0000_u32,
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio((1_i64 << 24) + 3, 2).to_bits(),
+        0x4b00_0002_u32,
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio((1_i64 << 25) - 1, 2).to_bits(),
+        0x4b80_0000_u32,
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(-((1_i64 << 25) - 1), 2).to_bits(),
+        0xcb80_0000_u32,
+    );
+
+    // Non-tie strict < 1/2 and > 1/2 fractions agree with exact IEEE-754 literals.
+    assert_eq!(
+        <f64 as Float>::from_ratio(1, 3).to_bits(),
+        (1.0_f64 / 3.0_f64).to_bits()
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio(2, 3).to_bits(),
+        (2.0_f64 / 3.0_f64).to_bits()
+    );
+    assert_eq!(
+        <f64 as Float>::from_ratio(-1, 10).to_bits(),
+        (-0.1_f64).to_bits()
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(1, 3).to_bits(),
+        (1.0_f32 / 3.0_f32).to_bits()
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(2, 3).to_bits(),
+        (2.0_f32 / 3.0_f32).to_bits()
+    );
+    assert_eq!(
+        <f32 as Float>::from_ratio(-1, 10).to_bits(),
+        (-0.1_f32).to_bits()
+    );
+}
+
+#[test]
+fn double_rounding_witness_ranges_admit_weaken_and_expose_valid_schemas() {
+    type WitnessF32 = InClosedRange<0x0100_0003, 0x0100_0001, 0x0100_0005, 0x0100_0002>;
+    type WitnessF64 = InClosedRange<
+        0x0020_0000_0000_0003,
+        0x0020_0000_0000_0001,
+        0x0020_0000_0000_0005,
+        0x0020_0000_0000_0002,
+    >;
+
+    let target32 = f32::from_bits(0x3f80_0001);
+    let r32: Refined<f32, WitnessF32> =
+        Refined::try_new(target32).expect("f32 double-rounding witness range must be inhabited");
+    let wide32: Refined<f32, InClosedRange<1, 1, 2, 1>> = r32.weaken();
+    let fin32: Refined<f32, Finite> = wide32.weaken();
+    assert_eq!(fin32.as_inner().to_bits(), target32.to_bits());
+    assert_eq!(
+        <WitnessF32 as SchemaRule<f32>>::schema(),
+        Schema::try_float_interval(Some(f64::from(target32)), Some(f64::from(target32)))
+            .expect("valid singleton f32 witness schema"),
+    );
+
+    let target64 = f64::from_bits(0x3ff0_0000_0000_0001);
+    let r64: Refined<f64, WitnessF64> =
+        Refined::try_new(target64).expect("f64 double-rounding witness range must be inhabited");
+    let wide64: Refined<f64, InClosedRange<1, 1, 2, 1>> = r64.weaken();
+    let fin64: Refined<f64, Finite> = wide64.weaken();
+    assert_eq!(fin64.as_inner().to_bits(), target64.to_bits());
+    assert_eq!(
+        <WitnessF64 as SchemaRule<f64>>::schema(),
+        Schema::try_float_interval(Some(target64), Some(target64))
+            .expect("valid singleton f64 witness schema"),
+    );
+}
+
+#[test]
+fn normal_or_zero_f32_widening_matches_ieee754_formula_across_all_normal_exponents() {
+    assert_eq!(f64::from(f32::from_bits(0_u32)).to_bits(), 0_u64);
+    for exp in 1_u32..=254_u32 {
+        for sign in [0_u32, 1_u32] {
+            for frac in [0_u32, 1_u32, 0x0040_0000_u32, 0x007f_ffff_u32] {
+                let bits32 = (sign << 31) | (exp << 23) | frac;
+                let mag32 = u64::from(bits32 & 0x7fff_ffff_u32);
+                let expected = (u64::from(sign) << 63) | ((mag32 + (896_u64 << 23)) << 29);
+                assert_eq!(f64::from(f32::from_bits(bits32)).to_bits(), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn not_nan_admits_non_nan_preserving_bits_and_rejects_nan() {
     let neg_zero = Refined::<f64, NotNan>::try_new(-0.0_f64).expect("-0.0 is non-NaN");
     assert_eq!(neg_zero.as_inner().to_bits(), (-0.0_f64).to_bits());
@@ -665,7 +857,7 @@ mod proptest_tests {
 
     use super::super::ArbitraryFloat;
     use super::super::proptest_impls::strategy_from_float_schema;
-    use super::{Finite, InClosedRange, NotInfinite, NotNan};
+    use super::{Finite, Float, InClosedRange, NotInfinite, NotNan};
     use crate::algebra::schema::{IntScalarKind, Schema, SchemaRule};
     use crate::algebra::size_profile::SizeProfile;
     use crate::boundary::proptest::ArbitraryRule;
@@ -949,6 +1141,27 @@ mod proptest_tests {
         assert!(strategy_from_float_schema::<f32>(&finite_schema_f32).is_some());
 
         let unit = Schema::try_float_interval(Some(0.0_f64), Some(1.0_f64)).expect("[0, 1]");
+
+        // Direct `f32` finite sub-interval fast-path check (`F-05` #4):
+        // verifies `f32::strategy_from_finite_bounds` returns `Some` and hits
+        // endpoints plus strictly interior values rather than degrading to `None`.
+        let f32_unit = strategy_from_float_schema::<f32>(&unit)
+            .expect("exact f32 finite sub-interval [0.0, 1.0] hits fast path");
+        let mut saw_f32_lo = false;
+        let mut saw_f32_hi = false;
+        let mut saw_f32_mid = false;
+        for _ in 0..256 {
+            let v = f32_unit.new_tree(&mut runner).expect("tree").current();
+            assert!((0.0_f32..=1.0_f32).contains(&v));
+            if v.total_cmp(&0.0_f32) == Ordering::Equal {
+                saw_f32_lo = true;
+            } else if v.total_cmp(&1.0_f32) == Ordering::Equal {
+                saw_f32_hi = true;
+            } else {
+                saw_f32_mid = true;
+            }
+        }
+        assert!(saw_f32_lo && saw_f32_hi && saw_f32_mid);
         assert!(
             <NotNan as ArbitraryRule<f64>>::strategy_from_fused_schema(
                 &unit,
@@ -1059,6 +1272,58 @@ mod proptest_tests {
             let v = *r.as_inner();
             proptest::prop_assert!(!v.is_nan());
             proptest::prop_assert!((0.0_f32..=1.0_f32).contains(&v));
+        }
+
+        #[test]
+        fn arbitrary_refined_double_rounding_witness_ranges(
+            r32 in proptest::arbitrary::any::<
+                Refined<f32, InClosedRange<0x0100_0003, 0x0100_0001, 0x0100_0005, 0x0100_0002>>,
+            >(),
+            r64 in proptest::arbitrary::any::<
+                Refined<
+                    f64,
+                    InClosedRange<
+                        0x0020_0000_0000_0003,
+                        0x0020_0000_0000_0001,
+                        0x0020_0000_0000_0005,
+                        0x0020_0000_0000_0002,
+                    >,
+                >,
+            >(),
+        ) {
+            proptest::prop_assert_eq!(r32.as_inner().to_bits(), 0x3f80_0001_u32);
+            proptest::prop_assert_eq!(r64.as_inner().to_bits(), 0x3ff0_0000_0000_0001_u64);
+        }
+
+        #[test]
+        fn from_ratio_is_monotone_and_finite_for_all_i64_rationals(
+            n1 in proptest::arbitrary::any::<i64>(),
+            d1 in 1_i64..=i64::MAX,
+            n2 in proptest::arbitrary::any::<i64>(),
+            d2 in 1_i64..=i64::MAX,
+        ) {
+            #[expect(
+                clippy::arithmetic_side_effects,
+                reason = "|i64::MIN| * i64::MAX < i128::MAX cannot overflow"
+            )]
+            let (lhs, rhs) = (
+                i128::from(n1) * i128::from(d2),
+                i128::from(n2) * i128::from(d1),
+            );
+            let ((lo_n, lo_d), (hi_n, hi_d)) = if lhs <= rhs {
+                ((n1, d1), (n2, d2))
+            } else {
+                ((n2, d2), (n1, d1))
+            };
+            let lo64 = <f64 as Float>::from_ratio(lo_n, lo_d);
+            let hi64 = <f64 as Float>::from_ratio(hi_n, hi_d);
+            proptest::prop_assert!(lo64.is_finite() && hi64.is_finite());
+            proptest::prop_assert_ne!(lo64.total_cmp(&hi64), Ordering::Greater);
+
+            let lo32 = <f32 as Float>::from_ratio(lo_n, lo_d);
+            let hi32 = <f32 as Float>::from_ratio(hi_n, hi_d);
+            proptest::prop_assert!(lo32.is_finite() && hi32.is_finite());
+            proptest::prop_assert_ne!(lo32.total_cmp(&hi32), Ordering::Greater);
         }
     }
 }

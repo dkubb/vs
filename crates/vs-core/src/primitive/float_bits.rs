@@ -683,9 +683,12 @@ mod tests {
         let pos_zero = NonNanCanonicalF64::try_new(0.0_f64).expect("valid");
         let mut h1 = SimpleHasher(0);
         let mut h2 = SimpleHasher(0);
+        let mut h3 = SimpleHasher(0);
         neg_zero.hash(&mut h1);
         pos_zero.hash(&mut h2);
+        val.hash(&mut h3);
         assert_eq!(h1.finish(), h2.finish());
+        assert_ne!(h3.finish(), h2.finish());
 
         assert_eq!(format!("{val:?}"), "NonNanCanonicalF64(1.5)");
         assert_eq!(format!("{val}"), "1.5");

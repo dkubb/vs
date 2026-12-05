@@ -135,6 +135,53 @@ mod float_range_macro_tests {
         let explicit: Refined<f64, Explicit> = from_macro;
         assert_eq!(*explicit.as_inner(), 0.25_f64);
     }
+
+    #[test]
+    fn float_range_macro_double_rounding_witnesses_preserve_order_schema_and_weaken() {
+        type WitnessF32 = float_range!(1.00000015..=1.00000016);
+        type WitnessF64 = float_range!(1.00000000000000009..=1.0000000000000001);
+
+        let v32 = 1.000_000_1_f32;
+        let r32: Refined<f32, WitnessF32> =
+            Refined::try_new(v32).expect("f32 float_range! double-rounding witness is inhabited");
+        let w32: Refined<f32, float_range!(1.0..=2.0)> = r32.weaken();
+        let fin32: Refined<f32, vs::Finite> = w32.weaken();
+        assert_eq!(fin32.as_inner().to_bits(), v32.to_bits());
+        assert_eq!(
+            <WitnessF32 as vs::SchemaRule<f32>>::schema(),
+            Schema::try_float_interval(Some(f64::from(v32)), Some(f64::from(v32)))
+                .expect("non-inverted f32 witness schema"),
+        );
+
+        let v64 = 1.0_f64;
+        let r64: Refined<f64, WitnessF64> =
+            Refined::try_new(v64).expect("f64 float_range! double-rounding witness is inhabited");
+        let w64: Refined<f64, float_range!(1.0..=2.0)> = r64.weaken();
+        let fin64: Refined<f64, vs::Finite> = w64.weaken();
+        assert_eq!(fin64.as_inner().to_bits(), v64.to_bits());
+        assert_eq!(
+            <WitnessF64 as vs::SchemaRule<f64>>::schema(),
+            Schema::try_float_interval(Some(v64), Some(v64))
+                .expect("non-inverted f64 witness schema"),
+        );
+    }
+}
+
+#[cfg(all(feature = "literals", feature = "proptest"))]
+mod float_range_macro_proptest_tests {
+    use proptest::arbitrary::any;
+    use vs::{Refined, float_range};
+
+    proptest::proptest! {
+        #[test]
+        fn proptest_float_range_macro_double_rounding_witnesses(
+            r32 in any::<Refined<f32, float_range!(1.00000015..=1.00000016)>>(),
+            r64 in any::<Refined<f64, float_range!(1.00000000000000009..=1.0000000000000001)>>(),
+        ) {
+            proptest::prop_assert_eq!(r32.as_inner().to_bits(), 1.000_000_1_f32.to_bits());
+            proptest::prop_assert_eq!(r64.as_inner().to_bits(), 1.0_f64.to_bits());
+        }
+    }
 }
 
 #[cfg(feature = "serde")]
