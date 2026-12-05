@@ -421,7 +421,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (11 tests)
+// VerifyGate controls (13 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -578,6 +578,42 @@ fn verify_gate_rejects_unauthorized_coverage_off_attribute() {
     let result = fixture.verify();
     result.assert_failure("scripts/verify on unauthorized #[coverage(off)] attribute");
     result.assert_stderr_contains("forbidden `coverage(off)` attribute");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_list_form_verifier_attribute() {
+    let fixture = VerifyGateFixture::new();
+    let kernel_dir = fixture.repo.join("crates/vs-core/src/kernel");
+    fs::create_dir_all(&kernel_dir).expect("create kernel fixture dir");
+    fs::write(
+        kernel_dir.join("carrier.rs"),
+        "use vstd::prelude::*;\nverus! {\n#[verifier(external_body)]\npub fn forged_list_form_external_body() {}\n}\n",
+    )
+    .expect("write kernel/carrier.rs");
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on list-form #[verifier(external_body)] attribute");
+    result.assert_stderr_contains(
+        "kernel/carrier.rs: forbidden list-form `#[verifier(...)]` attribute; use canonical `#[verifier::...]` syntax",
+    );
+    result.assert_stderr_contains(
+        "kernel/carrier.rs: forbidden verifier attribute `#[verifier::external_body]`",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_alternate_verus_macro_entrypoint() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nverus_keep_ghost! {{\n    pub proof fn cheat()\n        ensures\n            false,\n    {{\n        assume(false);\n    }}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on alternate Verus macro verus_keep_ghost!");
+    result.assert_stderr_contains(
+        "forbidden alternate Verus macro `verus_keep_ghost!` (only `verus! { ... }` is permitted)",
+    );
 }
 
 // ---------------------------------------------------------------------------

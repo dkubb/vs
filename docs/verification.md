@@ -45,8 +45,23 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   forbidden-construct checks inside TCB modules (`trusted_std.rs` and
   `boundary/*.rs`): `assume(...)`, `admit()`, `assume_new()`, `axiom fn`,
   `#[verifier::axiom]`, `#[verifier::exec_allows_no_decreases_clause]`,
-  `assume_specification`, and `unsafe` are strictly banned everywhere. Every
-  live `#[verifier::external_body]`, `#[verifier::external_type_specification]`,
+  `assume_specification`, and `unsafe` are strictly banned everywhere. To
+  keep `verus! { ... }` plus canonical `#[verifier::...]` as the single
+  audited Verus syntax (`FIX-10`), `scripts/verify` also rejects list-form
+  `#[verifier(...)]` attributes outright (including inside `#[cfg_attr(...)]`,
+  while still extracting inner names so forbidden/TCB directives are doubly
+  caught), `#[verus::...]` tool attributes, alternate Verus attribute
+  proc-macros (`#[verus_spec]`, `#[verus_verify]`, `#[vstd::contrib::...]`,
+  `#[verus_builtin_macros::...]`, `#[auto_spec]`, `#[is_variant*]`,
+  `#[make_spec_type]`, `#[self_view]`, `#[verus_enum_synthesize]`), alternate
+  Verus bang macros (`verus_keep_ghost!`, `verus_erase_ghost!`, `verus_impl!`,
+  `verus_trait_impl!`, `verus_proof_expr!`, `verus_exec_expr*!`,
+  `verus_*_macro_exprs!`, `proof!`, `proof_decl!`, `proof_with!`,
+  `struct_with_invariants!`, `vstd::contrib::*!`,
+  `verus_builtin_macros::*!`) across all macro AST positions (while descending
+  into `verus!` in statement/item positions), and Verus macro/attribute
+  alias-smuggling `use` imports (including renaming `verus`). Every live
+  `#[verifier::external_body]`, `#[verifier::external_type_specification]`,
   `#[verifier::external_trait_specification]`,
   `#[verifier::external_fn_specification]`, `#[verifier::external]`, `uninterp`,
   and `Gate::VALID` site in `crates/vs-core/src` is collected as a
@@ -54,16 +69,18 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   (zero duplicates, zero unlisted sites, zero stale manifest entries) against
   `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned in
   `docs/verification.md`.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **28/28**
+- **Verify-gate negative controls (`just verify-gate`):** runs all **30/30**
   control tests in `tests/verify_gate.rs` via `cargo nextest` (and runs on
   every push/PR in the pinned `ubuntu-24.04` `verify-gate` job in
   `.github/workflows/ci.yml` alongside `rust-script --test scripts/verify`),
   covering AST hygiene rejections (including `assume(false)` inside TCB files,
-  unlisted `#[verifier::external_body]` inside TCB files, `Refined::from_proven`
-  inside `boundary/`, and unauthorized `#[coverage(off)]`), layer-import
-  violation rejections (both `crate::` and relative `super::` imports),
-  zero-body count detection, Verus negative fail-to-verify fixtures (including
-  dead-arm unsoundness), and downstream proof-bypass controls.
+  unlisted `#[verifier::external_body]` inside TCB files, list-form
+  `#[verifier(external_body)]`, alternate Verus macro entrypoints such as
+  `verus_keep_ghost!`, `Refined::from_proven` inside `boundary/`, and
+  unauthorized `#[coverage(off)]`), layer-import violation rejections (both
+  `crate::` and relative `super::` imports), zero-body count detection, Verus
+  negative fail-to-verify fixtures (including dead-arm unsoundness), and
+  downstream proof-bypass controls.
 - **Isolated mutation testing (`just mutants`):** runs
   `cargo mutants --workspace --no-shuffle -j 2` (accepting extra CLI flags via
   positional arguments) with `env -u CARGO_TARGET_DIR` and
