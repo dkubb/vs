@@ -421,7 +421,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (16 tests)
+// VerifyGate controls (19 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -664,6 +664,50 @@ fn verify_gate_rejects_extern_crate_vstd_alias() {
     result.assert_failure("scripts/verify on extern crate vstd as v aliasing");
     result.assert_stderr_contains(
         "lib.rs: forbidden aliasing of Verus crate (`extern crate vstd as v`)",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_raw_ident_bypass_attempts() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nr#verus! {{\n    #[r#verifier::external_body]\n    pub fn forged_raw_external_body()\n        ensures\n            false,\n    {{}}\n\n    pub proof fn forged_raw_admit()\n        ensures\n            false,\n    {{\n        r#admit();\n    }}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on raw-identifier r#verus!/r#verifier/r#admit bypass");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden verifier attribute `#[verifier::external_body]`",
+    );
+    result.assert_stderr_contains("lib.rs: forbidden call `admit(...)`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_desugared_assume_underscore_builtin() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nverus! {{\n    pub proof fn forged_assume_underscore()\n        ensures\n            false,\n    {{\n        assume_(false);\n    }}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on desugared assume_(false) builtin inside verus!");
+    result.assert_stderr_contains("lib.rs: forbidden call `assume_(...)`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_assume_termination_attribute() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nverus! {{\n    #[verifier::assume_termination]\n    pub fn forged_assume_termination() {{\n        loop {{}}\n    }}\n\n    pub fn forged_loop_assume_termination() {{\n        #[verifier::assume_termination]\n        loop {{}}\n    }}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on #[verifier::assume_termination] inside verus!");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden verifier attribute `#[verifier::assume_termination]`",
     );
 }
 

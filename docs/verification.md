@@ -43,22 +43,32 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   failure or zero verified project library bodies fails the gate.
 - **AST hygiene & mechanical TCB discipline:** `scripts/verify` never skips
   forbidden-construct checks inside TCB modules (`trusted_std.rs` and
-  `boundary/*.rs`): `assume(...)`, `admit()`, `assume_new()`, `axiom fn`,
+  `boundary/*.rs`): `assume(...)`, `admit()`, `assume_new()`, desugared
+  `verus_builtin` intrinsics (`assume_(...)`, `assume_new_fallback(...)`,
+  `inline_air_stmt(...)`, `no_unwind(...)`, `no_unwind_when(...)`), `axiom fn`,
   `#[verifier::axiom]`, `#[verifier::exec_allows_no_decreases_clause]`,
-  `assume_specification`, and `unsafe` are strictly banned everywhere. To
-  keep `verus! { ... }` plus canonical `#[verifier::...]` as the single
-  audited Verus syntax (`FIX-10`, `FIX-12`), `scripts/verify` parses
-  `#[cfg_attr(...)]` fail-closed (supporting Rust 1.88+ `cfg_boolean_literals`
-  such as `true`, `not(false)`, `all(...)`, and `any(...)`, recursively
-  descending into nested `cfg_attr(...)`, and emitting an explicit hygiene
-  violation on any unparseable `cfg_attr(...)` form), rejects list-form
-  `#[verifier(...)]` attributes outright (including inside `#[cfg_attr(...)]`,
-  while still extracting inner names so forbidden/TCB directives are doubly
-  caught), `#[verus::...]` tool attributes, alternate Verus attribute
-  proc-macros (`#[verus_spec]`, `#[verus_verify]`, `#[vstd::contrib::...]`,
-  `#[verus_builtin_macros::...]`, `#[auto_spec]`, `#[is_variant*]`,
-  `#[make_spec_type]`, `#[self_view]`, `#[verus_enum_synthesize]`), alternate
-  Verus bang macros (`verus_keep_ghost!`, `verus_erase_ghost!`, `verus_impl!`,
+  `#[verifier::assume_termination]` (enforced across all AST attribute
+  positions including functions, closures, and loops),
+  `#[verifier::assume_unsupported_attributes]`, `assume_specification`, and
+  `unsafe` are strictly banned everywhere. To keep `verus! { ... }` plus
+  canonical `#[verifier::...]` as the single audited Verus syntax (`FIX-10`,
+  `FIX-12`, `FIX-14`), `scripts/verify` normalizes every AST identifier by
+  stripping leading `r#` raw-identifier prefixes (`ident_name` / `ident_eq`)
+  across macros, attributes, `cfg_attr` predicates (`not`/`all`/`any`),
+  `coverage(off)`, `use` trees, `extern crate` aliases, calls (peeling
+  surrounding parentheses), method/path/field checks, layer-import paths, and
+  TCB symbol extraction; parses `#[cfg_attr(...)]` fail-closed (supporting Rust
+  1.88+ `cfg_boolean_literals` such as `true`, `not(false)`, `all(...)`, and
+  `any(...)`, recursively descending into nested `cfg_attr(...)`, and emitting
+  an explicit hygiene violation on any unparseable `cfg_attr(...)` form);
+  rejects list-form `#[verifier(...)]` attributes outright (including inside
+  `#[cfg_attr(...)]`, while still extracting inner names so forbidden/TCB
+  directives are doubly caught), `#[verus::...]` tool attributes, alternate
+  Verus attribute proc-macros (`#[verus_spec]`, `#[verus_verify]`,
+  `#[vstd::contrib::...]`, `#[verus_builtin_macros::...]`, `#[auto_spec]`,
+  `#[is_variant*]`, `#[make_spec_type]`, `#[self_view]`,
+  `#[verus_enum_synthesize]`), alternate Verus bang macros
+  (`verus_keep_ghost!`, `verus_erase_ghost!`, `verus_impl!`,
   `verus_trait_impl!`, `verus_proof_expr!`, `verus_exec_expr*!`,
   `verus_*_macro_exprs!`, `proof!`, `proof_decl!`, `proof_with!`,
   `struct_with_invariants!`, `vstd::contrib::*!`,
@@ -69,16 +79,17 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `extern crate verus_builtin_macros`, aliasing `extern crate` on `vstd` /
   `__vstd` / `verus_builtin`, and defense-in-depth renaming of `verus` or any
   forbidden Verus macro/attribute/call identifier even outside a Verus path.
-  Every live
-  `#[verifier::external_body]`, `#[verifier::external_type_specification]`,
+  Every live `#[verifier::external_body]`,
+  `#[verifier::external_type_specification]`,
   `#[verifier::external_trait_specification]`,
+  `#[verifier::external_trait_extension]`,
   `#[verifier::external_fn_specification]`, `#[verifier::external]`, `uninterp`,
   and `Gate::VALID` site in `crates/vs-core/src` is collected as a
   `(rel_path, kind, symbol)` tuple and reconciled for exact 1:1 set equality
   (zero duplicates, zero unlisted sites, zero stale manifest entries) against
   `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned in
   `docs/verification.md`.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **33/33**
+- **Verify-gate negative controls (`just verify-gate`):** runs all **36/36**
   control tests in `tests/verify_gate.rs` via `cargo nextest` (and runs on
   every push/PR in the pinned `ubuntu-24.04` `verify-gate` job in
   `.github/workflows/ci.yml` alongside `rust-script --test scripts/verify`),
@@ -86,13 +97,15 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   unlisted `#[verifier::external_body]` inside TCB files, list-form
   `#[verifier(external_body)]`, `#[cfg_attr(true, verifier::external_body)]`
   and `#[cfg_attr(not(false), verifier::external_body)]` boolean-literal
-  bypasses, alternate Verus macro entrypoints such as `verus_keep_ghost!`,
-  two-step `vstd::prelude` alias smuggling, `extern crate vstd as v`,
-  `Refined::from_proven` inside `boundary/`, and unauthorized
-  `#[coverage(off)]`), layer-import violation rejections (both `crate::` and
-  relative `super::` imports), zero-body count detection, Verus negative
-  fail-to-verify fixtures (including dead-arm unsoundness), and downstream
-  proof-bypass controls.
+  bypasses, raw-identifier `r#verus!` / `#[r#verifier::external_body]` /
+  `r#admit()` bypasses, desugared `assume_(false)` calls,
+  `#[verifier::assume_termination]` on functions and loops, alternate Verus
+  macro entrypoints such as `verus_keep_ghost!`, two-step `vstd::prelude` alias
+  smuggling, `extern crate vstd as v`, `Refined::from_proven` inside
+  `boundary/`, and unauthorized `#[coverage(off)]`), layer-import violation
+  rejections (both `crate::` and relative `super::` imports), zero-body count
+  detection, Verus negative fail-to-verify fixtures (including dead-arm
+  unsoundness), and downstream proof-bypass controls.
 - **Isolated mutation testing (`just mutants`):** runs
   `cargo mutants --workspace --no-shuffle -j 2` (accepting extra CLI flags via
   positional arguments) with `env -u CARGO_TARGET_DIR` and

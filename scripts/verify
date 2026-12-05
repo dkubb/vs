@@ -83,7 +83,12 @@ const DOWNSTREAM_PROFILES: &[(&str, &[&str])] = &[
 ];
 
 /// Verifier attributes forbidden everywhere (including inside TCB modules).
-const ALWAYS_FORBIDDEN_VERIFIER_ATTRS: &[&str] = &["exec_allows_no_decreases_clause", "axiom"];
+const ALWAYS_FORBIDDEN_VERIFIER_ATTRS: &[&str] = &[
+    "assume_termination",
+    "assume_unsupported_attributes",
+    "axiom",
+    "exec_allows_no_decreases_clause",
+];
 
 /// Verifier attributes tracked in the 1:1 TCB ledger (forbidden outside
 /// allowlisted TCB modules except `#[verifier::external_body]` on `Gate::VALID`).
@@ -91,12 +96,27 @@ const TCB_VERIFIER_ATTRS: &[&str] = &[
     "external",
     "external_body",
     "external_fn_specification",
-    "external_type_specification",
+    "external_trait_extension",
     "external_trait_specification",
+    "external_type_specification",
 ];
 
 /// Function call identifiers forbidden everywhere (including inside TCB modules).
-const FORBIDDEN_CALLS: &[&str] = &["admit", "assume", "assume_new"];
+///
+/// Includes surface forms (`admit`, `assume`, `assume_new`) plus desugared
+/// `verus_builtin` intrinsics (`assume_`, `assume_new_fallback`,
+/// `inline_air_stmt`, `no_unwind`, `no_unwind_when`) so callers cannot bypass
+/// AST checks by invoking Verus's lowered builtins directly.
+const FORBIDDEN_CALLS: &[&str] = &[
+    "admit",
+    "assume",
+    "assume_",
+    "assume_new",
+    "assume_new_fallback",
+    "inline_air_stmt",
+    "no_unwind",
+    "no_unwind_when",
+];
 
 /// Alternate Verus bang macros forbidden everywhere so `verus! { ... }` is the
 /// single audited Verus block entrypoint.
@@ -1149,18 +1169,17 @@ impl FileAuditor<'_> {
     ) {
         let mut verifier_names = Vec::new();
         for attr in attrs {
-            // Malformed `cfg_attr(...)` attributes are also explicitly rejected
-            // fail-closed by `visit_attribute` -> `check_meta_syntax_aliases`.
+            // `ALWAYS_FORBIDDEN_VERIFIER_ATTRS` and malformed `cfg_attr(...)`
+            // attributes are enforced fail-closed across every AST position
+            // (items, impl/trait items, closures, loops, statements) inside
+            // `visit_attribute`. Here we enforce TCB-scoped attributes and
+            // record 1:1 TCB ledger sites.
             let _ = extract_verifier_attr_names(attr, &mut verifier_names);
         }
         let has_ext_type = verifier_names
             .iter()
             .any(|name| name == "external_type_specification");
         for name in verifier_names {
-            if ALWAYS_FORBIDDEN_VERIFIER_ATTRS.contains(&name.as_str()) {
-                self.push(format!("forbidden verifier attribute `#[verifier::{name}]`"));
-                continue;
-            }
             if !TCB_VERIFIER_ATTRS.contains(&name.as_str()) {
                 continue;
             }
@@ -1244,7 +1263,7 @@ impl FileAuditor<'_> {
             .path()
             .segments
             .iter()
-            .map(|seg| seg.ident.to_string())
+            .map(|seg| ident_name(&seg.ident))
             .collect();
         if segs.last().is_some_and(|seg| seg == "verifier") {
             if matches!(meta, Meta::List(_)) {
@@ -1400,7 +1419,7 @@ impl FileAuditor<'_> {
     fn check_use_tree(&mut self, tree: &UseTree, prefix: &[String]) {
         match tree {
             UseTree::Path(path) => {
-                let seg = path.ident.to_string();
+                let seg = ident_name(&path.ident);
                 if self.is_boundary && seg == "from_proven" {
                     self.push("forbidden `from_proven` import in Layer 4 boundary module");
                 }
@@ -1410,7 +1429,7 @@ impl FileAuditor<'_> {
                 self.check_use_tree(&path.tree, &next);
             }
             UseTree::Name(name) => {
-                let seg = name.ident.to_string();
+                let seg = ident_name(&name.ident);
                 if self.is_boundary && seg == "from_proven" {
                     self.push("forbidden `from_proven` import in Layer 4 boundary module");
                 }
@@ -1420,8 +1439,8 @@ impl FileAuditor<'_> {
                 self.check_verus_import(&full, None);
             }
             UseTree::Rename(rename) => {
-                let seg = rename.ident.to_string();
-                let alias = rename.rename.to_string();
+                let seg = ident_name(&rename.ident);
+                let alias = ident_name(&rename.rename);
                 if self.is_boundary && seg == "from_proven" {
                     self.push("forbidden `from_proven` import in Layer 4 boundary module");
                 }
@@ -1451,7 +1470,7 @@ impl FileAuditor<'_> {
         let segments: Vec<String> = path
             .segments
             .iter()
-            .map(|seg| seg.ident.to_string())
+            .map(|seg| ident_name(&seg.ident))
             .collect();
         let Some(resolved) = resolve_crate_path(&self.current_mod_path, &segments) else {
             return;
@@ -1477,6 +1496,13 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
         self.check_meta_syntax_aliases(&attr.meta);
+        let mut verifier_names = Vec::new();
+        let _ = extract_verifier_attr_names(attr, &mut verifier_names);
+        for name in verifier_names {
+            if ALWAYS_FORBIDDEN_VERIFIER_ATTRS.contains(&name.as_str()) {
+                self.push(format!("forbidden verifier attribute `#[verifier::{name}]`"));
+            }
+        }
         if !self.suppress_cov_attr_check && attr_has_coverage_off(attr) {
             self.push(
                 "forbidden `coverage(off)` attribute (allowed only on `kernel/laws.rs::unwrap_proved_some`)",
@@ -1514,7 +1540,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 if is_cfg_test(&item_mod.attrs) {
                     self.inside_cfg_test = true;
                 }
-                let mod_name = item_mod.ident.to_string();
+                let mod_name = ident_name(&item_mod.ident);
                 self.check_item_attrs(&item_mod.attrs, false, &mod_name);
                 let pushed_inline = item_mod.content.is_some();
                 if pushed_inline {
@@ -1538,14 +1564,15 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 return;
             }
             Item::ExternCrate(item_extern) => {
-                let crate_name = item_extern.ident.to_string();
+                let crate_name = ident_name(&item_extern.ident);
                 self.check_item_attrs(&item_extern.attrs, false, &crate_name);
                 if crate_name == "verus_builtin_macros" {
                     self.push("forbidden `extern crate verus_builtin_macros`");
                 } else if matches!(crate_name.as_str(), "vstd" | "__vstd" | "verus_builtin") {
                     if let Some((_, alias)) = &item_extern.rename {
+                        let alias_name = ident_name(alias);
                         self.push(format!(
-                            "forbidden aliasing of Verus crate (`extern crate {crate_name} as {alias}`)"
+                            "forbidden aliasing of Verus crate (`extern crate {crate_name} as {alias_name}`)"
                         ));
                     }
                 }
@@ -1554,7 +1581,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.check_item_attrs(&item_macro.attrs, false, "<macro>");
             }
             Item::Fn(item_fn) => {
-                let fn_name = item_fn.sig.ident.to_string();
+                let fn_name = ident_name(&item_fn.sig.ident);
                 self.check_item_attrs(&item_fn.attrs, false, &fn_name);
                 self.check_signature(&item_fn.sig, &fn_name);
                 let allow_cov = self.is_vs_core_src
@@ -1577,7 +1604,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 if item_trait.unsafety.is_some() {
                     self.push("forbidden `unsafe trait`");
                 }
-                let trait_name = item_trait.ident.to_string();
+                let trait_name = ident_name(&item_trait.ident);
                 self.check_item_attrs(&item_trait.attrs, false, &trait_name);
                 let prev_trait = self.current_trait_name.replace(trait_name);
                 visit::visit_item_trait(self, item_trait);
@@ -1602,25 +1629,36 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 return;
             }
             Item::Struct(item_struct) => {
-                self.check_item_attrs(&item_struct.attrs, false, &item_struct.ident.to_string());
+                let sym = ident_name(&item_struct.ident);
+                self.check_item_attrs(&item_struct.attrs, false, &sym);
             }
             Item::Enum(item_enum) => {
-                self.check_item_attrs(&item_enum.attrs, false, &item_enum.ident.to_string());
+                let sym = ident_name(&item_enum.ident);
+                self.check_item_attrs(&item_enum.attrs, false, &sym);
             }
             Item::Const(item_const) => {
-                self.check_item_attrs(&item_const.attrs, false, &item_const.ident.to_string());
+                let sym = ident_name(&item_const.ident);
+                self.check_item_attrs(&item_const.attrs, false, &sym);
             }
             Item::Static(item_static) => {
-                self.check_item_attrs(&item_static.attrs, false, &item_static.ident.to_string());
+                let sym = ident_name(&item_static.ident);
+                self.check_item_attrs(&item_static.attrs, false, &sym);
             }
             Item::Type(item_type) => {
-                self.check_item_attrs(&item_type.attrs, false, &item_type.ident.to_string());
+                let sym = ident_name(&item_type.ident);
+                self.check_item_attrs(&item_type.attrs, false, &sym);
             }
             Item::Union(item_union) => {
-                self.check_item_attrs(&item_union.attrs, false, &item_union.ident.to_string());
+                let sym = ident_name(&item_union.ident);
+                self.check_item_attrs(&item_union.attrs, false, &sym);
             }
             Item::TraitAlias(item_alias) => {
-                self.check_item_attrs(&item_alias.attrs, false, &item_alias.ident.to_string());
+                let sym = ident_name(&item_alias.ident);
+                self.check_item_attrs(&item_alias.attrs, false, &sym);
+            }
+            Item::BroadcastGroup(item_group) => {
+                let sym = ident_name(&item_group.ident);
+                self.check_item_attrs(&item_group.attrs, false, &sym);
             }
             Item::ForeignMod(item_foreign) => {
                 self.check_item_attrs(&item_foreign.attrs, false, "<extern>");
@@ -1638,22 +1676,26 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             .to_string();
         match item {
             ImplItem::Fn(ImplItemFn { attrs, sig, .. }) => {
-                let sym = format!("{prefix}::{}", sig.ident);
+                let sym = format!("{prefix}::{}", ident_name(&sig.ident));
                 self.check_item_attrs(attrs, false, &sym);
                 self.check_signature(sig, &sym);
             }
             ImplItem::Const(ImplItemConst { attrs, ident, .. }) => {
-                let allow_gate_valid = self.inside_gate_impl && ident == "VALID";
+                let allow_gate_valid = self.inside_gate_impl && ident_eq(ident, "VALID");
                 let sym = if allow_gate_valid {
                     prefix
                 } else {
-                    format!("{prefix}::{ident}")
+                    format!("{prefix}::{}", ident_name(ident))
                 };
                 self.check_item_attrs(attrs, allow_gate_valid, &sym);
             }
             ImplItem::Type(ImplItemType { attrs, ident, .. }) => {
-                let sym = format!("{prefix}::{ident}");
+                let sym = format!("{prefix}::{}", ident_name(ident));
                 self.check_item_attrs(attrs, false, &sym);
+            }
+            ImplItem::BroadcastGroup(item_group) => {
+                let sym = format!("{prefix}::{}", ident_name(&item_group.ident));
+                self.check_item_attrs(&item_group.attrs, false, &sym);
             }
             ImplItem::Macro(item_macro) => {
                 let sym = format!("{prefix}::<macro>");
@@ -1672,16 +1714,16 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             .to_string();
         match item {
             TraitItem::Fn(TraitItemFn { attrs, sig, .. }) => {
-                let sym = format!("{prefix}::{}", sig.ident);
+                let sym = format!("{prefix}::{}", ident_name(&sig.ident));
                 self.check_item_attrs(attrs, false, &sym);
                 self.check_signature(sig, &sym);
             }
             TraitItem::Const(TraitItemConst { attrs, ident, .. }) => {
-                let sym = format!("{prefix}::{ident}");
+                let sym = format!("{prefix}::{}", ident_name(ident));
                 self.check_item_attrs(attrs, false, &sym);
             }
             TraitItem::Type(TraitItemType { attrs, ident, .. }) => {
-                let sym = format!("{prefix}::{ident}");
+                let sym = format!("{prefix}::{}", ident_name(ident));
                 self.check_item_attrs(attrs, false, &sym);
             }
             TraitItem::Macro(item_macro) => {
@@ -1705,9 +1747,9 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.push("forbidden `assume(...)`");
             }
             Expr::Call(ExprCall { func, .. }) => {
-                if let Expr::Path(expr_path) = func.as_ref() {
+                if let Expr::Path(expr_path) = peel_expr_parens(func.as_ref()) {
                     if let Some(last) = expr_path.path.segments.last() {
-                        let name = last.ident.to_string();
+                        let name = ident_name(&last.ident);
                         if FORBIDDEN_CALLS.contains(&name.as_str()) {
                             self.push(format!("forbidden call `{name}(...)`"));
                         }
@@ -1715,7 +1757,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 }
             }
             Expr::MethodCall(ExprMethodCall { method, .. }) => {
-                if self.is_boundary && method == "from_proven" {
+                if self.is_boundary && ident_eq(method, "from_proven") {
                     self.push("forbidden `.from_proven(...)` call in Layer 4 boundary module");
                 }
             }
@@ -1724,9 +1766,12 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                     let constructs_refined = path
                         .segments
                         .last()
-                        .is_some_and(|seg| seg.ident == "Refined")
+                        .is_some_and(|seg| ident_eq(&seg.ident, "Refined"))
                         || (self.inside_refined_impl
-                            && path.segments.last().is_some_and(|seg| seg.ident == "Self"));
+                            && path
+                                .segments
+                                .last()
+                                .is_some_and(|seg| ident_eq(&seg.ident, "Self")));
                     if constructs_refined {
                         self.push("forbidden `Refined { ... }` construction outside `verus!`");
                     }
@@ -1735,7 +1780,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             Expr::Field(ExprField { member, .. }) => {
                 if !self.inside_verus && !self.inside_cfg_test && self.inside_refined_impl {
                     if let Member::Named(ident) = member {
-                        if ident == "inner" {
+                        if ident_eq(ident, "inner") {
                             self.push(
                                 "forbidden access to `Refined.inner` inside impl outside `verus!`",
                             );
@@ -1749,11 +1794,40 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
     }
 
     fn visit_path(&mut self, path: &'ast SynPath) {
-        if self.is_boundary && path.segments.iter().any(|seg| seg.ident == "from_proven") {
+        if self.is_boundary
+            && path
+                .segments
+                .iter()
+                .any(|seg| ident_eq(&seg.ident, "from_proven"))
+        {
             self.push("forbidden `from_proven` reference in Layer 4 boundary module");
         }
         self.check_path_layer_reference(path);
         visit::visit_path(self, path);
+    }
+}
+
+/// Normalize a `verus_syn::Ident` by stripping any leading `r#` raw-identifier prefix.
+fn ident_name(ident: &Ident) -> String {
+    let raw = ident.to_string();
+    raw.strip_prefix("r#").unwrap_or(&raw).to_string()
+}
+
+/// Compare a `verus_syn::Ident` against an expected canonical identifier name,
+/// ignoring any leading `r#` raw-identifier prefix.
+fn ident_eq(ident: &Ident, expected: &str) -> bool {
+    let raw = ident.to_string();
+    raw.strip_prefix("r#").unwrap_or(&raw) == expected
+}
+
+/// Strip surrounding parenthesized or invisible macro-group wrappers from an expression.
+fn peel_expr_parens(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Paren(paren) => expr = &paren.expr,
+            Expr::Group(group) => expr = &group.expr,
+            _ => return expr,
+        }
     }
 }
 
@@ -1763,7 +1837,7 @@ fn impl_self_type_name(ty: &verus_syn::Type) -> String {
             .path
             .segments
             .last()
-            .map_or_else(|| String::from("<unknown>"), |seg| seg.ident.to_string()),
+            .map_or_else(|| String::from("<unknown>"), |seg| ident_name(&seg.ident)),
         _ => String::from("<non-path>"),
     }
 }
@@ -1771,7 +1845,7 @@ fn impl_self_type_name(ty: &verus_syn::Type) -> String {
 fn is_cfg_attr_path(path: &SynPath) -> bool {
     path.segments
         .last()
-        .is_some_and(|seg| seg.ident == "cfg_attr")
+        .is_some_and(|seg| ident_eq(&seg.ident, "cfg_attr"))
 }
 
 /// Rust `cfg` predicate supporting Rust 1.88+ boolean literals (`true`/`false`),
@@ -1787,7 +1861,7 @@ impl Parse for CfgPredicate {
         if input.peek(Ident) && input.peek2(verus_syn::token::Paren) {
             let fork = input.fork();
             let ident: Ident = fork.parse()?;
-            match ident.to_string().as_str() {
+            match ident_name(&ident).as_str() {
                 "not" => {
                     let _: Ident = input.parse()?;
                     let content;
@@ -1851,8 +1925,8 @@ fn extract_verifier_attr_names(attr: &Attribute, out: &mut Vec<String>) -> Resul
 
 fn extract_verifier_meta_names(meta: &Meta, out: &mut Vec<String>) -> Result<(), String> {
     let segs = &meta.path().segments;
-    if segs.len() >= 2 && segs[0].ident == "verifier" {
-        out.push(segs[1].ident.to_string());
+    if segs.len() >= 2 && ident_eq(&segs[0].ident, "verifier") {
+        out.push(ident_name(&segs[1].ident));
         return Ok(());
     }
     if is_cfg_attr_path(meta.path()) {
@@ -1867,13 +1941,13 @@ fn extract_verifier_meta_names(meta: &Meta, out: &mut Vec<String>) -> Result<(),
             .path
             .segments
             .last()
-            .is_some_and(|seg| seg.ident == "verifier")
+            .is_some_and(|seg| ident_eq(&seg.ident, "verifier"))
         {
             if let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
             {
                 for inner_meta in &nested {
                     if let Some(seg) = inner_meta.path().segments.last() {
-                        out.push(seg.ident.to_string());
+                        out.push(ident_name(&seg.ident));
                     }
                 }
             }
@@ -1907,35 +1981,45 @@ fn meta_has_coverage_off(meta: &Meta) -> bool {
         .path
         .segments
         .last()
-        .is_some_and(|seg| seg.ident == "coverage")
+        .is_some_and(|seg| ident_eq(&seg.ident, "coverage"))
     {
-        return list.tokens.to_string().trim() == "off";
+        if let Ok(ident) = list.parse_args::<Ident>() {
+            return ident_eq(&ident, "off");
+        }
+        let raw = list.tokens.to_string();
+        let trimmed = raw.trim();
+        return trimmed.strip_prefix("r#").unwrap_or(trimmed) == "off";
     }
     false
 }
 
 fn is_cfg_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
+        if !attr
+            .path()
+            .get_ident()
+            .is_some_and(|ident| ident_eq(ident, "cfg"))
+        {
             return false;
         }
-        attr.meta
-            .require_list()
-            .is_ok_and(|list| list.tokens.to_string().trim() == "test")
+        attr.meta.require_list().is_ok_and(|list| {
+            list.parse_args::<Ident>()
+                .is_ok_and(|ident| ident_eq(&ident, "test"))
+        })
     })
 }
 
 fn is_verus_macro_path(path: &SynPath) -> bool {
     path.segments
         .last()
-        .is_some_and(|seg| seg.ident == "verus")
+        .is_some_and(|seg| ident_eq(&seg.ident, "verus"))
 }
 
 fn forbidden_verus_macro_reason(path: &SynPath) -> Option<String> {
     let segs: Vec<String> = path
         .segments
         .iter()
-        .map(|seg| seg.ident.to_string())
+        .map(|seg| ident_name(&seg.ident))
         .collect();
     if segs
         .windows(2)
@@ -1968,7 +2052,7 @@ fn is_gate_trait_impl(item_impl: &ItemImpl) -> bool {
         .trait_
         .as_ref()
         .and_then(|(_, path, _)| path.segments.last())
-        .is_some_and(|seg| seg.ident == "Gate")
+        .is_some_and(|seg| ident_eq(&seg.ident, "Gate"))
 }
 
 fn is_refined_type(ty: &verus_syn::Type) -> bool {
@@ -1977,7 +2061,7 @@ fn is_refined_type(ty: &verus_syn::Type) -> bool {
             .path
             .segments
             .last()
-            .is_some_and(|seg| seg.ident == "Refined");
+            .is_some_and(|seg| ident_eq(&seg.ident, "Refined"));
     }
     false
 }
@@ -3158,6 +3242,284 @@ verus! {
         assert!(
             violations.is_empty(),
             "top-level `lib.rs` `pub use vstd as __vstd;` must stay permitted, got: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_normalizes_raw_identifiers_across_all_ast_positions() {
+        let forbidden_cases = [
+            (
+                "kernel/carrier.rs",
+                "r#verus! { pub proof fn cheat() { r#admit(); } }\n",
+                "forbidden call `admit(...)`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { pub proof fn cheat() { (r#admit)(); } }\n",
+                "forbidden call `admit(...)`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[r#verifier::external_body] pub fn a() {} }\n",
+                "forbidden verifier attribute `#[verifier::external_body]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[verifier::r#external_body] pub fn b() {} }\n",
+                "forbidden verifier attribute `#[verifier::external_body]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[r#verifier::r#external_body] pub fn c() {} }\n",
+                "forbidden verifier attribute `#[verifier::external_body]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[r#verifier(r#external_body)] pub fn d() {} }\n",
+                "forbidden list-form `#[verifier(...)]` attribute",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[r#cfg_attr(r#not(false), r#verifier::r#external_body)] pub fn e() {} }\n",
+                "forbidden verifier attribute `#[verifier::external_body]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[r#cfg_attr(r#all(true), r#verifier::r#assume_termination)] pub fn f() {} }\n",
+                "forbidden verifier attribute `#[verifier::assume_termination]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[r#cfg_attr(r#any(true), r#verus::r#internal(verify))]\npub fn g() {}\n",
+                "forbidden Verus tool attribute `#[verus::internal]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use r#vstd::r#prelude as p;\n",
+                "forbidden renaming of Verus import `vstd::prelude` (`prelude as p`)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use p::r#verus as v;\n",
+                "forbidden renaming of `verus` macro import (`verus as v`)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use p::r#admit as ok;\n",
+                "forbidden renaming of Verus directive import `p::admit` (`admit as ok`)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "extern crate r#vstd as v;\n",
+                "forbidden aliasing of Verus crate (`extern crate vstd as v`)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "extern crate r#verus_builtin_macros;\n",
+                "forbidden `extern crate verus_builtin_macros`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[r#coverage(off)]\npub fn h() {}\n",
+                "forbidden `coverage(off)` attribute",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[coverage(r#off)]\npub fn i() {}\n",
+                "forbidden `coverage(off)` attribute",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[r#cfg_attr(r#not(false), r#coverage(r#off))]\npub fn j() {}\n",
+                "forbidden `coverage(off)` attribute",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use crate::r#boundary::X;\n",
+                "forbidden lower-to-higher layer import `crate::boundary`",
+            ),
+            (
+                "implies.rs",
+                "fn leak() { let _ = super::r#boundary::url::HTTP_URL_MAX_LEN; }\n",
+                "forbidden lower-to-higher layer path `super::boundary::url::HTTP_URL_MAX_LEN`",
+            ),
+            (
+                "boundary/url.rs",
+                "fn a() { let _ = S::r#from_proven(); }\n",
+                "forbidden `from_proven` reference in Layer 4 boundary module",
+            ),
+            (
+                "boundary/url.rs",
+                "fn b(x: S) { let _ = x.r#from_proven(); }\n",
+                "forbidden `.from_proven(...)` call in Layer 4 boundary module",
+            ),
+            (
+                "boundary/url.rs",
+                "use crate::Refined::r#from_proven;\n",
+                "forbidden `from_proven` import in Layer 4 boundary module",
+            ),
+            (
+                "kernel/carrier.rs",
+                "r#verus_keep_ghost! { pub proof fn cheat() {} }\n",
+                "forbidden alternate Verus macro `verus_keep_ghost!`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[r#verus_verify]\npub fn k() {}\n",
+                "forbidden alternate Verus attribute `#[verus_verify]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "impl<T, R> r#Refined<T, R> { pub fn s(inner: T) -> Self { Self { inner } } }\n",
+                "forbidden `Refined { ... }` construction outside `verus!`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "impl<T, R> r#Refined<T, R> { pub fn p(&self) -> &T { &self.r#inner } }\n",
+                "forbidden access to `Refined.inner` inside impl outside `verus!`",
+            ),
+        ];
+        for (path, src, expected) in forbidden_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must reject raw-ident `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+
+        // Raw identifiers on legitimate `Gate::VALID` normalize to canonical TCB symbols.
+        let raw_gate = r#"
+use vstd::prelude::*;
+r#verus! {
+    impl r#Gate for r#MyGate {
+        #[r#verifier::r#external_body]
+        const r#VALID: () = assert!(true);
+        open spec fn gate_wf() -> bool { true }
+    }
+}
+"#;
+        let mut violations = Vec::new();
+        let mut sites = Vec::new();
+        audit_source_file(
+            "primitive/numeric.rs",
+            raw_gate,
+            true,
+            &mut violations,
+            Some(&mut sites),
+        );
+        assert!(
+            violations.is_empty(),
+            "unexpected violations for raw-ident Gate::VALID: {violations:?}"
+        );
+        assert_eq!(
+            sites,
+            vec![TcbSite::new("primitive/numeric.rs", "gate_valid", "MyGate")]
+        );
+    }
+
+    #[test]
+    fn hygiene_rejects_desugared_verus_builtins_and_successor_attributes() {
+        let forbidden_cases = [
+            (
+                "kernel/carrier.rs",
+                "verus! { pub proof fn cheat() { assume_(false); } }\n",
+                "forbidden call `assume_(...)`",
+            ),
+            (
+                "trusted_std.rs",
+                "verus! { pub proof fn cheat() { vstd::prelude::r#assume_(false); } }\n",
+                "forbidden call `assume_(...)`",
+            ),
+            (
+                "boundary/url.rs",
+                "verus! { pub proof fn cheat() { (assume_)(false); } }\n",
+                "forbidden call `assume_(...)`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { pub fn g() -> Ghost<()> { Ghost::<()>::assume_new_fallback(|| ()) } }\n",
+                "forbidden call `assume_new_fallback(...)`",
+            ),
+            (
+                "trusted_std.rs",
+                "verus! { pub proof fn cheat() { inline_air_stmt(\"(assume false)\"); } }\n",
+                "forbidden call `inline_air_stmt(...)`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { pub fn cheat() { no_unwind(); } }\n",
+                "forbidden call `no_unwind(...)`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { pub fn cheat() { no_unwind_when(true); } }\n",
+                "forbidden call `no_unwind_when(...)`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use vstd::prelude::assume_;\n",
+                "forbidden Verus directive import `vstd::prelude::assume_`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use p::assume_ as ok;\n",
+                "forbidden renaming of Verus directive import `p::assume_` (`assume_ as ok`)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[verifier::assume_termination] pub fn inf() { loop {} } }\n",
+                "forbidden verifier attribute `#[verifier::assume_termination]`",
+            ),
+            (
+                "trusted_std.rs",
+                "verus! { #[verifier::assume_termination] pub fn inf() { loop {} } }\n",
+                "forbidden verifier attribute `#[verifier::assume_termination]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { pub fn inf() { #[verifier::assume_termination] loop {} } }\n",
+                "forbidden verifier attribute `#[verifier::assume_termination]`",
+            ),
+            (
+                "trusted_std.rs",
+                "verus! { #[verifier::assume_unsupported_attributes] pub fn sneaky() {} }\n",
+                "forbidden verifier attribute `#[verifier::assume_unsupported_attributes]`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "verus! { #[verifier::external_trait_extension(FooSpec via FooSpecImpl)] pub trait ExFoo {} }\n",
+                "forbidden verifier attribute `#[verifier::external_trait_extension]`",
+            ),
+        ];
+        for (path, src, expected) in forbidden_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must reject `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+
+        // Inside a TCB module, `external_trait_extension` is tracked in live TCB sites
+        // so any unlisted use fails 1:1 TCB ledger reconciliation.
+        let mut violations = Vec::new();
+        let mut sites = Vec::new();
+        audit_source_file(
+            "trusted_std.rs",
+            "verus! { #[verifier::external_trait_extension(FooSpec via FooSpecImpl)] pub trait ExFoo {} }\n",
+            true,
+            &mut violations,
+            Some(&mut sites),
+        );
+        assert!(violations.is_empty(), "got: {violations:?}");
+        assert_eq!(
+            sites,
+            vec![TcbSite::new(
+                "trusted_std.rs",
+                "external_trait_extension",
+                "ExFoo"
+            )]
         );
     }
 }
