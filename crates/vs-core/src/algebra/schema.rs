@@ -1118,9 +1118,9 @@ proof fn lemma_mul_pow10_preserves_decimal_le(m: int, s: nat, diff: nat, val_m: 
 
 /// Abstract outcome of `spec_fuse_int_intervals`.
 pub enum SpecIntFuseOutcome {
-    /// Incompatible domains or cross-scale overflow.
+    /// Cross-scale decimal alignment overflow (`checked_mul_pow10` returned `None`).
     Incompatible,
-    /// Disjoint intervals (`∅`).
+    /// Disjoint intervals or distinct integer-regime carrier families (`∅`).
     Disjoint,
     /// Fused canonical integer interval.
     Fused(SpecIntInterval),
@@ -1182,7 +1182,7 @@ pub open spec fn spec_fuse_int_intervals(
                 }
             }
         },
-        _ => SpecIntFuseOutcome::Incompatible,
+        _ => SpecIntFuseOutcome::Disjoint,
     }
 }
 
@@ -1833,7 +1833,7 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
                 }
             }
         },
-        _ => IntFuseOutcome::Incompatible,
+        _ => IntFuseOutcome::Disjoint,
     }
 }
 
@@ -4160,10 +4160,18 @@ impl SpecSchema {
 
     /// Recursive canonical well-formedness predicate for [`SpecSchema`] trees:
     ///
+    /// - `Str`: `0 <= len.0 <= len.1`, canonical `alphabet`; zero-max strings
+    ///   (`len.1 == 0`) collapse to canonical `{""}` (`len: (0, 0),
+    ///   unit: LenUnit::Chars, alphabet: full, first: None`); any `Some(f)`
+    ///   first-character set is a canonical strict non-empty proper subset of
+    ///   `alphabet`.
     /// - `Collection`: `0 <= len.0 <= len.1`; zero-max collections (`len.1 == 0`)
     ///   collapse to `{[]}` (`len: (0, 0), element: None, sorted: false,
-    ///   unique: false`); any `Some(el)` element is non-`Empty` and canonical.
-    /// - `Canonicalized`: `inner` is non-`Empty` and canonical.
+    ///   unique: false`); collections with `len.1 <= 1` carry `sorted: false,
+    ///   unique: false`; any `Some(el)` element is non-`Empty` and canonical.
+    /// - `Canonicalized`: `inner` is canonical, neither `Empty` nor a
+    ///   non-string carrier (`Interval` / `Collection`), and not an immediately
+    ///   nested `Canonicalized` with the same [`Morphism`].
     /// - `Union` / `Intersection`: valid flat strictly sorted branch list with
     ///   canonical children.
     #[verifier::opaque]
@@ -4171,14 +4179,20 @@ impl SpecSchema {
         decreases self,
     {
         match self {
-            Self::Empty
-            | Self::Interval(_)
-            | Self::Str { .. }
-            | Self::Regex(_)
-            | Self::Enumerated(_) => true,
+            Self::Empty | Self::Interval(_) | Self::Regex(_) | Self::Enumerated(_) => true,
+            Self::Str { len, unit, alphabet, first } => {
+                0 <= len.0 <= len.1 && spec_canonical_ranges(alphabet) && (len.1 == 0 ==> (len.0
+                    == 0 && unit == LenUnit::Chars && alphabet == seq![('\0', '\u{10FFFF}')]
+                    && first.is_none())) && match first {
+                    Some(f) => spec_canonical_ranges(f) && f != alphabet && (forall|c: char|
+                     #[trigger]
+                        spec_ranges_contains(f, c) ==> spec_ranges_contains(alphabet, c)),
+                    None => true,
+                }
+            },
             Self::Collection { len, element, sorted, unique } => {
-                0 <= len.0 <= len.1 && (len.1 == 0 ==> (len.0 == 0 && element.is_none() && !sorted
-                    && !unique)) && match element {
+                0 <= len.0 <= len.1 && (len.1 == 0 ==> (len.0 == 0 && element.is_none())) && (len.1
+                    <= 1 ==> (!sorted && !unique)) && match element {
                     Some(el) => *el != Self::Empty && el.is_canonical(),
                     None => true,
                 }
@@ -4191,8 +4205,12 @@ impl SpecSchema {
                 spec_branch_models_valid(BranchKind::Intersection, branches) && forall|i: int|
                     0 <= i < branches.len() ==> (#[trigger] branches[i]).is_canonical()
             },
-            Self::Canonicalized { morphism: _, inner } => {
-                *inner != Self::Empty && inner.is_canonical()
+            Self::Canonicalized { morphism, inner } => {
+                !matches!(*inner, Self::Empty | Self::Interval(_) | Self::Collection { .. }) && (
+                match *inner {
+                    Self::Canonicalized { morphism: inner_m, .. } => inner_m != morphism,
+                    _ => true,
+                }) && inner.is_canonical()
             },
         }
     }
@@ -4280,6 +4298,97 @@ pub open spec fn spec_branch_models_valid(kind: BranchKind, models: Seq<SpecSche
         0 <= i < models.len() - 1 ==> spec_schema_lt(#[trigger] models[i], models[i + 1]))
 }
 
+/// Canonical string schema constructor at the specification level.
+///
+/// - Collapses zero-max strings (`len.1 == 0`) to canonical `{""}`
+///   (`len: (0, 0), unit: LenUnit::Chars, alphabet: full, first: None`).
+/// - When `first == Some(f)`, intersects `f` with `alphabet`:
+///   - if disjoint (`None`), collapses to canonical `{""}` when
+///     `LenBound::spec_contains(len, 0)` or `SpecSchema::Empty` otherwise;
+///   - if equal to `alphabet`, strips redundant `first` to `None`;
+///   - otherwise keeps `Some(f ∩ alphabet)` (strict non-empty proper subset of
+///     `alphabet`).
+pub open spec fn spec_string(
+    len: (int, int),
+    unit: LenUnit,
+    alphabet: Seq<(char, char)>,
+    first: Option<Seq<(char, char)>>,
+) -> SpecSchema {
+    let empty_str = SpecSchema::Str {
+        len: (0, 0),
+        unit: LenUnit::Chars,
+        alphabet: seq![('\0', '\u{10FFFF}')],
+        first: None,
+    };
+    if len.1 == 0 {
+        empty_str
+    } else {
+        match first {
+            None => SpecSchema::Str { len, unit, alphabet, first: None },
+            Some(f) => match spec_charset_intersect(f, alphabet) {
+                None => if LenBound::spec_contains(len, 0) {
+                    empty_str
+                } else {
+                    SpecSchema::Empty
+                },
+                Some(ff) => {
+                    let final_first = if ff == alphabet {
+                        None
+                    } else {
+                        Some(ff)
+                    };
+                    SpecSchema::Str { len, unit, alphabet, first: final_first }
+                },
+            },
+        }
+    }
+}
+
+/// Denotational soundness of [`spec_string`]: canonicalising zero-max strings,
+/// intersecting `first ∩ alphabet`, collapsing disjoint `first`, and stripping
+/// redundant `first == alphabet` preserves exact denotation.
+pub proof fn lemma_spec_string_denotes(
+    len: (int, int),
+    unit: LenUnit,
+    alphabet: Seq<(char, char)>,
+    first: Option<Seq<(char, char)>>,
+    v: SpecSchemaValue,
+)
+    requires
+        0 <= len.0 <= len.1,
+        spec_canonical_ranges(alphabet),
+        match first {
+            Some(f) => spec_canonical_ranges(f),
+            None => true,
+        },
+    ensures
+        spec_string(len, unit, alphabet, first).denotes(v) <==> (SpecSchema::Str {
+            len,
+            unit,
+            alphabet,
+            first,
+        }).denotes(v),
+{
+    if let SpecSchemaValue::Str(chars) = v {
+        if chars.len() == 0 {
+            assert(encode_utf8(chars).len() == 0);
+        } else {
+            crate::primitive::string::lemma_char_len_le_utf8_len(chars);
+        }
+        if len.1 > 0 {
+            if let Some(f) = first {
+                lemma_spec_ranges_intersect_raw_props(f, alphabet);
+                let fr = spec_ranges_intersect_raw(f, alphabet);
+                if fr.len() == 0 && chars.len() > 0 {
+                    let c0 = chars[0];
+                    assert(!spec_ranges_contains(fr, c0));
+                    assert(!(spec_ranges_contains(f, c0) && spec_ranges_contains(alphabet, c0)));
+                }
+            }
+        }
+    }
+}
+
 /// Canonical collection schema constructor at the specification level.
 ///
 /// - Collapses zero-max collections (`len.1 == 0`) to `{[]}` (`len: (0, 0),
@@ -4287,6 +4396,8 @@ pub open spec fn spec_branch_models_valid(kind: BranchKind, models: Seq<SpecSche
 /// - Collapses uninhabited element schemas (`element == Some(Empty)`) to `{[]}`
 ///   when `LenBound::spec_contains(len, 0)`, or to `SpecSchema::Empty`
 ///   otherwise.
+/// - Normalizes `sorted = false, unique = false` whenever `len.1 <= 1`, since
+///   every sequence of length `<= 1` is vacuously sorted and unique.
 pub open spec fn spec_collection(
     len: (int, int),
     element: Option<Box<SpecSchema>>,
@@ -4305,23 +4416,39 @@ pub open spec fn spec_collection(
             SpecSchema::Empty
         }
     } else {
-        SpecSchema::Collection { len, element, sorted, unique }
+        let canon_sorted = if len.1 <= 1 {
+            false
+        } else {
+            sorted
+        };
+        let canon_unique = if len.1 <= 1 {
+            false
+        } else {
+            unique
+        };
+        SpecSchema::Collection { len, element, sorted: canon_sorted, unique: canon_unique }
     }
 }
 
-/// Canonical `Canonicalized` schema constructor at the specification level,
-/// collapsing an uninhabited inner schema (`SpecSchema::Empty`) to
-/// `SpecSchema::Empty`.
+/// Canonical `Canonicalized` schema constructor at the specification level:
+///
+/// - Collapses uninhabited or non-string inner schemas (`Empty`, `Interval`,
+///   `Collection`) to `SpecSchema::Empty`.
+/// - Collapses immediately nested same-morphism `Canonicalized(m, Canonicalized(m, inner))`
+///   to `Canonicalized(m, inner)` by idempotence of [`spec_morphism_fixed_point`].
 pub open spec fn spec_canonicalized(morphism: Morphism, inner: SpecSchema) -> SpecSchema {
-    if inner == SpecSchema::Empty {
-        SpecSchema::Empty
-    } else {
-        SpecSchema::Canonicalized { morphism, inner: Box::new(inner) }
+    match inner {
+        SpecSchema::Empty | SpecSchema::Interval(_) | SpecSchema::Collection { .. } => {
+            SpecSchema::Empty
+        },
+        SpecSchema::Canonicalized { morphism: inner_m, inner: _ } if inner_m == morphism => inner,
+        _ => SpecSchema::Canonicalized { morphism, inner: Box::new(inner) },
     }
 }
 
-/// Denotational soundness of [`spec_collection`]: canonicalising zero-max and
-/// uninhabited-element collections preserves exact denotation.
+/// Denotational soundness of [`spec_collection`]: canonicalising zero-max,
+/// `hi <= 1` vacuous `sorted`/`unique`, and uninhabited-element collections
+/// preserves exact denotation.
 pub proof fn lemma_spec_collection_denotes(
     len: (int, int),
     element: Option<Box<SpecSchema>>,
@@ -4348,8 +4475,9 @@ pub proof fn lemma_spec_collection_denotes(
     }
 }
 
-/// Denotational soundness of [`spec_canonicalized`]: collapsing
-/// `Canonicalized { _, Empty }` to `Empty` preserves exact denotation.
+/// Denotational soundness of [`spec_canonicalized`]: collapsing uninhabited,
+/// non-string, and same-morphism nested `Canonicalized` nodes preserves exact
+/// denotation.
 pub proof fn lemma_spec_canonicalized_denotes(
     morphism: Morphism,
     inner: SpecSchema,
@@ -4361,6 +4489,7 @@ pub proof fn lemma_spec_canonicalized_denotes(
             inner: Box::new(inner),
         }).denotes(v),
 {
+    reveal_with_fuel(SpecSchema::denotes, 2);
 }
 
 /// Concrete strict canonical ordering on `(BranchKind, Seq<SpecSchema>)`.
@@ -6256,85 +6385,44 @@ pub open spec fn spec_fuse_str_schemas(
     a2: Seq<(char, char)>,
     f2: Option<Seq<(char, char)>>,
 ) -> SpecSchema {
+    let empty_str = SpecSchema::Str {
+        len: (0, 0),
+        unit: LenUnit::Chars,
+        alphabet: seq![('\0', '\u{10FFFF}')],
+        first: None,
+    };
     match LenBound::spec_intersect(l1, l2) {
         None => SpecSchema::Empty,
         Some(len) => match spec_charset_intersect(a1, a2) {
-            None => {
-                if LenBound::spec_contains(len, 0) {
-                    SpecSchema::Str {
-                        len: (0, 0),
-                        unit: u,
-                        alphabet: seq![('\0', '\u{10FFFF}')],
-                        first: None,
-                    }
-                } else {
-                    SpecSchema::Empty
-                }
+            None => if LenBound::spec_contains(len, 0) {
+                empty_str
+            } else {
+                SpecSchema::Empty
             },
-            Some(alpha) => {
-                let merged_first_opt: Option<Option<Seq<(char, char)>>> = match (f1, f2) {
-                    (None, None) => Some(None),
-                    (Some(cs), None) | (None, Some(cs)) => match spec_charset_intersect(cs, alpha) {
-                        Some(f) => Some(Some(f)),
-                        None => None,
+            Some(alpha) => match (f1, f2) {
+                (None, None) => spec_string(len, u, alpha, None),
+                (Some(cs), None) | (None, Some(cs)) => spec_string(len, u, alpha, Some(cs)),
+                (Some(c1), Some(c2)) => match spec_charset_intersect(c1, c2) {
+                    Some(c12) => spec_string(len, u, alpha, Some(c12)),
+                    None => if LenBound::spec_contains(len, 0) {
+                        empty_str
+                    } else {
+                        SpecSchema::Empty
                     },
-                    (Some(c1), Some(c2)) => match spec_charset_intersect(c1, c2) {
-                        Some(c12) => match spec_charset_intersect(c12, alpha) {
-                            Some(f) => Some(Some(f)),
-                            None => None,
-                        },
-                        None => None,
-                    },
-                };
-                match merged_first_opt {
-                    None => {
-                        if LenBound::spec_contains(len, 0) {
-                            SpecSchema::Str {
-                                len: (0, 0),
-                                unit: u,
-                                alphabet: seq![('\0', '\u{10FFFF}')],
-                                first: None,
-                            }
-                        } else {
-                            SpecSchema::Empty
-                        }
-                    },
-                    Some(merged_first) => {
-                        if len.1 == 0 {
-                            SpecSchema::Str {
-                                len: (0, 0),
-                                unit: u,
-                                alphabet: seq![('\0', '\u{10FFFF}')],
-                                first: None,
-                            }
-                        } else {
-                            let final_first = match merged_first {
-                                Some(f) => if f == alpha {
-                                    None
-                                } else {
-                                    Some(f)
-                                },
-                                None => None,
-                            };
-                            SpecSchema::Str { len, unit: u, alphabet: alpha, first: final_first }
-                        }
-                    },
-                }
+                },
             },
         },
     }
 }
 
-/// Fuse two `Str` schemas with identical [`LenUnit`], returning `Empty` when
-/// disjoint or canonical `{""}` (`len 0..=0`, `CharSet::full()`, `first: None`)
+/// Fuse two `Str` schemas with identical [`LenUnit`], routing canonicalisation
+/// through [`Schema::string`] and returning `Empty` when disjoint or canonical
+/// `{""}` (`len 0..=0`, `LenUnit::Chars`, `CharSet::full()`, `first: None`)
 /// when only the empty string survives.
 #[expect(
-    clippy::manual_filter,
-    clippy::option_if_let_else,
     clippy::ref_option,
-    clippy::single_match_else,
     clippy::too_many_lines,
-    reason = "Verus proofs require explicit match arms on Option<&CharSet> and inline proof blocks expand line count"
+    reason = "borrows SchemaNode::Str first field directly and inline Verus proof blocks expand line count"
 )]
 fn fuse_str_schemas(
     l1: LenBound,
@@ -6373,8 +6461,16 @@ fn fuse_str_schemas(
 {
     proof {
         reveal(spec_fuse_str_schemas);
+        l1.lemma_wf();
+        l2.lemma_wf();
         a1.lemma_wf();
         a2.lemma_wf();
+        if let Some(c) = f1 {
+            c.lemma_wf();
+        }
+        if let Some(c) = f2 {
+            c.lemma_wf();
+        }
     }
     let Some(len) = l1.intersect(&l2) else {
         return Schema::empty();
@@ -6384,284 +6480,12 @@ fn fuse_str_schemas(
         lemma_charset_intersect_eq(a1, a2, &alpha_opt);
     }
     let Some(alpha) = alpha_opt else {
-        if len.contains(0) {
-            let exact_zero = LenBound::exact(0);
-            let full = CharSet::full();
-            let out = Schema::string(exact_zero, u, full, None);
-            proof {
-                assert forall|v: SpecSchemaValue|
-                    out.model().denotes(v) <==> (SpecSchema::Str {
-                        len: l1.model(),
-                        unit: u,
-                        alphabet: a1.model(),
-                        first: f1.model(),
-                    }.denotes(v) && SpecSchema::Str {
-                        len: l2.model(),
-                        unit: u,
-                        alphabet: a2.model(),
-                        first: f2.model(),
-                    }.denotes(v)) by {
-                    if let SpecSchemaValue::Str(chars) = v {
-                        if chars.len() == 0 {
-                            assert(encode_utf8(chars).len() == 0);
-                        } else {
-                            let c0 = chars[0];
-                            assert(!(a1.spec_contains(c0) && a2.spec_contains(c0)));
-                            if matches!(u, LenUnit::Bytes) {
-                                crate::primitive::string::lemma_char_len_le_utf8_len(chars);
-                            }
-                        }
-                    }
-                };
-            }
-            return out;
-        }
+        let out = if len.contains(0) {
+            Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None)
+        } else {
+            Schema::empty()
+        };
         proof {
-            assert forall|v: SpecSchemaValue|
-                !(SpecSchema::Str {
-                    len: l1.model(),
-                    unit: u,
-                    alphabet: a1.model(),
-                    first: f1.model(),
-                }.denotes(v) && SpecSchema::Str {
-                    len: l2.model(),
-                    unit: u,
-                    alphabet: a2.model(),
-                    first: f2.model(),
-                }.denotes(v)) by {
-                if let SpecSchemaValue::Str(chars) = v {
-                    if chars.len() == 0 {
-                        assert(encode_utf8(chars).len() == 0);
-                    } else {
-                        let c0 = chars[0];
-                        assert(!(a1.spec_contains(c0) && a2.spec_contains(c0)));
-                    }
-                }
-            };
-        }
-        return Schema::empty();
-    };
-    let merged_first: Option<CharSet> = match (f1, f2) {
-        (None, None) => None,
-        (Some(cs), None) | (None, Some(cs)) => {
-            let f_opt = cs.intersection(&alpha);
-            proof {
-                cs.lemma_wf();
-                alpha.lemma_wf();
-                lemma_charset_intersect_eq(cs, &alpha, &f_opt);
-            }
-            match f_opt {
-                Some(f) => Some(f),
-                None => {
-                    if len.contains(0) {
-                        let out = Schema::string(LenBound::exact(0), u, CharSet::full(), None);
-                        proof {
-                            assert forall|v: SpecSchemaValue|
-                                out.model().denotes(v) <==> (SpecSchema::Str {
-                                    len: l1.model(),
-                                    unit: u,
-                                    alphabet: a1.model(),
-                                    first: f1.model(),
-                                }.denotes(v) && SpecSchema::Str {
-                                    len: l2.model(),
-                                    unit: u,
-                                    alphabet: a2.model(),
-                                    first: f2.model(),
-                                }.denotes(v)) by {
-                                if let SpecSchemaValue::Str(chars) = v {
-                                    if chars.len() == 0 {
-                                        assert(encode_utf8(chars).len() == 0);
-                                    } else {
-                                        let c0 = chars[0];
-                                        assert(!(cs.spec_contains(c0) && alpha.spec_contains(c0)));
-                                        if matches!(u, LenUnit::Bytes) {
-                                            crate::primitive::string::lemma_char_len_le_utf8_len(
-                                                chars,
-                                            );
-                                        }
-                                    }
-                                }
-                            };
-                        }
-                        return out;
-                    }
-                    proof {
-                        assert forall|v: SpecSchemaValue|
-                            !(SpecSchema::Str {
-                                len: l1.model(),
-                                unit: u,
-                                alphabet: a1.model(),
-                                first: f1.model(),
-                            }.denotes(v) && SpecSchema::Str {
-                                len: l2.model(),
-                                unit: u,
-                                alphabet: a2.model(),
-                                first: f2.model(),
-                            }.denotes(v)) by {
-                            if let SpecSchemaValue::Str(chars) = v {
-                                if chars.len() == 0 {
-                                    assert(encode_utf8(chars).len() == 0);
-                                } else {
-                                    let c0 = chars[0];
-                                    assert(!(cs.spec_contains(c0) && alpha.spec_contains(c0)));
-                                }
-                            }
-                        };
-                    }
-                    return Schema::empty();
-                },
-            }
-        },
-        (Some(c1), Some(c2)) => {
-            let c12_opt = c1.intersection(c2);
-            proof {
-                c1.lemma_wf();
-                c2.lemma_wf();
-                lemma_charset_intersect_eq(c1, c2, &c12_opt);
-            }
-            match c12_opt {
-                Some(c12) => {
-                    let f_opt = c12.intersection(&alpha);
-                    proof {
-                        c12.lemma_wf();
-                        alpha.lemma_wf();
-                        lemma_charset_intersect_eq(&c12, &alpha, &f_opt);
-                    }
-                    match f_opt {
-                        Some(f) => Some(f),
-                        None => {
-                            if len.contains(0) {
-                                let out = Schema::string(
-                                    LenBound::exact(0),
-                                    u,
-                                    CharSet::full(),
-                                    None,
-                                );
-                                proof {
-                                    assert forall|v: SpecSchemaValue|
-                                        out.model().denotes(v) <==> (SpecSchema::Str {
-                                            len: l1.model(),
-                                            unit: u,
-                                            alphabet: a1.model(),
-                                            first: f1.model(),
-                                        }.denotes(v) && SpecSchema::Str {
-                                            len: l2.model(),
-                                            unit: u,
-                                            alphabet: a2.model(),
-                                            first: f2.model(),
-                                        }.denotes(v)) by {
-                                        if let SpecSchemaValue::Str(chars) = v {
-                                            if chars.len() == 0 {
-                                                assert(encode_utf8(chars).len() == 0);
-                                            } else {
-                                                let c0 = chars[0];
-                                                assert(!(c12.spec_contains(c0)
-                                                    && alpha.spec_contains(c0)));
-                                                if matches!(u, LenUnit::Bytes) {
-                                                    crate::primitive::string::lemma_char_len_le_utf8_len(
-                                                    chars);
-                                                }
-                                            }
-                                        }
-                                    };
-                                }
-                                return out;
-                            }
-                            proof {
-                                assert forall|v: SpecSchemaValue|
-                                    !(SpecSchema::Str {
-                                        len: l1.model(),
-                                        unit: u,
-                                        alphabet: a1.model(),
-                                        first: f1.model(),
-                                    }.denotes(v) && SpecSchema::Str {
-                                        len: l2.model(),
-                                        unit: u,
-                                        alphabet: a2.model(),
-                                        first: f2.model(),
-                                    }.denotes(v)) by {
-                                    if let SpecSchemaValue::Str(chars) = v {
-                                        if chars.len() == 0 {
-                                            assert(encode_utf8(chars).len() == 0);
-                                        } else {
-                                            let c0 = chars[0];
-                                            assert(!(c12.spec_contains(c0) && alpha.spec_contains(
-                                                c0,
-                                            )));
-                                        }
-                                    }
-                                };
-                            }
-                            return Schema::empty();
-                        },
-                    }
-                },
-                None => {
-                    if len.contains(0) {
-                        let out = Schema::string(LenBound::exact(0), u, CharSet::full(), None);
-                        proof {
-                            assert forall|v: SpecSchemaValue|
-                                out.model().denotes(v) <==> (SpecSchema::Str {
-                                    len: l1.model(),
-                                    unit: u,
-                                    alphabet: a1.model(),
-                                    first: f1.model(),
-                                }.denotes(v) && SpecSchema::Str {
-                                    len: l2.model(),
-                                    unit: u,
-                                    alphabet: a2.model(),
-                                    first: f2.model(),
-                                }.denotes(v)) by {
-                                if let SpecSchemaValue::Str(chars) = v {
-                                    if chars.len() == 0 {
-                                        assert(encode_utf8(chars).len() == 0);
-                                    } else {
-                                        let c0 = chars[0];
-                                        assert(!(c1.spec_contains(c0) && c2.spec_contains(c0)));
-                                        if matches!(u, LenUnit::Bytes) {
-                                            crate::primitive::string::lemma_char_len_le_utf8_len(
-                                                chars,
-                                            );
-                                        }
-                                    }
-                                }
-                            };
-                        }
-                        return out;
-                    }
-                    proof {
-                        assert forall|v: SpecSchemaValue|
-                            !(SpecSchema::Str {
-                                len: l1.model(),
-                                unit: u,
-                                alphabet: a1.model(),
-                                first: f1.model(),
-                            }.denotes(v) && SpecSchema::Str {
-                                len: l2.model(),
-                                unit: u,
-                                alphabet: a2.model(),
-                                first: f2.model(),
-                            }.denotes(v)) by {
-                            if let SpecSchemaValue::Str(chars) = v {
-                                if chars.len() == 0 {
-                                    assert(encode_utf8(chars).len() == 0);
-                                } else {
-                                    let c0 = chars[0];
-                                    assert(!(c1.spec_contains(c0) && c2.spec_contains(c0)));
-                                }
-                            }
-                        };
-                    }
-                    return Schema::empty();
-                },
-            }
-        },
-    };
-    // Canonicalise `{""}` (len 0..=0) and drop redundant `first == alpha`.
-    if *len.hi() == 0 {
-        let out = Schema::string(LenBound::exact(0), u, CharSet::full(), None);
-        proof {
-            len.lemma_wf();
             assert forall|v: SpecSchemaValue|
                 out.model().denotes(v) <==> (SpecSchema::Str {
                     len: l1.model(),
@@ -6674,28 +6498,65 @@ fn fuse_str_schemas(
                     alphabet: a2.model(),
                     first: f2.model(),
                 }.denotes(v)) by {
-                if let SpecSchemaValue::Str(chars) = v {
-                    if chars.len() == 0 {
-                        assert(encode_utf8(chars).len() == 0);
-                    } else if matches!(u, LenUnit::Bytes) {
-                        crate::primitive::string::lemma_char_len_le_utf8_len(chars);
-                    }
-                }
+                lemma_spec_fuse_str_schemas_denotes(
+                    l1.model(),
+                    u,
+                    a1.model(),
+                    f1.model(),
+                    l2.model(),
+                    a2.model(),
+                    f2.model(),
+                    v,
+                );
             };
         }
         return out;
-    }
-    let final_first = match merged_first {
-        Some(f) => {
-            if f.verified_eq(&alpha) {
-                None
-            } else {
-                Some(f)
-            }
-        },
-        None => None,
     };
-    let out = Schema::string(len, u, alpha, final_first);
+    let merged_first: Option<CharSet> = match (f1, f2) {
+        (None, None) => None,
+        (Some(cs), None) | (None, Some(cs)) => Some(cs.verified_clone()),
+        (Some(c1), Some(c2)) => {
+            let c12_opt = c1.intersection(c2);
+            proof {
+                lemma_charset_intersect_eq(c1, c2, &c12_opt);
+            }
+            let Some(c12) = c12_opt else {
+                let out = if len.contains(0) {
+                    Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None)
+                } else {
+                    Schema::empty()
+                };
+                proof {
+                    assert forall|v: SpecSchemaValue|
+                        out.model().denotes(v) <==> (SpecSchema::Str {
+                            len: l1.model(),
+                            unit: u,
+                            alphabet: a1.model(),
+                            first: f1.model(),
+                        }.denotes(v) && SpecSchema::Str {
+                            len: l2.model(),
+                            unit: u,
+                            alphabet: a2.model(),
+                            first: f2.model(),
+                        }.denotes(v)) by {
+                        lemma_spec_fuse_str_schemas_denotes(
+                            l1.model(),
+                            u,
+                            a1.model(),
+                            f1.model(),
+                            l2.model(),
+                            a2.model(),
+                            f2.model(),
+                            v,
+                        );
+                    };
+                }
+                return out;
+            };
+            Some(c12)
+        },
+    };
+    let out = Schema::string(len, u, alpha, merged_first);
     proof {
         assert forall|v: SpecSchemaValue|
             out.model().denotes(v) <==> (SpecSchema::Str {
@@ -6709,57 +6570,16 @@ fn fuse_str_schemas(
                 alphabet: a2.model(),
                 first: f2.model(),
             }.denotes(v)) by {
-            if let SpecSchemaValue::Str(chars) = v {
-                assert forall|i: int| 0 <= i < chars.len() implies (spec_ranges_contains(
-                    alpha.model(),
-                    chars[i],
-                ) <==> (spec_ranges_contains(a1.model(), chars[i]) && spec_ranges_contains(
-                    a2.model(),
-                    chars[i],
-                ))) by {
-                    let ci = chars[i];
-                    assert(alpha.spec_contains(ci) <==> (a1.spec_contains(ci) && a2.spec_contains(
-                        ci,
-                    )));
-                };
-                if chars.len() > 0 {
-                    let c0 = chars[0];
-                    assert(alpha.spec_contains(c0) <==> (a1.spec_contains(c0) && a2.spec_contains(
-                        c0,
-                    )));
-                    match (&merged_first, &final_first) {
-                        (Some(mf), Some(ff)) => {
-                            assert(ff.model() == mf.model());
-                            assert(mf.spec_contains(c0) <==> spec_ranges_contains(mf.model(), c0));
-                        },
-                        (Some(mf), None) => {
-                            assert(mf.model() == alpha.model());
-                        },
-                        _ => {},
-                    }
-                    match (f1, f2) {
-                        (Some(c1), Some(c2)) => {
-                            if let Some(mf) = &merged_first {
-                                assert(mf.spec_contains(c0) <==> (c1.spec_contains(c0)
-                                    && c2.spec_contains(c0) && alpha.spec_contains(c0)));
-                            }
-                        },
-                        (Some(c1), None) => {
-                            if let Some(mf) = &merged_first {
-                                assert(mf.spec_contains(c0) <==> (c1.spec_contains(c0)
-                                    && alpha.spec_contains(c0)));
-                            }
-                        },
-                        (None, Some(c2)) => {
-                            if let Some(mf) = &merged_first {
-                                assert(mf.spec_contains(c0) <==> (c2.spec_contains(c0)
-                                    && alpha.spec_contains(c0)));
-                            }
-                        },
-                        (None, None) => {},
-                    }
-                }
-            }
+            lemma_spec_fuse_str_schemas_denotes(
+                l1.model(),
+                u,
+                a1.model(),
+                f1.model(),
+                l2.model(),
+                a2.model(),
+                f2.model(),
+                v,
+            );
         };
     }
     out
@@ -6870,6 +6690,108 @@ proof fn lemma_seq_schema_size_elem(xs: Seq<SpecSchema>, i: int)
     if i > 0 {
         lemma_seq_schema_size_elem(xs.skip(1), i - 1);
     }
+}
+
+/// Coarse mutually disjoint carrier domain for non-combinator schemas.
+///
+/// Two schemas belonging to distinct `Some(domain)` families denote disjoint
+/// subsets of [`SpecSchemaValue`], so their intersection is unconditionally
+/// `Empty`. Within `CarrierDomain::Int`, [`fuse_int_intervals`] separately
+/// resolves disjoint [`IntScalarKind`] sub-families (`Integer`, `Duration`,
+/// `Date`, `DateTime`, `Decimal`) while preserving cross-scale `Decimal`
+/// alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CarrierDomain {
+    Int,
+    Float,
+    Str,
+    Collection,
+}
+
+spec fn spec_carrier_domain_id(d: CarrierDomain) -> u8 {
+    match d {
+        CarrierDomain::Int => 0,
+        CarrierDomain::Float => 1,
+        CarrierDomain::Str => 2,
+        CarrierDomain::Collection => 3,
+    }
+}
+
+const fn carrier_domain_id(d: CarrierDomain) -> (id: u8)
+    ensures
+        id == spec_carrier_domain_id(d),
+{
+    match d {
+        CarrierDomain::Int => 0,
+        CarrierDomain::Float => 1,
+        CarrierDomain::Str => 2,
+        CarrierDomain::Collection => 3,
+    }
+}
+
+/// Coarse carrier-domain discriminant for a non-combinator [`SpecSchema`]:
+/// `Some(0)` = integer-regime scalar, `Some(1)` = float scalar,
+/// `Some(2)` = string, `Some(3)` = collection, `None` = empty/combinator.
+pub open spec fn spec_schema_domain_id(s: SpecSchema) -> Option<u8> {
+    match s {
+        SpecSchema::Interval(SpecScalarInterval::Int(_)) => Some(0u8),
+        SpecSchema::Interval(SpecScalarInterval::Float(_)) => Some(1u8),
+        SpecSchema::Str { .. }
+        | SpecSchema::Regex(_)
+        | SpecSchema::Enumerated(_)
+        | SpecSchema::Canonicalized { .. } => Some(2u8),
+        SpecSchema::Collection { .. } => Some(3u8),
+        SpecSchema::Empty | SpecSchema::Union(_) | SpecSchema::Intersection(_) => None,
+    }
+}
+
+#[expect(
+    clippy::unneeded_field_pattern,
+    clippy::wildcard_enum_match_arm,
+    reason = "explicit field wildcards satisfy rest_pattern_accessible_field and Empty/Union/Intersection share None"
+)]
+const fn schema_domain(s: &Schema) -> (dom: Option<CarrierDomain>)
+    ensures
+        match dom {
+            Some(d) => spec_schema_domain_id(s.model()) == Some(spec_carrier_domain_id(d)),
+            None => spec_schema_domain_id(s.model()) is None,
+        },
+{
+    match &s.node {
+        SchemaNode::Interval(ScalarInterval::Int(_)) => Some(CarrierDomain::Int),
+        SchemaNode::Interval(ScalarInterval::Float(_)) => Some(CarrierDomain::Float),
+        SchemaNode::Str { len: _, unit: _, alphabet: _, first: _ }
+        | SchemaNode::Regex(_)
+        | SchemaNode::Enumerated(_)
+        | SchemaNode::Canonicalized { morphism: _, inner: _ } => Some(CarrierDomain::Str),
+        SchemaNode::Collection { len: _, element: _, sorted: _, unique: _ } => {
+            Some(CarrierDomain::Collection)
+        },
+        _ => None,
+    }
+}
+
+proof fn lemma_schema_domain_sound(s: SpecSchema, v: SpecSchemaValue)
+    requires
+        s.denotes(v),
+    ensures
+        match spec_schema_domain_id(s) {
+            Some(
+                0u8,
+            ) => matches!(
+                v,
+                SpecSchemaValue::Int(_)
+                    | SpecSchemaValue::Duration(_)
+                    | SpecSchemaValue::Date(_)
+                    | SpecSchemaValue::DateTime(_)
+                    | SpecSchemaValue::Decimal { .. }
+            ),
+            Some(1u8) => matches!(v, SpecSchemaValue::Float(_)),
+            Some(2u8) => matches!(v, SpecSchemaValue::Str(_)),
+            Some(3u8) => matches!(v, SpecSchemaValue::Collection(_)),
+            _ => true,
+        },
+{
 }
 
 /// Outcome of trying to fuse two single non-`Empty`, non-`Intersection` schemas
@@ -6984,7 +6906,10 @@ pub open spec fn spec_fuse_two_schemas(
                 }
             },
         },
-        _ => SpecSchemaFuseOutcome::Incompatible,
+        _ => match (spec_schema_domain_id(a), spec_schema_domain_id(b)) {
+            (Some(d1), Some(d2)) if d1 != d2 => SpecSchemaFuseOutcome::Disjoint,
+            _ => SpecSchemaFuseOutcome::Incompatible,
+        },
     }
 }
 
@@ -7225,7 +7150,7 @@ proof fn lemma_spec_fuse_str_schemas_denotes(
     if let SpecSchemaValue::Str(chars) = v {
         if chars.len() == 0 {
             assert(encode_utf8(chars).len() == 0);
-        } else if matches!(u, LenUnit::Bytes) {
+        } else {
             crate::primitive::string::lemma_char_len_le_utf8_len(chars);
         }
         if let Some(len) = LenBound::spec_intersect(l1, l2) {
@@ -7240,19 +7165,19 @@ proof fn lemma_spec_fuse_str_schemas_denotes(
             } else {
                 let alpha = a_rs;
                 assert(spec_canonical_ranges(alpha));
+                assert forall|i: int| 0 <= i < chars.len() implies (spec_ranges_contains(
+                    alpha,
+                    chars[i],
+                ) <==> (spec_ranges_contains(a1, chars[i]) && spec_ranges_contains(
+                    a2,
+                    chars[i],
+                ))) by {};
                 match (f1, f2) {
-                    (None, None) => {},
+                    (None, None) => {
+                        lemma_spec_string_denotes(len, u, alpha, None, v);
+                    },
                     (Some(cs), None) | (None, Some(cs)) => {
-                        lemma_spec_ranges_intersect_raw_props(cs, alpha);
-                        let fr = spec_ranges_intersect_raw(cs, alpha);
-                        if fr.len() == 0 && chars.len() > 0 {
-                            let c0 = chars[0];
-                            assert(!spec_ranges_contains(fr, c0));
-                            assert(!(spec_ranges_contains(cs, c0) && spec_ranges_contains(
-                                alpha,
-                                c0,
-                            )));
-                        }
+                        lemma_spec_string_denotes(len, u, alpha, Some(cs), v);
                     },
                     (Some(c1), Some(c2)) => {
                         lemma_spec_ranges_intersect_raw_props(c1, c2);
@@ -7267,27 +7192,9 @@ proof fn lemma_spec_fuse_str_schemas_denotes(
                                 )));
                             }
                         } else {
-                            lemma_spec_ranges_intersect_raw_props(c12, alpha);
-                            let fr = spec_ranges_intersect_raw(c12, alpha);
-                            if fr.len() == 0 && chars.len() > 0 {
-                                let c0 = chars[0];
-                                assert(!spec_ranges_contains(fr, c0));
-                                assert(!(spec_ranges_contains(c12, c0) && spec_ranges_contains(
-                                    alpha,
-                                    c0,
-                                )));
-                            }
+                            lemma_spec_string_denotes(len, u, alpha, Some(c12), v);
                         }
                     },
-                }
-                if len.1 > 0 {
-                    assert forall|i: int| 0 <= i < chars.len() implies (spec_ranges_contains(
-                        alpha,
-                        chars[i],
-                    ) <==> (spec_ranges_contains(a1, chars[i]) && spec_ranges_contains(
-                        a2,
-                        chars[i],
-                    ))) by {};
                 }
             }
         }
@@ -7436,7 +7343,12 @@ proof fn lemma_spec_fuse_two_schemas_denotes(
                 }
             }
         },
-        _ => {},
+        _ => {
+            if a.denotes(v) && b.denotes(v) {
+                lemma_schema_domain_sound(a, v);
+                lemma_schema_domain_sound(b, v);
+            }
+        },
     }
 }
 
@@ -7839,6 +7751,9 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
             if fused.is_empty() {
                 SchemaFuseOutcome::Disjoint
             } else {
+                proof {
+                    use_type_invariant(&fused);
+                }
                 SchemaFuseOutcome::Fused(fused)
             }
         },
@@ -7945,7 +7860,12 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                 SchemaFuseOutcome::Fused(out)
             }
         },
-        _ => SchemaFuseOutcome::Incompatible,
+        _ => match (schema_domain(a), schema_domain(b)) {
+            (Some(d1), Some(d2)) if carrier_domain_id(d1) != carrier_domain_id(d2) => {
+                SchemaFuseOutcome::Disjoint
+            },
+            _ => SchemaFuseOutcome::Incompatible,
+        },
     }
 }
 
@@ -8626,28 +8546,126 @@ impl Schema {
         }
     }
 
-    /// Construct a string schema from its verified length bound, length unit,
-    /// canonical alphabet, and optional stricter first-character set.
-    #[inline]
+    /// Construct a canonical string schema from its verified length bound,
+    /// length unit, canonical alphabet, and optional first-character set.
+    ///
+    /// - Collapses zero-max bounds (`*len.hi() == 0`) to canonical `{""}`
+    ///   (`len: 0..=0, unit: LenUnit::Chars, alphabet: CharSet::full(),
+    ///   first: None`).
+    /// - When `first == Some(f)`, intersects `f` with `alphabet`:
+    ///   - collapses disjoint `f ∩ alphabet == ∅` to canonical `{""}` when
+    ///     `len.contains(0)`, or to `Schema::empty()` otherwise;
+    ///   - strips redundant `f ∩ alphabet == alphabet` to `first: None`;
+    ///   - otherwise keeps `Some(f ∩ alphabet)`.
+    #[expect(
+        clippy::option_if_let_else,
+        reason = "Verus model proof uses explicit Option match rather than closure combinator"
+    )]
     #[must_use]
-    pub const fn string(
-        len: LenBound,
-        unit: LenUnit,
-        alphabet: CharSet,
-        first: Option<CharSet>,
-    ) -> (s: Self)
+    pub fn string(len: LenBound, unit: LenUnit, alphabet: CharSet, first: Option<CharSet>) -> (s:
+        Self)
         ensures
-            s.model() == (SpecSchema::Str {
-                len: len.model(),
-                unit,
-                alphabet: alphabet.model(),
-                first: first.model(),
-            }),
+            s.model() == spec_string(len.model(), unit, alphabet.model(), first.model()),
+            forall|v: SpecSchemaValue| #[trigger]
+                s.model().denotes(v) <==> (SpecSchema::Str {
+                    len: len.model(),
+                    unit,
+                    alphabet: alphabet.model(),
+                    first: first.model(),
+                }).denotes(v),
     {
+        let ghost len_m = len.model();
+        let ghost alpha_m = alphabet.model();
+        let ghost first_m = first.model();
+        let lo = *len.lo();
+        let hi = *len.hi();
         proof {
             reveal(SpecSchema::is_canonical);
+            len.lemma_wf();
+            assert(0 <= lo as int);
+            assert(len_m == (lo as int, hi as int));
+            alphabet.lemma_wf();
+            if let Some(f) = &first {
+                f.lemma_wf();
+            }
         }
-        Self { node: SchemaNode::Str { len, unit, alphabet, first } }
+        let out = if hi == 0 {
+            let full = CharSet::full();
+            proof {
+                full.lemma_wf();
+            }
+            Self {
+                node: SchemaNode::Str {
+                    len: LenBound::exact(0),
+                    unit: LenUnit::Chars,
+                    alphabet: full,
+                    first: None,
+                },
+            }
+        } else {
+            match first {
+                None => Self { node: SchemaNode::Str { len, unit, alphabet, first: None } },
+                Some(f) => {
+                    let f_opt = f.intersection(&alphabet);
+                    proof {
+                        lemma_charset_intersect_eq(&f, &alphabet, &f_opt);
+                    }
+                    match f_opt {
+                        None => {
+                            if lo == 0 {
+                                let full = CharSet::full();
+                                proof {
+                                    full.lemma_wf();
+                                }
+                                Self {
+                                    node: SchemaNode::Str {
+                                        len: LenBound::exact(0),
+                                        unit: LenUnit::Chars,
+                                        alphabet: full,
+                                        first: None,
+                                    },
+                                }
+                            } else {
+                                Self::empty()
+                            }
+                        },
+                        Some(ff) => {
+                            proof {
+                                ff.lemma_wf();
+                                assert forall|c: char| #[trigger]
+                                    spec_ranges_contains(
+                                        ff.model(),
+                                        c,
+                                    ) implies spec_ranges_contains(alphabet.model(), c) by {
+                                    assert(ff.spec_contains(c));
+                                    assert(alphabet.spec_contains(c));
+                                };
+                            }
+                            let final_first = if ff.verified_eq(&alphabet) {
+                                None
+                            } else {
+                                Some(ff)
+                            };
+                            Self {
+                                node: SchemaNode::Str { len, unit, alphabet, first: final_first },
+                            }
+                        },
+                    }
+                },
+            }
+        };
+        proof {
+            assert forall|v: SpecSchemaValue|
+                out.model().denotes(v) <==> (SpecSchema::Str {
+                    len: len_m,
+                    unit,
+                    alphabet: alpha_m,
+                    first: first_m,
+                }).denotes(v) by {
+                lemma_spec_string_denotes(len_m, unit, alpha_m, first_m, v);
+            };
+        }
+        out
     }
 
     /// Construct a whole-string regex schema (`\A(?:RE)\z`).
@@ -8737,6 +8755,8 @@ impl Schema {
     ///   element: None, sorted: false, unique: false`).
     /// - Collapses uninhabited element schemas (`element == Some(Empty)`) to
     ///   `{[]}` when `len.contains(0)`, or to `Schema::Empty` otherwise.
+    /// - Normalizes `sorted = false, unique = false` whenever `*len.hi() <= 1`,
+    ///   since every sequence of length `<= 1` is vacuously sorted and unique.
     #[expect(
         clippy::option_if_let_else,
         reason = "Verus model proof uses explicit Option match rather than closure combinator"
@@ -8789,6 +8809,11 @@ impl Schema {
                 },
             }
         } else {
+            let (canon_sorted, canon_unique) = if hi == 1 {
+                (false, false)
+            } else {
+                (sorted, unique)
+            };
             match element {
                 Some(el) => {
                     proof {
@@ -8814,12 +8839,22 @@ impl Schema {
                             assert(spec_opt_box_schema_model(boxed) == expected_el);
                         }
                         Self {
-                            node: SchemaNode::Collection { len, element: boxed, sorted, unique },
+                            node: SchemaNode::Collection {
+                                len,
+                                element: boxed,
+                                sorted: canon_sorted,
+                                unique: canon_unique,
+                            },
                         }
                     }
                 },
                 None => Self {
-                    node: SchemaNode::Collection { len, element: None, sorted, unique },
+                    node: SchemaNode::Collection {
+                        len,
+                        element: None,
+                        sorted: canon_sorted,
+                        unique: canon_unique,
+                    },
                 },
             }
         };
@@ -8837,8 +8872,17 @@ impl Schema {
         out
     }
 
-    /// Construct a canonicalised schema recording `morphism` over `inner`,
-    /// collapsing an uninhabited `inner` (`Schema::Empty`) to `Schema::Empty`.
+    /// Construct a canonicalised schema recording `morphism` over `inner`:
+    ///
+    /// - Collapses uninhabited or non-string `inner` (`Empty`, `Interval`,
+    ///   `Collection`) to `Schema::Empty`.
+    /// - Collapses same-morphism nesting `Canonicalized(m, Canonicalized(m, x))`
+    ///   to `Canonicalized(m, x)`.
+    #[expect(
+        clippy::unneeded_field_pattern,
+        clippy::wildcard_enum_match_arm,
+        reason = "explicit field wildcards satisfy rest_pattern_accessible_field and remaining variants wrap uniformly"
+    )]
     #[inline]
     #[must_use]
     pub fn canonicalized(morphism: Morphism, inner: Self) -> (s: Self)
@@ -8855,10 +8899,15 @@ impl Schema {
             reveal(SpecSchema::is_canonical);
             use_type_invariant(&inner);
         }
-        let out = if inner.is_empty() {
-            Self::empty()
-        } else {
-            Self { node: SchemaNode::Canonicalized { morphism, inner: Box::new(inner) } }
+        let out = match &inner.node {
+            SchemaNode::Empty
+            | SchemaNode::Interval(_)
+            | SchemaNode::Collection { len: _, element: _, sorted: _, unique: _ } => Self::empty(),
+            SchemaNode::Canonicalized {
+                morphism: inner_morph,
+                inner: _,
+            } if matches!(cmp_morphism(*inner_morph, morphism), Ordering::Equal) => { inner },
+            _ => Self { node: SchemaNode::Canonicalized { morphism, inner: Box::new(inner) } },
         };
         proof {
             assert forall|v: SpecSchemaValue|
@@ -10338,6 +10387,76 @@ proof fn witness_canonical_collection_and_canonicalized() {
         == SpecSchema::Empty);
 }
 
+/// Proof witness (`N-04`): `spec_string` collapses zero-max strings, disjoint
+/// `first ∩ alphabet`, and redundant `first == alphabet` canonically.
+proof fn witness_canonical_string_n04() {
+    reveal(SpecSchema::is_canonical);
+    reveal_with_fuel(spec_ranges_intersect_raw, 5);
+    let digits = seq![('0', '9')];
+    let alpha = seq![('A', 'Z'), ('a', 'z')];
+    let alnum = seq![('0', '9'), ('A', 'Z'), ('a', 'z')];
+    let empty_str = SpecSchema::Str {
+        len: (0, 0),
+        unit: LenUnit::Chars,
+        alphabet: seq![('\0', '\u{10FFFF}')],
+        first: None,
+    };
+    assert(spec_canonical_ranges(seq![('\0', '\u{10FFFF}')]));
+    assert(empty_str.is_canonical());
+    assert(spec_string((0, 0), LenUnit::Bytes, digits, Some(alpha)) == empty_str);
+    assert(spec_ranges_intersect_raw(alpha, digits) =~= Seq::<(char, char)>::empty());
+    assert(spec_string((1, 5), LenUnit::Chars, digits, Some(alpha)) == SpecSchema::Empty);
+    assert(spec_string((0, 5), LenUnit::Chars, digits, Some(alpha)) == empty_str);
+    assert(spec_ranges_intersect_raw(alnum, digits) =~= digits);
+    assert(spec_string((1, 5), LenUnit::Chars, digits, Some(alnum)) == SpecSchema::Str {
+        len: (1, 5),
+        unit: LenUnit::Chars,
+        alphabet: digits,
+        first: None,
+    });
+}
+
+/// Proof witness (`N-05`): same-morphism nested `Canonicalized`, non-string
+/// inner `Canonicalized`, `hi <= 1` vacuous `sorted`/`unique`, and disjoint
+/// carrier-domain `spec_fuse_two_schemas` collapse canonically.
+proof fn witness_canonical_n05_corners() {
+    reveal(SpecSchema::is_canonical);
+    reveal(spec_fuse_int_intervals);
+    let rx_a = SpecSchema::Regex(seq!['a']);
+    let eq0 = SpecSchema::Interval(
+        SpecScalarInterval::Int(
+            SpecIntInterval { kind: IntScalarKind::Integer, lo: Some(0), hi: Some(0) },
+        ),
+    );
+    let dur0 = SpecSchema::Interval(
+        SpecScalarInterval::Int(
+            SpecIntInterval { kind: IntScalarKind::Duration, lo: Some(0), hi: Some(10) },
+        ),
+    );
+    let len_1_5 = SpecSchema::Collection {
+        len: (1, 5),
+        element: None,
+        sorted: false,
+        unique: false,
+    };
+    let trim_a = spec_canonicalized(Morphism::Trim, rx_a);
+    assert(spec_canonicalized(Morphism::Trim, trim_a) == trim_a);
+    assert(spec_canonicalized(Morphism::Trim, eq0) == SpecSchema::Empty);
+    assert(spec_canonicalized(Morphism::Trim, len_1_5) == SpecSchema::Empty);
+    let c_0_1 = spec_collection((0, 1), None, true, true);
+    assert(c_0_1 == SpecSchema::Collection {
+        len: (0, 1),
+        element: None,
+        sorted: false,
+        unique: false,
+    });
+    assert(c_0_1.is_canonical());
+    assert(spec_fuse_two_schemas(eq0, dur0, 0) == SpecSchemaFuseOutcome::Disjoint);
+    assert(spec_fuse_two_schemas(eq0, rx_a, 0) == SpecSchemaFuseOutcome::Disjoint);
+    assert(spec_fuse_two_schemas(eq0, len_1_5, 1) == SpecSchemaFuseOutcome::Disjoint);
+    assert(spec_fuse_two_schemas(rx_a, len_1_5, 1) == SpecSchemaFuseOutcome::Disjoint);
+}
+
 } // verus!
 #[cfg(test)]
 mod tests {
@@ -10935,19 +11054,15 @@ mod tests {
         let s_int = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
         let s_flt =
             Schema::try_float_canonical_interval(Some(f64c(0.0)), Some(f64c(1.0))).expect("ok");
+        let ab = cs(vec![range('a', 'b')]);
         let s_str1 = Schema::string(lb(1, 5), LenUnit::Chars, CharSet::single('a'), None);
         let s_str2 = Schema::string(
             lb(1, 5),
             LenUnit::Chars,
-            CharSet::single('a'),
+            ab.clone(),
             Some(CharSet::single('a')),
         );
-        let s_str3 = Schema::string(
-            lb(1, 5),
-            LenUnit::Chars,
-            CharSet::single('b'),
-            Some(CharSet::single('b')),
-        );
+        let s_str3 = Schema::string(lb(1, 5), LenUnit::Chars, ab, Some(CharSet::single('b')));
         let s_str4 = Schema::string(lb(1, 5), LenUnit::Bytes, CharSet::single('a'), None);
         let s_str5 = Schema::string(lb(2, 5), LenUnit::Chars, CharSet::single('a'), None);
         let s_rx1 = Schema::regex("a");
@@ -11013,6 +11128,14 @@ mod tests {
         hashes.sort_unstable();
         hashes.dedup();
         assert_eq!(hashes.len(), ladder.len());
+
+        // Also cover `cmp_opt_charset(None, Some(_))` and `cmp_opt_charset(Some(_), None)`
+        // with matching `(len, unit, alphabet)`.
+        let ab = cs(vec![range('a', 'b')]);
+        let ab_none = Schema::string(lb(1, 5), LenUnit::Chars, ab.clone(), None);
+        let ab_first = Schema::string(lb(1, 5), LenUnit::Chars, ab, Some(CharSet::single('a')));
+        assert_eq!(ab_none.cmp(&ab_first), Ordering::Less);
+        assert_eq!(ab_first.cmp(&ab_none), Ordering::Greater);
     }
 
     #[test]
@@ -11100,10 +11223,7 @@ mod tests {
             ),
             Schema::empty()
         );
-        assert_eq!(
-            view_tag(&Schema::intersect(int_a, dur1).view()),
-            "intersection"
-        );
+        assert_eq!(Schema::intersect(int_a, dur1), Schema::empty());
 
         let d_s1 = Schema::try_interval(IntScalarKind::Decimal { scale: 1 }, Some(15), Some(55))
             .expect("ok");
@@ -11189,12 +11309,16 @@ mod tests {
 
         let r_a = Schema::regex("a");
         let r_b = Schema::regex("b");
+        let r_c = Schema::regex("c");
+        let s_chars = Schema::string(lb(1, 5), LenUnit::Chars, cs(vec![range('a', 'z')]), None);
+        let s_bytes = Schema::string(lb(1, 5), LenUnit::Bytes, cs(vec![range('a', 'z')]), None);
         let inter_ab = Schema::intersect(r_a.clone(), r_b.clone());
-        let inter_flat = Schema::intersect(inter_ab, int_a.clone());
+        let inter_flat = Schema::intersect(inter_ab.clone(), r_c.clone());
         assert_eq!(
             inter_flat,
-            Schema::try_intersection_branches(vec![int_a.clone(), r_a.clone(), r_b]).expect("flat")
+            Schema::try_intersection_branches(vec![r_a.clone(), r_b, r_c]).expect("flat")
         );
+        assert_eq!(Schema::intersect(inter_ab, int_a.clone()), Schema::empty());
         assert_eq!(
             Schema::intersect(inter_flat.clone(), int_c.clone()),
             Schema::empty()
@@ -11202,14 +11326,14 @@ mod tests {
         assert_eq!(Schema::intersect(int_c, inter_flat), Schema::empty());
         assert_eq!(Schema::intersect(r_a.clone(), r_a.clone()), r_a);
         assert_eq!(
-            Schema::intersect_many(vec![int_a, int_b, r_a.clone()]),
+            Schema::intersect_many(vec![s_chars.clone(), s_bytes.clone(), r_a.clone()]),
             Some(
-                Schema::try_intersection_branches(vec![
-                    Schema::try_interval(IntScalarKind::Integer, Some(5), Some(10)).expect("ok"),
-                    r_a,
-                ])
-                .expect("ok")
+                Schema::try_intersection_branches(vec![s_chars, s_bytes, r_a.clone()]).expect("ok")
             )
+        );
+        assert_eq!(
+            Schema::intersect_many(vec![int_a, int_b, r_a]),
+            Some(Schema::empty())
         );
     }
 
@@ -11509,6 +11633,189 @@ mod tests {
             Schema::canonicalized(Morphism::AsciiUppercase, Schema::empty()),
             Schema::empty()
         );
+    }
+
+    #[test]
+    fn schema_string_canonicalization_cases() {
+        let digits = cs(vec![range('0', '9')]);
+        let alpha = cs(vec![range('A', 'Z'), range('a', 'z')]);
+        let alnum = cs(vec![range('0', '9'), range('A', 'Z'), range('a', 'z')]);
+        let am = cs(vec![range('a', 'm')]);
+        let gz = cs(vec![range('g', 'z')]);
+        let gm = cs(vec![range('g', 'm')]);
+        let nz = cs(vec![range('n', 'z')]);
+        let az = cs(vec![range('a', 'z')]);
+        let empty_str = Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None);
+
+        // Disjoint first ∩ alphabet with lo >= 1 -> Empty.
+        assert_eq!(
+            Schema::string(
+                lb(1, 5),
+                LenUnit::Chars,
+                digits.clone(),
+                Some(alpha.clone())
+            ),
+            Schema::empty()
+        );
+        // Disjoint first ∩ alphabet with lo == 0 -> canonical `{""}` regardless of unit.
+        assert_eq!(
+            Schema::string(
+                lb(0, 5),
+                LenUnit::Chars,
+                digits.clone(),
+                Some(alpha.clone())
+            ),
+            empty_str
+        );
+        assert_eq!(
+            Schema::string(
+                lb(0, 5),
+                LenUnit::Bytes,
+                digits.clone(),
+                Some(alpha.clone())
+            ),
+            empty_str
+        );
+        // Zero-max collapses unit, alphabet, and first to canonical `{""}`.
+        assert_eq!(
+            Schema::string(lb(0, 0), LenUnit::Bytes, digits.clone(), Some(alpha)),
+            empty_str
+        );
+        // Redundant first (alnum ∩ digit == digit) strips `first` to `None`.
+        assert_eq!(
+            Schema::string(
+                lb(1, 5),
+                LenUnit::Chars,
+                digits.clone(),
+                Some(alnum.clone())
+            ),
+            Schema::string(lb(1, 5), LenUnit::Chars, digits.clone(), None)
+        );
+        // Proper subset first is retained; overlapping superset first is intersected with alphabet.
+        assert_eq!(
+            Schema::string(lb(1, 5), LenUnit::Chars, am.clone(), Some(gz)),
+            Schema::string(lb(1, 5), LenUnit::Chars, am.clone(), Some(gm))
+        );
+        assert_eq!(
+            view_tag(&Schema::string(lb(1, 5), LenUnit::Chars, alnum, Some(digits)).view()),
+            "str:first"
+        );
+        // Canonical inputs fusing via `fuse_str_schemas` where `first` becomes disjoint from `a1 ∩ a2`.
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(0, 5), LenUnit::Chars, az.clone(), Some(am.clone())),
+                Schema::string(lb(0, 5), LenUnit::Chars, nz.clone(), None),
+            ),
+            empty_str
+        );
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(1, 5), LenUnit::Chars, az, Some(am)),
+                Schema::string(lb(1, 5), LenUnit::Chars, nz, None),
+            ),
+            Schema::empty()
+        );
+    }
+
+    #[test]
+    fn schema_canonicalized_and_collection_hi1_cases() {
+        let within = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
+        let flt = Schema::try_float_interval(Some(0.0), Some(1.0)).expect("ok");
+        let str_s = Schema::string(lb(1, 5), LenUnit::Chars, CharSet::full(), None);
+        let canon_s = Schema::canonicalized(Morphism::Trim, str_s.clone());
+        let coll_s = Schema::collection(lb(1, 3), None, false, false);
+
+        // Same-morphism nested `Canonicalized` collapses; cross-morphism stays nested.
+        assert_eq!(
+            Schema::canonicalized(Morphism::Trim, canon_s.clone()),
+            canon_s
+        );
+        let lower_s = Schema::canonicalized(Morphism::AsciiLowercase, str_s.clone());
+        assert_eq!(
+            Schema::canonicalized(Morphism::AsciiLowercase, lower_s.clone()),
+            lower_s
+        );
+        assert_ne!(
+            Schema::canonicalized(Morphism::Trim, lower_s),
+            Schema::canonicalized(Morphism::AsciiLowercase, str_s)
+        );
+
+        // Non-string inner schemas inside `Canonicalized` collapse to `Empty`.
+        assert_eq!(
+            Schema::canonicalized(Morphism::Trim, within.clone()),
+            Schema::empty()
+        );
+        assert_eq!(Schema::canonicalized(Morphism::Trim, flt), Schema::empty());
+        assert_eq!(
+            Schema::canonicalized(Morphism::Trim, coll_s),
+            Schema::empty()
+        );
+
+        // `hi <= 1` collections strip vacuous `sorted` and `unique` flags.
+        let c_0_1_plain = Schema::collection(lb(0, 1), None, false, false);
+        assert_eq!(Schema::collection(lb(0, 1), None, true, false), c_0_1_plain);
+        assert_eq!(Schema::collection(lb(0, 1), None, false, true), c_0_1_plain);
+        assert_eq!(Schema::collection(lb(0, 1), None, true, true), c_0_1_plain);
+        assert_eq!(
+            Schema::collection(lb(1, 1), Some(within.clone()), true, true),
+            Schema::collection(lb(1, 1), Some(within), false, false)
+        );
+    }
+
+    #[test]
+    fn schema_cross_domain_disjoint_intersections() {
+        let within = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
+        let dur = Schema::try_interval(IntScalarKind::Duration, Some(0), Some(10)).expect("ok");
+        let date = Schema::try_interval(IntScalarKind::Date, Some(0), Some(10)).expect("ok");
+        let dt = Schema::try_interval(IntScalarKind::DateTime, Some(0), Some(10)).expect("ok");
+        let dec = Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(0), Some(100))
+            .expect("ok");
+        let flt = Schema::try_float_interval(Some(0.0), Some(1.0)).expect("ok");
+        let str_s = Schema::string(lb(1, 5), LenUnit::Chars, CharSet::full(), None);
+        let rx_s = Schema::regex("a");
+        let enum_s = Schema::try_enumerated_strs(&["a"]).expect("ok");
+        let canon_s = Schema::canonicalized(Morphism::Trim, str_s.clone());
+        let coll_s = Schema::collection(lb(1, 3), None, false, false);
+
+        // Disjoint `IntScalarKind` families collapse to `Empty`.
+        let int_kinds = [within.clone(), dur, date, dt, dec];
+        for (i, a) in int_kinds.iter().enumerate() {
+            for (j, b) in int_kinds.iter().enumerate() {
+                if i != j {
+                    assert_eq!(Schema::intersect(a.clone(), b.clone()), Schema::empty());
+                }
+            }
+        }
+
+        // Disjoint coarse carrier domains collapse to `Empty` symmetrically.
+        let disjoint_groups = [
+            vec![within.clone()],
+            vec![flt.clone()],
+            vec![str_s, rx_s.clone(), enum_s, canon_s],
+            vec![coll_s.clone()],
+        ];
+        for (gi, group_a) in disjoint_groups.iter().enumerate() {
+            for (gj, group_b) in disjoint_groups.iter().enumerate() {
+                if gi != gj {
+                    for a in group_a {
+                        for b in group_b {
+                            assert_eq!(Schema::intersect(a.clone(), b.clone()), Schema::empty());
+                        }
+                    }
+                }
+            }
+        }
+
+        // `Union` has no single carrier domain, so intersecting with `Union` stays `Intersection`.
+        let u_mixed = Schema::union_pair(within.clone(), rx_s);
+        let u_other = Schema::union_pair(flt, coll_s);
+        for (a, b) in [
+            (u_mixed.clone(), within.clone()),
+            (within, u_mixed.clone()),
+            (u_mixed, u_other),
+        ] {
+            assert_eq!(view_tag(&Schema::intersect(a, b).view()), "intersection");
+        }
     }
 
     #[test]

@@ -94,9 +94,10 @@ use crate::algebra::schema::{
     IntScalarKind, SpecIntInterval, SpecScalarInterval, SpecSchema, SpecSchemaValue,
     lemma_spec_canonicalized_denotes, lemma_spec_collection_denotes,
     lemma_spec_ranges_intersect_raw_props, lemma_spec_schema_intersect_denotes,
-    lemma_spec_schema_union_denotes, spec_canonicalized, spec_charset_intersect, spec_collection,
-    spec_opt_i128_model, spec_ranges_intersect_raw, spec_schema_intersect, spec_schema_union,
-    spec_schema_val_lt, spec_schema_val_seq_lt,
+    lemma_spec_schema_union_denotes, lemma_spec_string_denotes, spec_canonicalized,
+    spec_charset_intersect, spec_collection, spec_opt_i128_model, spec_ranges_intersect_raw,
+    spec_schema_intersect, spec_schema_union, spec_schema_val_lt, spec_schema_val_seq_lt,
+    spec_string,
 };
 use crate::algebra::schema::{
     LenUnit, Morphism, Schema, SchemaChar, SchemaInterval, SchemaRule, SchemaValue,
@@ -2267,14 +2268,18 @@ proof fn lemma_full_charset_contains_all(c: char)
     assert(CharRange::spec_contains(full[0], c));
 }
 
+proof fn lemma_full_charset_canonical()
+    ensures
+        spec_canonical_ranges(seq![('\0', '\u{10FFFF}')]),
+{
+    let full = seq![('\0', '\u{10FFFF}')];
+    assert(full.len() == 1);
+    assert(CharRange::spec_admits(full[0]));
+}
+
 impl<S: StrSchemaValue, const MIN: usize, const MAX: usize> SchemaRule<S> for LenChars<MIN, MAX> {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Str {
-            len: (MIN as int, MAX as int),
-            unit: LenUnit::Chars,
-            alphabet: seq![('\0', '\u{10FFFF}')],
-            first: None,
-        }
+        spec_string((MIN as int, MAX as int), LenUnit::Chars, seq![('\0', '\u{10FFFF}')], None)
     }
 
     fn schema() -> (s: Schema) {
@@ -2283,6 +2288,14 @@ impl<S: StrSchemaValue, const MIN: usize, const MAX: usize> SchemaRule<S> for Le
 
     proof fn lemma_schema_exact(v: Seq<char>) {
         S::lemma_str_schema_val(v);
+        lemma_full_charset_canonical();
+        lemma_spec_string_denotes(
+            (MIN as int, MAX as int),
+            LenUnit::Chars,
+            seq![('\0', '\u{10FFFF}')],
+            None,
+            SpecSchemaValue::Str(v),
+        );
         assert forall|i: int| 0 <= i < v.len() implies spec_ranges_contains(
             seq![('\0', '\u{10FFFF}')],
             #[trigger] v[i],
@@ -2294,12 +2307,7 @@ impl<S: StrSchemaValue, const MIN: usize, const MAX: usize> SchemaRule<S> for Le
 
 impl<S: StrSchemaValue, const MIN: usize, const MAX: usize> SchemaRule<S> for LenBytes<MIN, MAX> {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Str {
-            len: (MIN as int, MAX as int),
-            unit: LenUnit::Bytes,
-            alphabet: seq![('\0', '\u{10FFFF}')],
-            first: None,
-        }
+        spec_string((MIN as int, MAX as int), LenUnit::Bytes, seq![('\0', '\u{10FFFF}')], None)
     }
 
     fn schema() -> (s: Schema) {
@@ -2308,6 +2316,14 @@ impl<S: StrSchemaValue, const MIN: usize, const MAX: usize> SchemaRule<S> for Le
 
     proof fn lemma_schema_exact(v: Seq<char>) {
         S::lemma_str_schema_val(v);
+        lemma_full_charset_canonical();
+        lemma_spec_string_denotes(
+            (MIN as int, MAX as int),
+            LenUnit::Bytes,
+            seq![('\0', '\u{10FFFF}')],
+            None,
+            SpecSchemaValue::Str(v),
+        );
         assert forall|i: int| 0 <= i < v.len() implies spec_ranges_contains(
             seq![('\0', '\u{10FFFF}')],
             #[trigger] v[i],
@@ -2319,12 +2335,7 @@ impl<S: StrSchemaValue, const MIN: usize, const MAX: usize> SchemaRule<S> for Le
 
 impl<S: StrSchemaValue> SchemaRule<S> for NonEmpty {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Str {
-            len: (1int, usize::MAX as int),
-            unit: LenUnit::Chars,
-            alphabet: seq![('\0', '\u{10FFFF}')],
-            first: None,
-        }
+        spec_string((1int, usize::MAX as int), LenUnit::Chars, seq![('\0', '\u{10FFFF}')], None)
     }
 
     fn schema() -> (s: Schema) {
@@ -2334,6 +2345,14 @@ impl<S: StrSchemaValue> SchemaRule<S> for NonEmpty {
     proof fn lemma_schema_exact(v: Seq<char>) {
         S::lemma_str_schema_val(v);
         lemma_char_len_le_utf8_len(v);
+        lemma_full_charset_canonical();
+        lemma_spec_string_denotes(
+            (1int, usize::MAX as int),
+            LenUnit::Chars,
+            seq![('\0', '\u{10FFFF}')],
+            None,
+            SpecSchemaValue::Str(v),
+        );
         assert forall|i: int| 0 <= i < v.len() implies spec_ranges_contains(
             seq![('\0', '\u{10FFFF}')],
             #[trigger] v[i],
@@ -2350,18 +2369,8 @@ impl<S: StrSchemaValue> SchemaRule<S> for NonEmpty {
 fn each_char_schema(cs: Option<CharSet>) -> (s: Schema)
     ensures
         s.model() == match cs {
-            Some(c) => SpecSchema::Str {
-                len: (0int, usize::MAX as int),
-                unit: LenUnit::Chars,
-                alphabet: c.model(),
-                first: None,
-            },
-            None => SpecSchema::Str {
-                len: (0int, 0int),
-                unit: LenUnit::Chars,
-                alphabet: seq![('\0', '\u{10FFFF}')],
-                first: None,
-            },
+            Some(c) => spec_string((0int, usize::MAX as int), LenUnit::Chars, c.model(), None),
+            None => spec_string((0int, 0int), LenUnit::Chars, seq![('\0', '\u{10FFFF}')], None),
         },
 {
     match cs {
@@ -2377,18 +2386,13 @@ fn each_char_schema(cs: Option<CharSet>) -> (s: Schema)
 fn first_char_schema(cs: Option<CharSet>) -> (s: Schema)
     ensures
         s.model() == match cs {
-            Some(c) => SpecSchema::Str {
-                len: (0int, usize::MAX as int),
-                unit: LenUnit::Chars,
-                alphabet: seq![('\0', '\u{10FFFF}')],
-                first: Some(c.model()),
-            },
-            None => SpecSchema::Str {
-                len: (0int, 0int),
-                unit: LenUnit::Chars,
-                alphabet: seq![('\0', '\u{10FFFF}')],
-                first: None,
-            },
+            Some(c) => spec_string(
+                (0int, usize::MAX as int),
+                LenUnit::Chars,
+                seq![('\0', '\u{10FFFF}')],
+                Some(c.model()),
+            ),
+            None => spec_string((0int, 0int), LenUnit::Chars, seq![('\0', '\u{10FFFF}')], None),
         },
 {
     match cs {
@@ -2400,18 +2404,8 @@ fn first_char_schema(cs: Option<CharSet>) -> (s: Schema)
 impl<S: StrSchemaValue, P: SchemaChar> SchemaRule<S> for EachChar<P> {
     open spec fn spec_schema() -> SpecSchema {
         match P::spec_char_set() {
-            Some(cs) => SpecSchema::Str {
-                len: (0int, usize::MAX as int),
-                unit: LenUnit::Chars,
-                alphabet: cs,
-                first: None,
-            },
-            None => SpecSchema::Str {
-                len: (0int, 0int),
-                unit: LenUnit::Chars,
-                alphabet: seq![('\0', '\u{10FFFF}')],
-                first: None,
-            },
+            Some(cs) => spec_string((0int, usize::MAX as int), LenUnit::Chars, cs, None),
+            None => spec_string((0int, 0int), LenUnit::Chars, seq![('\0', '\u{10FFFF}')], None),
         }
     }
 
@@ -2424,6 +2418,14 @@ impl<S: StrSchemaValue, P: SchemaChar> SchemaRule<S> for EachChar<P> {
         lemma_char_len_le_utf8_len(v);
         match P::spec_char_set() {
             Some(cs) => {
+                P::lemma_char_set_exact('\0');
+                lemma_spec_string_denotes(
+                    (0int, usize::MAX as int),
+                    LenUnit::Chars,
+                    cs,
+                    None,
+                    SpecSchemaValue::Str(v),
+                );
                 assert forall|i: int| 0 <= i < v.len() implies (spec_ranges_contains(
                     cs,
                     #[trigger] v[i],
@@ -2432,6 +2434,14 @@ impl<S: StrSchemaValue, P: SchemaChar> SchemaRule<S> for EachChar<P> {
                 };
             },
             None => {
+                lemma_full_charset_canonical();
+                lemma_spec_string_denotes(
+                    (0int, 0int),
+                    LenUnit::Chars,
+                    seq![('\0', '\u{10FFFF}')],
+                    None,
+                    SpecSchemaValue::Str(v),
+                );
                 if v.len() > 0 {
                     P::lemma_char_set_exact(v[0]);
                     assert(!P::spec_matches(v[0]));
@@ -2444,18 +2454,13 @@ impl<S: StrSchemaValue, P: SchemaChar> SchemaRule<S> for EachChar<P> {
 impl<S: StrSchemaValue, P: SchemaChar> SchemaRule<S> for FirstChar<P> {
     open spec fn spec_schema() -> SpecSchema {
         match P::spec_char_set() {
-            Some(cs) => SpecSchema::Str {
-                len: (0int, usize::MAX as int),
-                unit: LenUnit::Chars,
-                alphabet: seq![('\0', '\u{10FFFF}')],
-                first: Some(cs),
-            },
-            None => SpecSchema::Str {
-                len: (0int, 0int),
-                unit: LenUnit::Chars,
-                alphabet: seq![('\0', '\u{10FFFF}')],
-                first: None,
-            },
+            Some(cs) => spec_string(
+                (0int, usize::MAX as int),
+                LenUnit::Chars,
+                seq![('\0', '\u{10FFFF}')],
+                Some(cs),
+            ),
+            None => spec_string((0int, 0int), LenUnit::Chars, seq![('\0', '\u{10FFFF}')], None),
         }
     }
 
@@ -2466,6 +2471,28 @@ impl<S: StrSchemaValue, P: SchemaChar> SchemaRule<S> for FirstChar<P> {
     proof fn lemma_schema_exact(v: Seq<char>) {
         S::lemma_str_schema_val(v);
         lemma_char_len_le_utf8_len(v);
+        lemma_full_charset_canonical();
+        match P::spec_char_set() {
+            Some(cs) => {
+                P::lemma_char_set_exact('\0');
+                lemma_spec_string_denotes(
+                    (0int, usize::MAX as int),
+                    LenUnit::Chars,
+                    seq![('\0', '\u{10FFFF}')],
+                    Some(cs),
+                    SpecSchemaValue::Str(v),
+                );
+            },
+            None => {
+                lemma_spec_string_denotes(
+                    (0int, 0int),
+                    LenUnit::Chars,
+                    seq![('\0', '\u{10FFFF}')],
+                    None,
+                    SpecSchemaValue::Str(v),
+                );
+            },
+        }
         assert forall|i: int| 0 <= i < v.len() implies spec_ranges_contains(
             seq![('\0', '\u{10FFFF}')],
             #[trigger] v[i],
@@ -2481,12 +2508,7 @@ impl<S: StrSchemaValue, P: SchemaChar> SchemaRule<S> for FirstChar<P> {
 #[cfg(feature = "hex")]
 impl<S: StrSchemaValue, const LEN: usize> SchemaRule<S> for HexFixedLower<LEN> {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Str {
-            len: (LEN as int, LEN as int),
-            unit: LenUnit::Bytes,
-            alphabet: seq![('0', '9'), ('a', 'f')],
-            first: None,
-        }
+        spec_string((LEN as int, LEN as int), LenUnit::Bytes, seq![('0', '9'), ('a', 'f')], None)
     }
 
     fn schema() -> (s: Schema) {
@@ -2495,6 +2517,14 @@ impl<S: StrSchemaValue, const LEN: usize> SchemaRule<S> for HexFixedLower<LEN> {
 
     proof fn lemma_schema_exact(v: Seq<char>) {
         S::lemma_str_schema_val(v);
+        HexLowerChar::lemma_char_set_exact('\0');
+        lemma_spec_string_denotes(
+            (LEN as int, LEN as int),
+            LenUnit::Bytes,
+            seq![('0', '9'), ('a', 'f')],
+            None,
+            SpecSchemaValue::Str(v),
+        );
         assert forall|i: int| 0 <= i < v.len() implies (spec_ranges_contains(
             seq![('0', '9'), ('a', 'f')],
             #[trigger] v[i],
@@ -2507,12 +2537,12 @@ impl<S: StrSchemaValue, const LEN: usize> SchemaRule<S> for HexFixedLower<LEN> {
 #[cfg(feature = "hex")]
 impl<S: StrSchemaValue, const LEN: usize> SchemaRule<S> for HexFixedAny<LEN> {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Str {
-            len: (LEN as int, LEN as int),
-            unit: LenUnit::Bytes,
-            alphabet: seq![('0', '9'), ('A', 'F'), ('a', 'f')],
-            first: None,
-        }
+        spec_string(
+            (LEN as int, LEN as int),
+            LenUnit::Bytes,
+            seq![('0', '9'), ('A', 'F'), ('a', 'f')],
+            None,
+        )
     }
 
     fn schema() -> (s: Schema) {
@@ -2521,6 +2551,14 @@ impl<S: StrSchemaValue, const LEN: usize> SchemaRule<S> for HexFixedAny<LEN> {
 
     proof fn lemma_schema_exact(v: Seq<char>) {
         S::lemma_str_schema_val(v);
+        HexChar::lemma_char_set_exact('\0');
+        lemma_spec_string_denotes(
+            (LEN as int, LEN as int),
+            LenUnit::Bytes,
+            seq![('0', '9'), ('A', 'F'), ('a', 'f')],
+            None,
+            SpecSchemaValue::Str(v),
+        );
         assert forall|i: int| 0 <= i < v.len() implies (spec_ranges_contains(
             seq![('0', '9'), ('A', 'F'), ('a', 'f')],
             #[trigger] v[i],
@@ -3390,6 +3428,11 @@ proof fn witness_string_and_char_schema_rules_exact<const CH: char>(s: Seq<char>
     <FirstChar<CharExcept<AsciiDigit, AsciiDigit>> as SchemaRule<String>>::lemma_schema_exact(s);
     <crate::primitive::string::BoundedLine<80> as SchemaRule<String>>::lemma_schema_exact(s);
     <crate::primitive::string::BoundedText<4096> as SchemaRule<String>>::lemma_schema_exact(s);
+    <LenBytes<0, 0> as SchemaRule<String>>::lemma_schema_exact(s);
+    <LenChars<0, 0> as SchemaRule<String>>::lemma_schema_exact(s);
+    assert(<LenBytes<0, 0> as SchemaRule<String>>::spec_schema() == <LenChars<0, 0> as SchemaRule<
+        String,
+    >>::spec_schema());
 }
 
 #[cfg(feature = "hex")]
@@ -3418,6 +3461,15 @@ proof fn witness_collection_schema_rules_exact(
         Vec::<Refined<i32, AtLeast<0>>>::spec_in_domain(refined_xs),
 {
     <LenItems<0, 0> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
+    <LenItems<0, 1> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
+    <And<LenItems<0, 1>, Distinct> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
+    <And<LenItems<0, 1>, Sorted<IdentityKey>> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
+    assert(<And<LenItems<0, 1>, Distinct> as SchemaRule<Vec<i32>>>::spec_schema() == <LenItems<
+        0,
+        1,
+    > as SchemaRule<Vec<i32>>>::spec_schema());
+    assert(<And<LenItems<0, 1>, Sorted<IdentityKey>> as SchemaRule<Vec<i32>>>::spec_schema()
+        == <LenItems<0, 1> as SchemaRule<Vec<i32>>>::spec_schema());
     <LenItems<1, 10> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <crate::primitive::collection::NonEmptyVec<16> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <AllItems<Within<0, 100>> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
@@ -3485,6 +3537,10 @@ proof fn witness_compositions_and_transformers_exact(v: int, s: Seq<char>)
         NumericError,
     > as SchemaRule<i32>>::lemma_schema_exact(v);
     <Trim<NonEmpty> as SchemaRule<String>>::lemma_schema_exact(s);
+    <Trim<Trim<NonEmpty>> as SchemaRule<String>>::lemma_schema_exact(s);
+    assert(<Trim<Trim<NonEmpty>> as SchemaRule<String>>::spec_schema() == <Trim<
+        NonEmpty,
+    > as SchemaRule<String>>::spec_schema());
     <Trim<And<LenChars<1, 2>, LenChars<5, 6>>> as SchemaRule<String>>::lemma_schema_exact(s);
     <transform::AsciiLowercase<EachChar<AsciiLowercaseChar>> as SchemaRule<
         String,
@@ -4384,6 +4440,88 @@ mod tests {
                 <EachChar<AsciiUppercaseChar> as SchemaRule<String>>::schema()
             )
         );
+    }
+
+    #[test]
+    fn schema_rules_full_canonicalization_n04_and_n05() {
+        // N-05: same-morphism nested `Canonicalized` collapses idempotently.
+        assert_eq!(
+            <Trim<Trim<NonEmpty>> as SchemaRule<String>>::schema(),
+            <Trim<NonEmpty> as SchemaRule<String>>::schema()
+        );
+        assert_eq!(
+            <transform::AsciiLowercase<transform::AsciiLowercase<NonEmpty>> as SchemaRule<
+                String,
+            >>::schema(),
+            <transform::AsciiLowercase<NonEmpty> as SchemaRule<String>>::schema()
+        );
+        assert_eq!(
+            <transform::AsciiUppercase<transform::AsciiUppercase<NonEmpty>> as SchemaRule<
+                String,
+            >>::schema(),
+            <transform::AsciiUppercase<NonEmpty> as SchemaRule<String>>::schema()
+        );
+        // Cross-morphism nesting does NOT collapse.
+        assert_ne!(
+            <Trim<transform::AsciiLowercase<NonEmpty>> as SchemaRule<String>>::schema(),
+            <transform::AsciiLowercase<NonEmpty> as SchemaRule<String>>::schema()
+        );
+
+        // N-05: non-string inner schemas inside `Canonicalized` collapse to `Empty`.
+        assert_eq!(
+            Schema::canonicalized(Morphism::Trim, <Within<0, 10> as SchemaRule<i32>>::schema()),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::canonicalized(
+                Morphism::Trim,
+                <LenItems<1, 3> as SchemaRule<Vec<i32>>>::schema()
+            ),
+            Schema::empty()
+        );
+
+        // N-05: `hi <= 1` collections strip vacuous `sorted`/`unique`.
+        assert_eq!(
+            <And<LenItems<0, 1>, Distinct> as SchemaRule<Vec<i32>>>::schema(),
+            <LenItems<0, 1> as SchemaRule<Vec<i32>>>::schema()
+        );
+        assert_eq!(
+            <And<LenItems<0, 1>, Sorted<IdentityKey>> as SchemaRule<Vec<i32>>>::schema(),
+            <LenItems<0, 1> as SchemaRule<Vec<i32>>>::schema()
+        );
+
+        // N-05: cross-domain rule intersections collapse to `Empty`.
+        assert_eq!(
+            Schema::intersect(
+                <Within<0, 10> as SchemaRule<i32>>::schema(),
+                <NonEmpty as SchemaRule<String>>::schema(),
+            ),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::intersect(
+                <Within<0, 10> as SchemaRule<i32>>::schema(),
+                <LenItems<1, 3> as SchemaRule<Vec<i32>>>::schema(),
+            ),
+            Schema::empty()
+        );
+
+        // N-04: zero-max string rules collapse to canonical `{""}` regardless of unit/alphabet.
+        assert_eq!(
+            <LenBytes<0, 0> as SchemaRule<String>>::schema(),
+            <LenChars<0, 0> as SchemaRule<String>>::schema()
+        );
+        #[cfg(feature = "hex")]
+        {
+            assert_eq!(
+                <HexFixedLower<0> as SchemaRule<String>>::schema(),
+                <LenChars<0, 0> as SchemaRule<String>>::schema()
+            );
+            assert_eq!(
+                <HexFixedAny<0> as SchemaRule<String>>::schema(),
+                <LenChars<0, 0> as SchemaRule<String>>::schema()
+            );
+        }
     }
 
     #[test]

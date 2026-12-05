@@ -515,9 +515,10 @@ fn collect_str_node_probes(
         miss.push(bad_char);
         push_unique_str(out, miss);
     }
-    if let Some(first_cs) = first
-        && let Some(bad_head) = first_cs.complement_sample()
-    {
+    if let Some(first_cs) = first {
+        let bad_head = first_cs
+            .complement_sample()
+            .expect("canonical Str::first is a strict proper subset of alphabet");
         let mut miss = String::new();
         miss.push(bad_head);
         if let Some(tail) = lo.checked_sub(1) {
