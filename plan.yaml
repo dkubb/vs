@@ -846,10 +846,12 @@ tasks:
 - id: VERUS-MUT-02
   title: Integrate cargo-verus-mutants (config, oracle wrapper, baseline, weekly CI) and run dead-refusal sweep
   description: Add .verus-mutants.toml (vs-core only, excluding tests/ and *_witnesses.rs), scripts/verus-mutants-oracle (cargo verus focus + verus-partial clean + --cap-lints=warn), .verus-mutants-baseline.toml, just verus-mutants diff-scoped recipe, and weekly .github/workflows/verus-mutants.yml (pinned ubuntu-24.04, cargo-verus-mutants@0.3.2, zero latest tags). Run the 56-mutant --operator dead-refusal sweep across vs-core, triage any findings, and document in docs/verification.md.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-07
+  git_branch: dkubb/add/verus-mut-02-integration
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/VERUS-MUT-02
 - id: DM-08
   title: Update data-modelling skill to 2026-12-v4 with DM-06 and FIX-01..07 / VERUS-MUT-02 learnings
   description: 'Apply the 3 approved DM-06 skill refinements (double-rounding numeric TCB axiom test above 2^24/2^53, banning .is_some() as sole shadow-denotation assertion, mandatory #[should_panic] negative controls for test-oracle helpers) plus any new lessons from FIX-01..FIX-07 and VERUS-MUT-02 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v4, mado check + just validate-skills).'
