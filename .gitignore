@@ -2,5 +2,7 @@
 /.claude/
 /.tools
 /mutants.out.old
+/verus-mutants.out
+/verus-mutants.out.old
 /target
 Cargo.lock.bak

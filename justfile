@@ -49,6 +49,50 @@ mutants *args:
     mkdir -p "$MUTANTS_TMP"
     exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo mutants --workspace --no-shuffle -j 2 "$@"
 
+# Verus-aware mutation testing over `verus!` blocks scoped by .verus-mutants.toml.
+# Unsets CARGO_TARGET_DIR and isolates worker sandboxes inside
+# target/verus-mutants-tmp so parallel workers never collide on Cargo target
+# state. Defaults to `run --baseline .verus-mutants-baseline.toml` unless a
+# subcommand (`list`, `run`, `help`) or explicit `--baseline` flag is passed.
+[positional-arguments]
+verus-mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MUTANTS_TMP="$PWD/target/verus-mutants-tmp"
+    mkdir -p "$MUTANTS_TMP"
+    subcmd=""
+    if [[ $# -eq 0 ]]; then
+        subcmd="run"
+    else
+        case "$1" in
+            list|run|help|-h|--help|-V|--version)
+                subcmd="$1"
+                shift
+                ;;
+            *)
+                subcmd="run"
+                ;;
+        esac
+    fi
+    if [[ "$subcmd" == "run" ]]; then
+        has_baseline=false
+        wants_help=false
+        for arg in "$@"; do
+            case "$arg" in
+                --baseline|--baseline=*)
+                    has_baseline=true
+                    ;;
+                -h|--help)
+                    wants_help=true
+                    ;;
+            esac
+        done
+        if [[ "$has_baseline" == false && "$wants_help" == false && -f "$PWD/.verus-mutants-baseline.toml" ]]; then
+            set -- --baseline "$PWD/.verus-mutants-baseline.toml" "$@"
+        fi
+    fi
+    exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo verus-mutants "$subcmd" "$@"
+
 # Unit, doc, and integration tests across the workspace.
 test:
     cargo test --workspace --all-features

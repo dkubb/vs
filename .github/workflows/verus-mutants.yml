@@ -1,0 +1,96 @@
+# Verus-aware mutation testing: a scheduled ratchet, not a per-push gate.
+# `cargo-mutants` (in mutants.yml) skips `verus! { ... }` macro bodies;
+# `cargo-verus-mutants` mutates executable Verus code directly and challenges
+# Z3 proofs via scripts/verus-mutants-oracle, scoped by .verus-mutants.toml.
+name: Verus Mutants
+
+on:
+  schedule:
+    # Weekly, Monday 08:00 UTC.
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dead-refusal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      # No-arg `rustup toolchain install` reads rust-toolchain.toml.
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned CI CLI tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0,cargo-binstall
+      - name: Install pinned rust-script
+        run: cargo binstall --no-confirm rust-script@0.36.0
+      - name: Install pinned cargo-verus-mutants
+        run: cargo install --locked cargo-verus-mutants --version 0.3.2
+      - name: Cache Verus and verusfmt tools
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: vs-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-verus') }}
+      - name: Bootstrap Verus and verusfmt
+        run: |
+          if [ ! -x .tools/verus-x86-linux/verus ] || [ ! -x .tools/verus-x86-linux/cargo-verus ] || [ ! -x .tools/bin/verusfmt ]; then
+            scripts/bootstrap-verus
+          fi
+      - name: Prefetch workspace dependencies for offline Verus oracle
+        run: cargo fetch --locked
+      - name: Run dead-refusal redundancy sweep
+        run: just verus-mutants --redundancy --operator dead-refusal --jobs 2
+      - name: Upload dead-refusal results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verus-mutants-dead-refusal
+          path: target/verus-mutants
+
+  verus-mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      # No-arg `rustup toolchain install` reads rust-toolchain.toml.
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned CI CLI tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0,cargo-binstall
+      - name: Install pinned rust-script
+        run: cargo binstall --no-confirm rust-script@0.36.0
+      - name: Install pinned cargo-verus-mutants
+        run: cargo install --locked cargo-verus-mutants --version 0.3.2
+      - name: Cache Verus and verusfmt tools
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: vs-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-verus') }}
+      - name: Bootstrap Verus and verusfmt
+        run: |
+          if [ ! -x .tools/verus-x86-linux/verus ] || [ ! -x .tools/verus-x86-linux/cargo-verus ] || [ ! -x .tools/bin/verusfmt ]; then
+            scripts/bootstrap-verus
+          fi
+      - name: Prefetch workspace dependencies for offline Verus oracle
+        run: cargo fetch --locked
+      - name: Run Verus exec mutation campaign
+        run: just verus-mutants --jobs 2
+      # target/verus-mutants holds summary.json and per-mutant logs; upload
+      # even on failure so surviving mutants can be triaged from the run page.
+      - name: Upload Verus mutation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verus-mutants-exec
+          path: target/verus-mutants

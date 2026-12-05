@@ -273,11 +273,17 @@ mado check $(git ls-files '*.md') </dev/null
   directories and deterministic job-ordered output. Run `just verify-gate` to
   execute all 28 negative-control and hygiene tests in `tests/verify_gate.rs`
   in parallel via `cargo nextest`.
-- **Isolated mutation testing (`just mutants`):** `just mutants` unsets
-  `CARGO_TARGET_DIR` and sets `TMPDIR="$PWD/target/mutants-tmp"` before
-  invoking `cargo mutants --workspace --no-shuffle -j 2` so parallel workers
-  never collide on Cargo's 1-second mtime freshness window even from worktrees
+- **Isolated mutation testing (`just mutants` and `just verus-mutants`):**
+  `just mutants` unsets `CARGO_TARGET_DIR` and sets
+  `TMPDIR="$PWD/target/mutants-tmp"` before invoking
+  `cargo mutants --workspace --no-shuffle -j 2` so parallel workers never
+  collide on Cargo's 1-second mtime freshness window even from worktrees
   exporting `CARGO_TARGET_DIR`. Always remove `mutants.out*` before committing.
+  `just verus-mutants` applies the same isolation (`target/verus-mutants-tmp`)
+  for `cargo-verus-mutants` (`v0.3.2`) over `verus!` bodies using
+  `.verus-mutants.toml`, `.verus-mutants-baseline.toml`, and
+  `scripts/verus-mutants-oracle` (writing logs and `summary.json` under
+  `target/verus-mutants/`).
 - **Worktree build isolation:** Always run `cargo` / `just` commands inside the
   task worktree with `export CARGO_TARGET_DIR="$PWD/target"` so build artifacts
   stay isolated per worktree.

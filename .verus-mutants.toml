@@ -1,0 +1,18 @@
+# cargo-verus-mutants configuration (v0.3.2).
+# Run locally with `just verus-mutants ...`; CI runs weekly via
+# .github/workflows/verus-mutants.yml.
+
+[project]
+include_packages = ["vs-core"]
+exclude_globs = ["target/", "tests/", "**/*_witnesses.rs"]
+
+[verification]
+# Ordinary exec mutants verify only the mutated Verus module via
+# `cargo verus focus -- --verify-module {module}` with zero per-mutant
+# script compilation overhead.
+command = ["scripts/verus-mutants-oracle", "{package}", "{module}"]
+# Redundancy operators (`drop-requires`, `drop-ensures`, `dead-refusal`)
+# verify the entire package because callers may live in other modules.
+redundancy_command = ["scripts/verus-mutants-oracle", "{package}"]
+timeout_seconds = 240
+baseline_timeout_seconds = 600

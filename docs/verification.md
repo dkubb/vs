@@ -76,6 +76,35 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   mutants — 107 caught, 26 unviable, 0 missed) alongside `crates/vs-core/src/`
   (`FIX-06`: full `boundary/testing.rs` + `boundary/proptest.rs` sweep closed
   at 856/856 — 288 caught, 568 unviable, 0 missed, 0 timeouts).
+- **Verus-aware mutation testing (`just verus-mutants`, `VERUS-MUT-02`):**
+  complements `cargo-mutants` inside `verus! { ... }` executable bodies via
+  `cargo-verus-mutants` (`v0.3.2`), scoped by `.verus-mutants.toml`
+  (`include_packages = ["vs-core"]`, excluding `target/`, `tests/`, and
+  `**/*_witnesses.rs`, discovering `2,369` exec mutants and `55` `dead-refusal`
+  redundancy probes across `vs-core`) and guarded by the empty accepted-survivor
+  ratchet `.verus-mutants-baseline.toml`. `just verus-mutants` unsets
+  `CARGO_TARGET_DIR`, isolates worker sandboxes under
+  `target/verus-mutants-tmp`, defaults to
+  `run --baseline .verus-mutants-baseline.toml` (supporting `--file`,
+  `--in-diff`, `--operator`, `--redundancy`, and `list`), and routes each
+  oracle call through the zero-compile bash wrapper
+  `scripts/verus-mutants-oracle` (auto-detecting `Darwin/arm64` ->
+  `.tools/verus-arm64-macos` and `Linux/x86_64` -> `.tools/verus-x86-linux`,
+  cleaning only `$TARGET_DIR/verus-partial` for the mutated package, and
+  invoking `RUSTFLAGS="--cap-lints=warn" cargo verus focus --locked --offline`
+  with `--verify-module` for exec mutants and whole-package verification for
+  redundancy operators). `.github/workflows/verus-mutants.yml` runs both the
+  `dead-refusal` sweep and the exec campaign weekly (`cron: "0 8 * * 1"`) and
+  on `workflow_dispatch` on pinned `ubuntu-24.04`. Full `vs-core`
+  `dead-refusal` sweep
+  (`just verus-mutants --redundancy --operator dead-refusal --jobs 4`) closed
+  at **55/55 killed by proof** (all 55 in-body `assertion` kills, 0 redundant,
+  0 survived, 0 invalid, 0 timeouts, 0 infrastructure failures across
+  `algebra/{char_set,schema,total_map}.rs`, `boundary/{float,url}.rs`, and
+  `primitive/{collection,map,path,string}.rs`), confirming zero provably dead
+  `return Err(...)` / `return None` refusal branches in verified `vs-core`
+  code; `just verus-mutants --file crates/vs-core/src/kernel/laws.rs` closed at
+  **1/1 killed by proof**.
 - **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
   `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
   (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100.00%
@@ -128,8 +157,9 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
 - **Mutation-testing note:** `cargo-mutants` skips `syn` macro invocations
   (`verus! { ... }`), reporting `0 mutants` on files whose executable bodies
   live inside `verus!`. Non-macro modules remain covered by `cargo-mutants`,
-  while Verus-verified bodies rely on Z3 contract discharge plus 100% 4-axis
-  branch coverage (`just coverage`).
+  while executable `verus!` bodies are covered by `cargo-verus-mutants`
+  (`just verus-mutants`) alongside Z3 contract discharge and 100% 4-axis branch
+  coverage (`just coverage`).
 
 ### Layer 1 Composition and Heterogeneous Error Lifts (`L1-00`)
 
@@ -953,7 +983,8 @@ document:
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
    covered by `rust-script --test` and `tests/verify_gate.rs`
-   (`just verify-gate`).
+   (`just verify-gate`); `scripts/verus-mutants-oracle` is a pure-bash
+   zero-compile Verus oracle wrapper invoked by `cargo-verus-mutants`.
 
 ### Pattern TCB
 
