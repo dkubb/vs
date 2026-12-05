@@ -771,12 +771,14 @@ tasks:
 - id: FIX-03
   title: Fix F-10 SocketAddr model quotient contradiction and F-13 datetime leap-second compile-time pins
   description: Extend SocketAddr::model() in crates/vs-core/src/trusted_std.rs and primitive/net.rs to include IPv6 (flowinfo, scope_id) so VerifiedEq/VerifiedOrd match Rust std PartialEq/Ord (add IPv6 scope_id/flowinfo Distinct/Sorted tests). Add compile-time const leap-second supremum pins (from_timestamp(DATETIME_MAX_SECS, 1_999_999_999).is_some() and 2_000_000_000.is_none()) in boundary/datetime.rs. Verify 100% 4-axis coverage and just ci.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
   git_branch: dkubb/fix/fix-03-socketaddr-model-datetime-pins
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-03
+  git_base_revision: 2fac82d612cf683641c352965b2a45856fc2f4b5
+  git_head_revision: c79ef357618f540bb9155b8dcf5d2babf53b08c5
 - id: FIX-04
   title: Fix F-09 refinement! error-block serde streaming, F-14 record! visit_seq trailing elements, and F-07 downstream macros
   description: 'Preserve DeserializeRule streaming DoS guards on refinement! with error blocks (via streaming error-mapping hook in boundary/serde.rs and macros/feature_dispatch.rs), reject trailing elements in record! visit_seq via IgnoredAny, and add dual-mode Verus+runtime consumer fixtures in tests/verus_downstream/src/lib.rs (zero mirrored features) for all 5 remaining public macros: date!, decimal!, serialize_flat!, deserialize_rule!, and admitted_set!. Verify 0 missed mutants on boundary/serde.rs, 100% 4-axis coverage, just ci, and just verify-gate.'
