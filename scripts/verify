@@ -38,9 +38,11 @@ use std::{
 };
 use support::{ScriptError, enter_repository, finish};
 use verus_syn::{
-    Attribute, Expr, ExprCall, ExprField, ExprStruct, File, FnMode, ImplItem, ImplItemConst,
-    ImplItemFn, Item, ItemImpl, ItemMacro, Member, Path as SynPath, Publish, Signature, TraitItem,
-    TraitItemFn, UseTree,
+    Attribute, Expr, ExprCall, ExprField, ExprMethodCall, ExprStruct, File, FnMode, ImplItem,
+    ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, ItemMacro, Member, Meta,
+    Path as SynPath, Publish, Signature, Token, TraitItem, TraitItemConst, TraitItemFn,
+    TraitItemType, UseTree,
+    punctuated::Punctuated,
     visit::{self, Visit},
 };
 
@@ -79,19 +81,168 @@ const DOWNSTREAM_PROFILES: &[(&str, &[&str])] = &[
     ("all-features", &["--all-features"]),
 ];
 
-/// Verifier attributes forbidden outside explicitly allowlisted TCB modules.
-const FORBIDDEN_VERIFIER_ATTRS: &[&str] = &[
+/// Verifier attributes forbidden everywhere (including inside TCB modules).
+const ALWAYS_FORBIDDEN_VERIFIER_ATTRS: &[&str] = &["exec_allows_no_decreases_clause", "axiom"];
+
+/// Verifier attributes tracked in the 1:1 TCB ledger (forbidden outside
+/// allowlisted TCB modules except `#[verifier::external_body]` on `Gate::VALID`).
+const TCB_VERIFIER_ATTRS: &[&str] = &[
     "external",
     "external_body",
     "external_fn_specification",
     "external_type_specification",
     "external_trait_specification",
-    "exec_allows_no_decreases_clause",
-    "axiom",
 ];
 
-/// Function call identifiers forbidden in non-TCB proof/exec code.
+/// Function call identifiers forbidden everywhere (including inside TCB modules).
 const FORBIDDEN_CALLS: &[&str] = &["admit", "assume", "assume_new"];
+
+/// Single audited file and function allowed to carry `coverage(off)`.
+const COVERAGE_OFF_ALLOWED_FILE: &str = "kernel/laws.rs";
+const COVERAGE_OFF_ALLOWED_FN: &str = "unwrap_proved_some";
+
+/// Exact sorted 1:1 TCB ledger across `crates/vs-core/src` (`(rel_path, kind, symbol)`).
+///
+/// Every live `#[verifier::external_body]`, `#[verifier::external_type_specification]`,
+/// `#[verifier::external_trait_specification]`, `#[verifier::external_fn_specification]`,
+/// `#[verifier::external]`, `uninterp`, and `Gate::VALID` site in `crates/vs-core/src`
+/// must match this manifest 1:1, and every symbol must be documented in
+/// `docs/verification.md`.
+const TCB_MANIFEST: &[(&str, &str, &str)] = &[
+    ("boundary/date.rs", "external_body", "naive_date_days_from_ce"),
+    ("boundary/date.rs", "external_type_specification", "ExNaiveDate"),
+    ("boundary/date.rs", "gate_valid", "DateBoundGate"),
+    ("boundary/date.rs", "gate_valid", "DateLowerNarrowGate"),
+    ("boundary/date.rs", "gate_valid", "DateRangeGate"),
+    ("boundary/date.rs", "gate_valid", "DateRangeNarrowGate"),
+    ("boundary/date.rs", "gate_valid", "DateUpperNarrowGate"),
+    ("boundary/date.rs", "uninterp", "spec_naive_date_days"),
+    ("boundary/datetime.rs", "external_body", "datetime_secs"),
+    ("boundary/datetime.rs", "external_body", "datetime_subsec_nanos"),
+    ("boundary/datetime.rs", "external_trait_specification", "ExOffset"),
+    ("boundary/datetime.rs", "external_trait_specification", "ExTimeZone"),
+    ("boundary/datetime.rs", "external_type_specification", "ExDateTime"),
+    ("boundary/datetime.rs", "external_type_specification", "ExUtc"),
+    ("boundary/datetime.rs", "gate_valid", "DateTimeBoundGate"),
+    ("boundary/datetime.rs", "gate_valid", "DateTimeLowerNarrowGate"),
+    ("boundary/datetime.rs", "gate_valid", "DateTimeRangeGate"),
+    ("boundary/datetime.rs", "gate_valid", "DateTimeRangeNarrowGate"),
+    ("boundary/datetime.rs", "gate_valid", "DateTimeUpperNarrowGate"),
+    ("boundary/datetime.rs", "uninterp", "spec_datetime_secs"),
+    ("boundary/datetime.rs", "uninterp", "spec_datetime_subsec_nanos"),
+    ("boundary/decimal.rs", "external_body", "Decimal::verified_clone"),
+    ("boundary/decimal.rs", "external_body", "decimal_to_scaled"),
+    ("boundary/decimal.rs", "external_type_specification", "ExDecimal"),
+    ("boundary/decimal.rs", "gate_valid", "DecimalInRangeGate"),
+    ("boundary/decimal.rs", "gate_valid", "DecimalPrecisionGate"),
+    ("boundary/decimal.rs", "gate_valid", "DecimalScaleGate"),
+    ("boundary/decimal.rs", "uninterp", "spec_decimal_mantissa"),
+    ("boundary/decimal.rs", "uninterp", "spec_decimal_scale"),
+    ("boundary/float.rs", "external_body", "f32::FINITE_MAX"),
+    ("boundary/float.rs", "external_body", "f32_from_bits_exec"),
+    ("boundary/float.rs", "external_body", "f32_into_f64_exec"),
+    ("boundary/float.rs", "external_body", "f64::FINITE_MAX"),
+    ("boundary/float.rs", "external_body", "lemma_f32_finite_range"),
+    ("boundary/float.rs", "external_body", "lemma_f32_normal_or_zero_into_f64"),
+    ("boundary/float.rs", "gate_valid", "FloatRangeGate"),
+    ("boundary/float.rs", "gate_valid", "FloatRangeNarrowGate"),
+    ("boundary/float.rs", "uninterp", "spec_f32_into_f64_bits"),
+    ("boundary/pattern.rs", "external_body", "check_anchored"),
+    ("boundary/pattern.rs", "uninterp", "spec_regex_valid"),
+    ("boundary/unicode.rs", "external_body", "is_non_ascii_printable"),
+    ("boundary/unicode.rs", "uninterp", "spec_non_ascii_unicode_printable"),
+    ("boundary/url.rs", "external_body", "Url::verified_clone"),
+    ("boundary/url.rs", "external_body", "parse_raw_url"),
+    ("boundary/url.rs", "external_body", "url_as_str"),
+    ("boundary/url.rs", "external_body", "url_has_fragment"),
+    ("boundary/url.rs", "external_body", "url_has_host"),
+    ("boundary/url.rs", "external_body", "url_has_userinfo"),
+    ("boundary/url.rs", "external_body", "url_is_http_scheme"),
+    ("boundary/url.rs", "external_type_specification", "ExParseError"),
+    ("boundary/url.rs", "external_type_specification", "ExUrl"),
+    ("boundary/url.rs", "uninterp", "spec_url_canonical_bytes"),
+    ("boundary/url.rs", "uninterp", "spec_url_has_fragment"),
+    ("boundary/url.rs", "uninterp", "spec_url_has_host"),
+    ("boundary/url.rs", "uninterp", "spec_url_has_userinfo"),
+    ("boundary/url.rs", "uninterp", "spec_url_is_http_scheme"),
+    ("implies.rs", "gate_valid", "DurationLowerNarrowGate"),
+    ("implies.rs", "gate_valid", "DurationRangeNarrowGate"),
+    ("implies.rs", "gate_valid", "DurationUpperNarrowGate"),
+    ("implies.rs", "gate_valid", "LenNarrowGate"),
+    ("implies.rs", "gate_valid", "LenNonEmptyGate"),
+    ("implies.rs", "gate_valid", "NumericAtLeastToGreaterGate"),
+    ("implies.rs", "gate_valid", "NumericAtLeastToNotEqualGate"),
+    ("implies.rs", "gate_valid", "NumericAtMostToLessGate"),
+    ("implies.rs", "gate_valid", "NumericAtMostToNotEqualGate"),
+    ("implies.rs", "gate_valid", "NumericEqualToNotEqualGate"),
+    ("implies.rs", "gate_valid", "NumericEqualToWithinGate"),
+    ("implies.rs", "gate_valid", "NumericGreaterToAtLeastGate"),
+    ("implies.rs", "gate_valid", "NumericGreaterToGreaterGate"),
+    ("implies.rs", "gate_valid", "NumericGreaterToNotEqualGate"),
+    ("implies.rs", "gate_valid", "NumericLessToAtMostGate"),
+    ("implies.rs", "gate_valid", "NumericLessToLessGate"),
+    ("implies.rs", "gate_valid", "NumericLessToNotEqualGate"),
+    ("implies.rs", "gate_valid", "NumericLowerToAtLeastGate"),
+    ("implies.rs", "gate_valid", "NumericUpperToAtMostGate"),
+    ("implies.rs", "gate_valid", "NumericWithinToNotEqualGate"),
+    ("implies.rs", "gate_valid", "NumericWithinToWithinGate"),
+    ("implies.rs", "gate_valid", "PairGate"),
+    ("primitive/collection.rs", "gate_valid", "LenItemsGate"),
+    ("primitive/collection.rs", "gate_valid", "NonEmptyMinGate"),
+    ("primitive/duration.rs", "gate_valid", "DurationBoundGate"),
+    ("primitive/duration.rs", "gate_valid", "DurationRangeGate"),
+    ("primitive/index.rs", "gate_valid", "IndexBelowGate"),
+    ("primitive/numeric.rs", "gate_valid", "AtLeastGate"),
+    ("primitive/numeric.rs", "gate_valid", "AtMostGate"),
+    ("primitive/numeric.rs", "gate_valid", "EqualToGate"),
+    ("primitive/numeric.rs", "gate_valid", "GreaterThanGate"),
+    ("primitive/numeric.rs", "gate_valid", "LessThanGate"),
+    ("primitive/numeric.rs", "gate_valid", "PointerWidthFitsI128Gate"),
+    ("primitive/numeric.rs", "gate_valid", "WithinGate"),
+    ("primitive/pure_engines.rs", "gate_valid", "BoundOrderGate"),
+    ("primitive/string.rs", "gate_valid", "EvenHexLenGate"),
+    ("primitive/string.rs", "gate_valid", "LenGate"),
+    ("trusted_std.rs", "external_body", "RuleMarker"),
+    ("trusted_std.rs", "external_body", "RuleMarker::clone"),
+    ("trusted_std.rs", "external_body", "RuleMarker::new"),
+    ("trusted_std.rs", "external_body", "absurd_infallible"),
+    ("trusted_std.rs", "external_body", "box_str_as_str"),
+    ("trusted_std.rs", "external_body", "box_str_clone"),
+    ("trusted_std.rs", "external_body", "btree_map_pop_first"),
+    ("trusted_std.rs", "external_body", "char_from_u32"),
+    ("trusted_std.rs", "external_body", "duration_as_secs"),
+    ("trusted_std.rs", "external_body", "duration_new"),
+    ("trusted_std.rs", "external_body", "duration_subsec_nanos"),
+    ("trusted_std.rs", "external_body", "f64_from_bits_exec"),
+    ("trusted_std.rs", "external_body", "f64_to_bits_exec"),
+    ("trusted_std.rs", "external_body", "force_gate"),
+    ("trusted_std.rs", "external_body", "ip_to_octets"),
+    ("trusted_std.rs", "external_body", "lemma_btree_map_ext_eq"),
+    ("trusted_std.rs", "external_body", "lemma_infallible_absurd"),
+    ("trusted_std.rs", "external_body", "lemma_rule_marker_unique"),
+    ("trusted_std.rs", "external_body", "socket_addr_flowinfo"),
+    ("trusted_std.rs", "external_body", "socket_addr_ip"),
+    ("trusted_std.rs", "external_body", "socket_addr_port"),
+    ("trusted_std.rs", "external_body", "socket_addr_scope_id"),
+    ("trusted_std.rs", "external_body", "string_into_boxed_str"),
+    ("trusted_std.rs", "external_body", "vec_push_within_capacity"),
+    ("trusted_std.rs", "external_body", "vec_try_reserve"),
+    ("trusted_std.rs", "external_type_specification", "ExIpAddr"),
+    ("trusted_std.rs", "external_type_specification", "ExIpv4Addr"),
+    ("trusted_std.rs", "external_type_specification", "ExIpv6Addr"),
+    ("trusted_std.rs", "external_type_specification", "ExSocketAddr"),
+    ("trusted_std.rs", "external_type_specification", "ExSocketAddrV4"),
+    ("trusted_std.rs", "external_type_specification", "ExSocketAddrV6"),
+    ("trusted_std.rs", "gate_valid", "AlwaysValidGate"),
+    ("trusted_std.rs", "uninterp", "spec_capacity"),
+    ("trusted_std.rs", "uninterp", "spec_duration_secs"),
+    ("trusted_std.rs", "uninterp", "spec_duration_subsec_nanos"),
+    ("trusted_std.rs", "uninterp", "spec_ip_octets"),
+    ("trusted_std.rs", "uninterp", "spec_socket_flowinfo"),
+    ("trusted_std.rs", "uninterp", "spec_socket_ip"),
+    ("trusted_std.rs", "uninterp", "spec_socket_port"),
+    ("trusted_std.rs", "uninterp", "spec_socket_scope_id"),
+];
 
 /// Execute the command and report its result.
 fn main() {
@@ -626,9 +777,35 @@ impl LayerRank {
     }
 }
 
-/// Audit all Rust files under `crates/vs-core/src` (and `tests/verus_downstream/src` if present).
+/// Single audited TCB site `(rel_path, kind, symbol)` under `crates/vs-core/src`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TcbSite {
+    rel_path: String,
+    kind: String,
+    symbol: String,
+}
+
+impl TcbSite {
+    fn new(rel_path: &str, kind: &str, symbol: &str) -> Self {
+        Self {
+            rel_path: rel_path.replace('\\', "/"),
+            kind: kind.to_string(),
+            symbol: symbol.to_string(),
+        }
+    }
+
+    fn as_tuple(&self) -> (&str, &str, &str) {
+        (&self.rel_path, &self.kind, &self.symbol)
+    }
+}
+
+/// Audit all Rust files under `crates/`, root `src/`, and `tests/verus_downstream/src`,
+/// and reconcile the live `vs-core` TCB site set 1:1 against `TCB_MANIFEST` and
+/// `docs/verification.md`.
 fn audit_repository(root: &Path) -> Result<Vec<String>, ScriptError> {
     let mut violations = Vec::new();
+    let mut live_tcb_sites = Vec::new();
+
     let vs_core_src = root.join("crates/vs-core/src");
     if vs_core_src.is_dir() {
         let mut files = Vec::new();
@@ -639,11 +816,52 @@ fn audit_repository(root: &Path) -> Result<Vec<String>, ScriptError> {
                 .strip_prefix(&vs_core_src)
                 .map_err(io::Error::other)?
                 .to_string_lossy()
-                .to_string();
+                .replace('\\', "/");
             let source = fs::read_to_string(&file_path)?;
-            audit_source_file(&rel, &source, true, &mut violations);
+            audit_source_file(&rel, &source, true, &mut violations, Some(&mut live_tcb_sites));
+        }
+        let verification_md = fs::read_to_string(root.join("docs/verification.md"))?;
+        reconcile_tcb_ledger(&live_tcb_sites, TCB_MANIFEST, &verification_md, &mut violations);
+    }
+
+    // Audit every other Rust file under `crates/` (e.g., `crates/vs-macros/src`,
+    // `crates/vs-core/tests`) plus root `src/` so `coverage(off)`, `unsafe`, and
+    // forbidden Verus directives are banned workspace-wide.
+    let crates_dir = root.join("crates");
+    if crates_dir.is_dir() {
+        let mut files = Vec::new();
+        collect_rs_files(&crates_dir, &mut files)?;
+        files.sort();
+        for file_path in files {
+            if file_path.starts_with(&vs_core_src) {
+                continue;
+            }
+            let rel = file_path
+                .strip_prefix(root)
+                .map_err(io::Error::other)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let source = fs::read_to_string(&file_path)?;
+            audit_source_file(&rel, &source, false, &mut violations, None);
         }
     }
+
+    let root_src = root.join("src");
+    if root_src.is_dir() {
+        let mut files = Vec::new();
+        collect_rs_files(&root_src, &mut files)?;
+        files.sort();
+        for file_path in files {
+            let rel = file_path
+                .strip_prefix(root)
+                .map_err(io::Error::other)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let source = fs::read_to_string(&file_path)?;
+            audit_source_file(&rel, &source, false, &mut violations, None);
+        }
+    }
+
     let downstream_src = root.join("tests/verus_downstream/src");
     if downstream_src.is_dir() {
         let mut files = Vec::new();
@@ -656,12 +874,88 @@ fn audit_repository(root: &Path) -> Result<Vec<String>, ScriptError> {
                     .strip_prefix(&downstream_src)
                     .map_err(io::Error::other)?
                     .to_string_lossy()
+                    .replace('\\', "/")
             );
             let source = fs::read_to_string(&file_path)?;
-            audit_source_file(&rel, &source, false, &mut violations);
+            audit_source_file(&rel, &source, false, &mut violations, None);
         }
     }
     Ok(violations)
+}
+
+/// Reconcile live TCB sites 1:1 against `manifest` (exact bijection: no duplicates,
+/// no unlisted extra sites, no stale/missing entries) and verify that every symbol
+/// in `manifest` is explicitly documented in `verification_md`.
+fn reconcile_tcb_ledger(
+    live_sites: &[TcbSite],
+    manifest: &[(&str, &str, &str)],
+    verification_md: &str,
+    violations: &mut Vec<String>,
+) {
+    for window in manifest.windows(2) {
+        if window[0] >= window[1] {
+            violations.push(format!(
+                "internal error: TCB_MANIFEST is not strictly sorted / deduplicated at {:?} >= {:?}",
+                window[0], window[1]
+            ));
+        }
+    }
+
+    let mut live_set = BTreeSet::new();
+    for site in live_sites {
+        let tuple = site.as_tuple();
+        if !live_set.insert(tuple) {
+            violations.push(format!(
+                "{}: duplicate live TCB site ({}, `{}`)",
+                tuple.0, tuple.1, tuple.2
+            ));
+        }
+    }
+
+    let manifest_set: BTreeSet<(&str, &str, &str)> = manifest.iter().copied().collect();
+
+    for &(rel_path, kind, symbol) in live_set.difference(&manifest_set) {
+        violations.push(format!(
+            "{rel_path}: unlisted TCB site ({kind}, `{symbol}`) — register in TCB_MANIFEST and docs/verification.md"
+        ));
+    }
+
+    for &(rel_path, kind, symbol) in manifest_set.difference(&live_set) {
+        violations.push(format!(
+            "{rel_path}: stale/missing TCB manifest entry ({kind}, `{symbol}`) — remove retired entry or restore site"
+        ));
+    }
+
+    for &(rel_path, kind, symbol) in manifest {
+        if !markdown_mentions_symbol(verification_md, symbol) {
+            violations.push(format!(
+                "docs/verification.md: missing TCB inventory mention for `{symbol}` ({rel_path}, {kind})"
+            ));
+        }
+    }
+}
+
+/// Check whether `markdown` contains `symbol` as a standalone identifier token
+/// (not embedded inside a longer identifier or `::`-qualified path).
+fn markdown_mentions_symbol(markdown: &str, symbol: &str) -> bool {
+    let bytes = markdown.as_bytes();
+    let needle = symbol.as_bytes();
+    if needle.is_empty() || needle.len() > bytes.len() {
+        return false;
+    }
+    let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b':';
+    let mut start = 0;
+    while let Some(offset) = markdown[start..].find(symbol) {
+        let idx = start + offset;
+        let end = idx + needle.len();
+        let left_ok = idx == 0 || !is_ident_char(bytes[idx - 1]);
+        let right_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ScriptError> {
@@ -677,12 +971,50 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ScriptErro
     Ok(())
 }
 
-/// Audit a single Rust source file for Verus proof hygiene and layer stratification.
+/// Derive a file's crate-relative module path segments from its path under `src/`.
+fn file_module_path(rel_path: &str) -> Vec<String> {
+    let normalized = rel_path.replace('\\', "/");
+    let stripped = normalized.strip_suffix(".rs").unwrap_or(&normalized);
+    let mut parts: Vec<String> = stripped
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if parts.len() == 1 && parts[0] == "lib" {
+        parts.clear();
+    } else if parts.last().is_some_and(|last| last == "mod") {
+        parts.pop();
+    }
+    parts
+}
+
+/// Normalize a `crate::...` or `super::...` segment list against `current_mod_path`
+/// into crate-root-relative module segments.
+fn resolve_crate_path(current_mod_path: &[String], segments: &[String]) -> Option<Vec<String>> {
+    let first = segments.first()?;
+    if first == "crate" {
+        return Some(segments[1..].to_vec());
+    }
+    if first == "super" {
+        let super_count = segments.iter().take_while(|s| s.as_str() == "super").count();
+        if super_count > current_mod_path.len() {
+            return None;
+        }
+        let mut resolved = current_mod_path[..current_mod_path.len() - super_count].to_vec();
+        resolved.extend_from_slice(&segments[super_count..]);
+        return Some(resolved);
+    }
+    None
+}
+
+/// Audit a single Rust source file for Verus proof hygiene, layer stratification,
+/// `coverage(off)` allowlisting, `boundary/` `from_proven` bans, and live TCB sites.
 fn audit_source_file(
     rel_path: &str,
     source: &str,
     check_layers: bool,
     violations: &mut Vec<String>,
+    live_tcb_sites: Option<&mut Vec<TcbSite>>,
 ) {
     let parsed = match verus_syn::parse_file(source) {
         Ok(file) => file,
@@ -691,35 +1023,58 @@ fn audit_source_file(
             return;
         }
     };
-    let is_tcb = check_layers && LayerRank::is_tcb_allowlisted(rel_path);
+    let normalized = rel_path.replace('\\', "/");
+    let is_tcb = check_layers && LayerRank::is_tcb_allowlisted(&normalized);
+    let is_boundary = check_layers && normalized.starts_with("boundary/");
     let source_rank = if check_layers {
-        LayerRank::from_relative_path(rel_path)
+        LayerRank::from_relative_path(&normalized)
     } else {
         None
     };
+    let current_mod_path = if check_layers {
+        file_module_path(&normalized)
+    } else {
+        Vec::new()
+    };
 
     let mut auditor = FileAuditor {
-        rel_path,
+        rel_path: &normalized,
+        is_vs_core_src: check_layers,
         is_tcb,
+        is_boundary,
         source_rank,
+        current_mod_path,
+        inline_mod_depth: 0,
         inside_verus: false,
         inside_cfg_test: false,
         inside_gate_impl: false,
         inside_refined_impl: false,
+        current_impl_self_ty: None,
+        current_trait_name: None,
+        suppress_cov_attr_check: false,
         violations,
+        live_tcb_sites,
     };
     auditor.visit_file(&parsed);
 }
 
 struct FileAuditor<'a> {
     rel_path: &'a str,
+    is_vs_core_src: bool,
     is_tcb: bool,
+    is_boundary: bool,
     source_rank: Option<LayerRank>,
+    current_mod_path: Vec<String>,
+    inline_mod_depth: usize,
     inside_verus: bool,
     inside_cfg_test: bool,
     inside_gate_impl: bool,
     inside_refined_impl: bool,
+    current_impl_self_ty: Option<String>,
+    current_trait_name: Option<String>,
+    suppress_cov_attr_check: bool,
     violations: &'a mut Vec<String>,
+    live_tcb_sites: Option<&'a mut Vec<TcbSite>>,
 }
 
 impl FileAuditor<'_> {
@@ -728,86 +1083,122 @@ impl FileAuditor<'_> {
             .push(format!("{}: {}", self.rel_path, message.as_ref()));
     }
 
-    fn check_attrs(&mut self, attrs: &[Attribute], allow_gate_valid_external_body: bool) {
-        if self.is_tcb {
-            return;
-        }
-        for attr in attrs {
-            if let Some(name) = verifier_attr_name(attr) {
-                if FORBIDDEN_VERIFIER_ATTRS.contains(&name.as_str()) {
-                    if allow_gate_valid_external_body && name == "external_body" {
-                        continue;
-                    }
-                    self.push(format!("forbidden verifier attribute `#[verifier::{name}]`"));
-                }
-            }
+    fn record_tcb(&mut self, kind: &str, symbol: &str) {
+        if let Some(sites) = self.live_tcb_sites.as_mut() {
+            sites.push(TcbSite::new(self.rel_path, kind, symbol));
         }
     }
 
-    fn check_signature(&mut self, sig: &Signature) {
+    fn check_item_attrs(
+        &mut self,
+        attrs: &[Attribute],
+        allow_gate_valid_external_body: bool,
+        symbol: &str,
+    ) {
+        let mut verifier_names = Vec::new();
+        for attr in attrs {
+            extract_verifier_attr_names(attr, &mut verifier_names);
+        }
+        let has_ext_type = verifier_names
+            .iter()
+            .any(|name| name == "external_type_specification");
+        for name in verifier_names {
+            if ALWAYS_FORBIDDEN_VERIFIER_ATTRS.contains(&name.as_str()) {
+                self.push(format!("forbidden verifier attribute `#[verifier::{name}]`"));
+                continue;
+            }
+            if !TCB_VERIFIER_ATTRS.contains(&name.as_str()) {
+                continue;
+            }
+            if allow_gate_valid_external_body && name == "external_body" {
+                self.record_tcb("gate_valid", symbol);
+                continue;
+            }
+            if !self.is_tcb {
+                self.push(format!("forbidden verifier attribute `#[verifier::{name}]`"));
+                continue;
+            }
+            if has_ext_type && name == "external_body" {
+                // Verus pairs `#[verifier::external_body]` with
+                // `#[verifier::external_type_specification]` on opaque external types;
+                // tracked once under `external_type_specification`.
+                continue;
+            }
+            self.record_tcb(&name, symbol);
+        }
+    }
+
+    fn check_signature(&mut self, sig: &Signature, symbol: &str) {
         if sig.unsafety.is_some() {
             self.push("forbidden `unsafe fn`");
         }
-        if self.is_tcb {
-            return;
-        }
         if matches!(sig.mode, FnMode::ProofAxiom(_)) {
-            self.push("forbidden `axiom` proof function outside TCB");
+            self.push("forbidden `axiom` proof function");
         }
         if matches!(sig.publish, Publish::Uninterp(_)) {
-            self.push("forbidden `uninterp` spec function outside TCB");
+            if self.is_tcb {
+                self.record_tcb("uninterp", symbol);
+            } else {
+                self.push("forbidden `uninterp` spec function outside TCB");
+            }
         }
-        if sig.spec.unwind.is_some() {
+        if sig.spec.unwind.is_some() && !self.is_tcb {
             self.push("forbidden `no_unwind` specification outside TCB");
         }
     }
 
-    fn check_use_tree(&mut self, tree: &UseTree, prefix: &[String]) {
+    fn check_resolved_layer_segments(&mut self, segments: &[String], kind: &str) {
         if self.inside_cfg_test {
             return;
         }
         let Some(src_rank) = self.source_rank else {
             return;
         };
+        let Some(resolved) = resolve_crate_path(&self.current_mod_path, segments) else {
+            return;
+        };
+        if resolved.len() == 1 {
+            let target = &resolved[0];
+            if let Some(target_rank) = LayerRank::from_top_module(target) {
+                if target_rank > src_rank {
+                    let written = segments.join("::");
+                    self.push(format!(
+                        "forbidden lower-to-higher layer {kind} `{written}` -> `crate::{target}` ({src_rank:?} -> {target_rank:?})"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn check_use_tree(&mut self, tree: &UseTree, prefix: &[String]) {
         match tree {
             UseTree::Path(path) => {
-                let mut next = prefix.to_vec();
-                next.push(path.ident.to_string());
-                if next.len() == 2 && next[0] == "crate" {
-                    if let Some(target_rank) = LayerRank::from_top_module(&next[1]) {
-                        if target_rank > src_rank {
-                            self.push(format!(
-                                "forbidden lower-to-higher layer import `crate::{}` ({:?} -> {:?})",
-                                next[1], src_rank, target_rank
-                            ));
-                        }
-                    }
+                let seg = path.ident.to_string();
+                if self.is_boundary && seg == "from_proven" {
+                    self.push("forbidden `from_proven` import in Layer 4 boundary module");
                 }
+                let mut next = prefix.to_vec();
+                next.push(seg);
+                self.check_resolved_layer_segments(&next, "import");
                 self.check_use_tree(&path.tree, &next);
             }
             UseTree::Name(name) => {
-                if prefix.len() == 1 && prefix[0] == "crate" {
-                    let seg = name.ident.to_string();
-                    if let Some(target_rank) = LayerRank::from_top_module(&seg) {
-                        if target_rank > src_rank {
-                            self.push(format!(
-                                "forbidden lower-to-higher layer import `crate::{seg}` ({src_rank:?} -> {target_rank:?})"
-                            ));
-                        }
-                    }
+                let seg = name.ident.to_string();
+                if self.is_boundary && seg == "from_proven" {
+                    self.push("forbidden `from_proven` import in Layer 4 boundary module");
                 }
+                let mut full = prefix.to_vec();
+                full.push(seg);
+                self.check_resolved_layer_segments(&full, "import");
             }
             UseTree::Rename(rename) => {
-                if prefix.len() == 1 && prefix[0] == "crate" {
-                    let seg = rename.ident.to_string();
-                    if let Some(target_rank) = LayerRank::from_top_module(&seg) {
-                        if target_rank > src_rank {
-                            self.push(format!(
-                                "forbidden lower-to-higher layer import `crate::{seg}` ({src_rank:?} -> {target_rank:?})"
-                            ));
-                        }
-                    }
+                let seg = rename.ident.to_string();
+                if self.is_boundary && seg == "from_proven" {
+                    self.push("forbidden `from_proven` import in Layer 4 boundary module");
                 }
+                let mut full = prefix.to_vec();
+                full.push(seg);
+                self.check_resolved_layer_segments(&full, "import");
             }
             UseTree::Group(group) => {
                 for item in &group.items {
@@ -825,12 +1216,20 @@ impl FileAuditor<'_> {
         let Some(src_rank) = self.source_rank else {
             return;
         };
-        if path.segments.len() >= 2 && path.segments[0].ident == "crate" {
-            let target = path.segments[1].ident.to_string();
-            if let Some(target_rank) = LayerRank::from_top_module(&target) {
+        let segments: Vec<String> = path
+            .segments
+            .iter()
+            .map(|seg| seg.ident.to_string())
+            .collect();
+        let Some(resolved) = resolve_crate_path(&self.current_mod_path, &segments) else {
+            return;
+        };
+        if let Some(target) = resolved.first() {
+            if let Some(target_rank) = LayerRank::from_top_module(target) {
                 if target_rank > src_rank {
+                    let written = segments.join("::");
                     self.push(format!(
-                        "forbidden lower-to-higher layer path `crate::{target}` ({src_rank:?} -> {target_rank:?})"
+                        "forbidden lower-to-higher layer path `{written}` -> `crate::{target}` ({src_rank:?} -> {target_rank:?})"
                     ));
                 }
             }
@@ -839,28 +1238,58 @@ impl FileAuditor<'_> {
 }
 
 impl<'ast> Visit<'ast> for FileAuditor<'_> {
+    fn visit_file(&mut self, file: &'ast File) {
+        self.check_item_attrs(&file.attrs, false, "<file>");
+        visit::visit_file(self, file);
+    }
+
+    fn visit_attribute(&mut self, attr: &'ast Attribute) {
+        if !self.suppress_cov_attr_check && attr_has_coverage_off(attr) {
+            self.push(
+                "forbidden `coverage(off)` attribute (allowed only on `kernel/laws.rs::unwrap_proved_some`)",
+            );
+        }
+        visit::visit_attribute(self, attr);
+    }
+
     fn visit_item(&mut self, item: &'ast Item) {
         match item {
             Item::AssumeSpecification(_) => {
-                if !self.is_tcb {
-                    self.push("forbidden `assume_specification` outside TCB");
-                }
+                self.push("forbidden `assume_specification`");
             }
             Item::Mod(item_mod) => {
                 let prev_test = self.inside_cfg_test;
                 if is_cfg_test(&item_mod.attrs) {
                     self.inside_cfg_test = true;
                 }
-                self.check_attrs(&item_mod.attrs, false);
+                let mod_name = item_mod.ident.to_string();
+                self.check_item_attrs(&item_mod.attrs, false, &mod_name);
+                let pushed_inline = item_mod.content.is_some();
+                if pushed_inline {
+                    self.current_mod_path.push(mod_name);
+                    self.inline_mod_depth += 1;
+                }
                 visit::visit_item_mod(self, item_mod);
+                if pushed_inline {
+                    self.inline_mod_depth -= 1;
+                    self.current_mod_path.pop();
+                }
                 self.inside_cfg_test = prev_test;
                 return;
             }
             Item::Use(item_use) => {
+                self.check_item_attrs(&item_use.attrs, false, "<use>");
+                for attr in &item_use.attrs {
+                    self.visit_attribute(attr);
+                }
                 self.check_use_tree(&item_use.tree, &[]);
                 return;
             }
             Item::Macro(item_macro) => {
+                self.check_item_attrs(&item_macro.attrs, false, "<macro>");
+                for attr in &item_macro.attrs {
+                    self.visit_attribute(attr);
+                }
                 if is_verus_macro(item_macro) {
                     let prev_verus = self.inside_verus;
                     self.inside_verus = true;
@@ -875,37 +1304,67 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 }
             }
             Item::Fn(item_fn) => {
-                self.check_attrs(&item_fn.attrs, false);
-                self.check_signature(&item_fn.sig);
+                let fn_name = item_fn.sig.ident.to_string();
+                self.check_item_attrs(&item_fn.attrs, false, &fn_name);
+                self.check_signature(&item_fn.sig, &fn_name);
+                let allow_cov = self.is_vs_core_src
+                    && self.rel_path == COVERAGE_OFF_ALLOWED_FILE
+                    && self.inline_mod_depth == 0
+                    && !self.inside_cfg_test
+                    && fn_name == COVERAGE_OFF_ALLOWED_FN;
+                let prev_suppress = self.suppress_cov_attr_check;
+                self.suppress_cov_attr_check = allow_cov;
+                for attr in &item_fn.attrs {
+                    self.visit_attribute(attr);
+                }
+                self.suppress_cov_attr_check = prev_suppress;
+                self.visit_visibility(&item_fn.vis);
+                self.visit_signature(&item_fn.sig);
+                self.visit_block(&item_fn.block);
+                return;
             }
             Item::Trait(item_trait) => {
                 if item_trait.unsafety.is_some() {
                     self.push("forbidden `unsafe trait`");
                 }
-                self.check_attrs(&item_trait.attrs, false);
+                let trait_name = item_trait.ident.to_string();
+                self.check_item_attrs(&item_trait.attrs, false, &trait_name);
+                let prev_trait = self.current_trait_name.replace(trait_name);
+                visit::visit_item_trait(self, item_trait);
+                self.current_trait_name = prev_trait;
+                return;
             }
             Item::Impl(item_impl) => {
                 if item_impl.unsafety.is_some() {
                     self.push("forbidden `unsafe impl`");
                 }
-                self.check_attrs(&item_impl.attrs, false);
+                let self_ty_name = impl_self_type_name(&item_impl.self_ty);
+                self.check_item_attrs(&item_impl.attrs, false, &format!("impl {self_ty_name}"));
                 let prev_gate = self.inside_gate_impl;
                 let prev_refined = self.inside_refined_impl;
+                let prev_self_ty = self.current_impl_self_ty.replace(self_ty_name);
                 self.inside_gate_impl = is_gate_trait_impl(item_impl);
                 self.inside_refined_impl = is_refined_type(&item_impl.self_ty);
                 visit::visit_item_impl(self, item_impl);
                 self.inside_gate_impl = prev_gate;
                 self.inside_refined_impl = prev_refined;
+                self.current_impl_self_ty = prev_self_ty;
                 return;
             }
             Item::Struct(item_struct) => {
-                self.check_attrs(&item_struct.attrs, false);
+                self.check_item_attrs(&item_struct.attrs, false, &item_struct.ident.to_string());
             }
             Item::Enum(item_enum) => {
-                self.check_attrs(&item_enum.attrs, false);
+                self.check_item_attrs(&item_enum.attrs, false, &item_enum.ident.to_string());
             }
             Item::Const(item_const) => {
-                self.check_attrs(&item_const.attrs, false);
+                self.check_item_attrs(&item_const.attrs, false, &item_const.ident.to_string());
+            }
+            Item::Static(item_static) => {
+                self.check_item_attrs(&item_static.attrs, false, &item_static.ident.to_string());
+            }
+            Item::Type(item_type) => {
+                self.check_item_attrs(&item_type.attrs, false, &item_type.ident.to_string());
             }
             _ => {}
         }
@@ -913,14 +1372,29 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
     }
 
     fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        let prefix = self
+            .current_impl_self_ty
+            .as_deref()
+            .unwrap_or("<impl>")
+            .to_string();
         match item {
             ImplItem::Fn(ImplItemFn { attrs, sig, .. }) => {
-                self.check_attrs(attrs, false);
-                self.check_signature(sig);
+                let sym = format!("{prefix}::{}", sig.ident);
+                self.check_item_attrs(attrs, false, &sym);
+                self.check_signature(sig, &sym);
             }
             ImplItem::Const(ImplItemConst { attrs, ident, .. }) => {
                 let allow_gate_valid = self.inside_gate_impl && ident == "VALID";
-                self.check_attrs(attrs, allow_gate_valid);
+                let sym = if allow_gate_valid {
+                    prefix
+                } else {
+                    format!("{prefix}::{ident}")
+                };
+                self.check_item_attrs(attrs, allow_gate_valid, &sym);
+            }
+            ImplItem::Type(ImplItemType { attrs, ident, .. }) => {
+                let sym = format!("{prefix}::{ident}");
+                self.check_item_attrs(attrs, false, &sym);
             }
             _ => {}
         }
@@ -928,9 +1402,26 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
     }
 
     fn visit_trait_item(&mut self, item: &'ast TraitItem) {
-        if let TraitItem::Fn(TraitItemFn { attrs, sig, .. }) = item {
-            self.check_attrs(attrs, false);
-            self.check_signature(sig);
+        let prefix = self
+            .current_trait_name
+            .as_deref()
+            .unwrap_or("<trait>")
+            .to_string();
+        match item {
+            TraitItem::Fn(TraitItemFn { attrs, sig, .. }) => {
+                let sym = format!("{prefix}::{}", sig.ident);
+                self.check_item_attrs(attrs, false, &sym);
+                self.check_signature(sig, &sym);
+            }
+            TraitItem::Const(TraitItemConst { attrs, ident, .. }) => {
+                let sym = format!("{prefix}::{ident}");
+                self.check_item_attrs(attrs, false, &sym);
+            }
+            TraitItem::Type(TraitItemType { attrs, ident, .. }) => {
+                let sym = format!("{prefix}::{ident}");
+                self.check_item_attrs(attrs, false, &sym);
+            }
+            _ => {}
         }
         visit::visit_trait_item(self, item);
     }
@@ -941,20 +1432,21 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.push("forbidden `unsafe` block");
             }
             Expr::Assume(_) => {
-                if !self.is_tcb {
-                    self.push("forbidden `assume(...)` outside TCB");
-                }
+                self.push("forbidden `assume(...)`");
             }
             Expr::Call(ExprCall { func, .. }) => {
-                if !self.is_tcb {
-                    if let Expr::Path(expr_path) = func.as_ref() {
-                        if let Some(last) = expr_path.path.segments.last() {
-                            let name = last.ident.to_string();
-                            if FORBIDDEN_CALLS.contains(&name.as_str()) {
-                                self.push(format!("forbidden call `{name}(...)` outside TCB"));
-                            }
+                if let Expr::Path(expr_path) = func.as_ref() {
+                    if let Some(last) = expr_path.path.segments.last() {
+                        let name = last.ident.to_string();
+                        if FORBIDDEN_CALLS.contains(&name.as_str()) {
+                            self.push(format!("forbidden call `{name}(...)`"));
                         }
                     }
+                }
+            }
+            Expr::MethodCall(ExprMethodCall { method, .. }) => {
+                if self.is_boundary && method == "from_proven" {
+                    self.push("forbidden `.from_proven(...)` call in Layer 4 boundary module");
                 }
             }
             Expr::Struct(ExprStruct { path, .. }) => {
@@ -987,17 +1479,71 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
     }
 
     fn visit_path(&mut self, path: &'ast SynPath) {
+        if self.is_boundary && path.segments.iter().any(|seg| seg.ident == "from_proven") {
+            self.push("forbidden `from_proven` reference in Layer 4 boundary module");
+        }
         self.check_path_layer_reference(path);
         visit::visit_path(self, path);
     }
 }
 
-fn verifier_attr_name(attr: &Attribute) -> Option<String> {
-    let segs = &attr.path().segments;
-    if segs.len() == 2 && segs[0].ident == "verifier" {
-        return Some(segs[1].ident.to_string());
+fn impl_self_type_name(ty: &verus_syn::Type) -> String {
+    match ty {
+        verus_syn::Type::Path(type_path) => type_path
+            .path
+            .segments
+            .last()
+            .map_or_else(|| String::from("<unknown>"), |seg| seg.ident.to_string()),
+        _ => String::from("<non-path>"),
     }
-    None
+}
+
+fn extract_verifier_attr_names(attr: &Attribute, out: &mut Vec<String>) {
+    extract_verifier_meta_names(&attr.meta, out);
+}
+
+fn extract_verifier_meta_names(meta: &Meta, out: &mut Vec<String>) {
+    let segs = &meta.path().segments;
+    if segs.len() == 2 && segs[0].ident == "verifier" {
+        out.push(segs[1].ident.to_string());
+        return;
+    }
+    if let Meta::List(list) = meta {
+        if list.path.is_ident("cfg_attr") {
+            if let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            {
+                for nested_meta in nested.iter().skip(1) {
+                    extract_verifier_meta_names(nested_meta, out);
+                }
+            }
+        }
+    }
+}
+
+fn attr_has_coverage_off(attr: &Attribute) -> bool {
+    meta_has_coverage_off(&attr.meta)
+}
+
+fn meta_has_coverage_off(meta: &Meta) -> bool {
+    let Meta::List(list) = meta else {
+        return false;
+    };
+    if list
+        .path
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "coverage")
+    {
+        return list.tokens.to_string().trim() == "off";
+    }
+    if list.path.is_ident("cfg_attr") {
+        if let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) {
+            return nested.iter().skip(1).any(meta_has_coverage_off);
+        }
+        let raw = list.tokens.to_string();
+        return raw.contains("coverage") && raw.contains("off");
+    }
+    false
 }
 
 fn is_cfg_test(attrs: &[Attribute]) -> bool {
@@ -1292,9 +1838,11 @@ fn extract_architecture_rust_blocks(markdown: &str) -> Vec<ArchRustBlock> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_ARCH_SECTIONS, DEFAULT_VERIFY_JOBS, VERIFY_PROFILES, VerifyJob, audit_source_file,
-        build_verify_jobs, ensure_unique_target_dirs, extract_architecture_rust_blocks,
-        has_verified_project_body, resolve_verify_jobs, sanitize_profile_label, verus_dir_name,
+        ACTIVE_ARCH_SECTIONS, DEFAULT_VERIFY_JOBS, TCB_MANIFEST, TcbSite, VERIFY_PROFILES,
+        VerifyJob, audit_source_file, build_verify_jobs, ensure_unique_target_dirs,
+        extract_architecture_rust_blocks, file_module_path, has_verified_project_body,
+        markdown_mentions_symbol, reconcile_tcb_ledger, resolve_crate_path, resolve_verify_jobs,
+        sanitize_profile_label, verus_dir_name,
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
@@ -1416,7 +1964,7 @@ verus! {
 }
 "#;
         let mut violations = Vec::new();
-        audit_source_file("kernel/carrier.rs", bad, true, &mut violations);
+        audit_source_file("kernel/carrier.rs", bad, true, &mut violations, None);
         assert!(
             violations.len() >= 7,
             "expected at least 7 violations, got: {violations:?}"
@@ -1424,7 +1972,63 @@ verus! {
     }
 
     #[test]
-    fn hygiene_allows_trusted_std_boundary_and_gate_valid() {
+    fn hygiene_still_rejects_assume_admit_axiom_assume_spec_and_unsafe_inside_tcb() {
+        let bad_tcb = r#"
+use vstd::prelude::*;
+verus! {
+    pub proof fn bad_admit() { admit(); }
+    pub proof fn bad_assume() { assume(false); }
+    pub axiom fn bad_axiom() ensures true;
+    #[verifier::axiom]
+    pub proof fn bad_axiom_attr() {}
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn bad_no_dec() {}
+    pub assume_specification[core::option::Option::<u8>::is_some](x: &Option<u8>) -> bool;
+    pub unsafe fn bad_unsafe() { unsafe {} }
+}
+"#;
+        for tcb_file in ["trusted_std.rs", "boundary/url.rs"] {
+            let mut violations = Vec::new();
+            audit_source_file(tcb_file, bad_tcb, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains("forbidden call `admit(...)`")),
+                "{tcb_file}: missing admit violation: {violations:?}"
+            );
+            assert!(
+                violations.iter().any(|v| v.contains("forbidden `assume(...)`")),
+                "{tcb_file}: missing assume violation: {violations:?}"
+            );
+            assert!(
+                violations.iter().any(|v| v.contains("forbidden `axiom` proof function")),
+                "{tcb_file}: missing axiom fn violation: {violations:?}"
+            );
+            assert!(
+                violations.iter().any(|v| v.contains("`#[verifier::axiom]`")),
+                "{tcb_file}: missing verifier::axiom violation: {violations:?}"
+            );
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.contains("`#[verifier::exec_allows_no_decreases_clause]`")),
+                "{tcb_file}: missing exec_allows_no_decreases_clause violation: {violations:?}"
+            );
+            assert!(
+                violations.iter().any(|v| v.contains("forbidden `assume_specification`")),
+                "{tcb_file}: missing assume_specification violation: {violations:?}"
+            );
+            assert!(
+                violations.iter().any(|v| v.contains("forbidden `unsafe fn`")),
+                "{tcb_file}: missing unsafe fn violation: {violations:?}"
+            );
+            assert!(
+                violations.iter().any(|v| v.contains("forbidden `unsafe` block")),
+                "{tcb_file}: missing unsafe block violation: {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hygiene_allows_trusted_std_boundary_and_gate_valid_and_collects_sites() {
         let gate_code = r#"
 use vstd::prelude::*;
 verus! {
@@ -1436,19 +2040,50 @@ verus! {
 }
 "#;
         let mut violations = Vec::new();
-        audit_source_file("primitive/numeric.rs", gate_code, true, &mut violations);
+        let mut sites = Vec::new();
+        audit_source_file(
+            "primitive/numeric.rs",
+            gate_code,
+            true,
+            &mut violations,
+            Some(&mut sites),
+        );
         assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+        assert_eq!(
+            sites,
+            vec![TcbSite::new("primitive/numeric.rs", "gate_valid", "MyGate")]
+        );
 
         let tcb_code = r#"
 use vstd::prelude::*;
 verus! {
+    #[verifier::external_type_specification]
+    #[verifier::external_body]
+    pub struct ExFoo(Foo);
+
+    pub uninterp spec fn spec_foo(x: Foo) -> bool;
+
     #[verifier::external_body]
     pub fn bridge() {}
 }
 "#;
-        audit_source_file("trusted_std.rs", tcb_code, true, &mut violations);
-        audit_source_file("boundary/serde.rs", tcb_code, true, &mut violations);
+        sites.clear();
+        audit_source_file(
+            "trusted_std.rs",
+            tcb_code,
+            true,
+            &mut violations,
+            Some(&mut sites),
+        );
         assert!(violations.is_empty(), "unexpected TCB violations: {violations:?}");
+        assert_eq!(
+            sites,
+            vec![
+                TcbSite::new("trusted_std.rs", "external_type_specification", "ExFoo"),
+                TcbSite::new("trusted_std.rs", "uninterp", "spec_foo"),
+                TcbSite::new("trusted_std.rs", "external_body", "bridge"),
+            ]
+        );
     }
 
     #[test]
@@ -1464,21 +2099,220 @@ impl<T, R> Refined<T, R> {
 }
 "#;
         let mut violations = Vec::new();
-        audit_source_file("kernel/carrier.rs", bad, true, &mut violations);
+        audit_source_file("kernel/carrier.rs", bad, true, &mut violations, None);
         assert_eq!(violations.len(), 2, "got: {violations:?}");
     }
 
     #[test]
-    fn layer_audit_rejects_lower_to_higher_imports_and_allows_higher_to_lower() {
-        let bad_import = "use crate::algebra::schema::Schema;\n";
-        let mut violations = Vec::new();
-        audit_source_file("kernel/carrier.rs", bad_import, true, &mut violations);
-        assert_eq!(violations.len(), 1, "got: {violations:?}");
+    fn layer_audit_normalizes_super_relative_imports_and_paths() {
+        assert_eq!(file_module_path("lib.rs"), Vec::<String>::new());
+        assert_eq!(file_module_path("implies.rs"), vec!["implies"]);
+        assert_eq!(file_module_path("kernel/mod.rs"), vec!["kernel"]);
+        assert_eq!(file_module_path("kernel/carrier.rs"), vec!["kernel", "carrier"]);
+        assert_eq!(
+            resolve_crate_path(
+                &[String::from("kernel"), String::from("carrier")],
+                &[
+                    String::from("super"),
+                    String::from("super"),
+                    String::from("boundary"),
+                    String::from("url"),
+                ]
+            ),
+            Some(vec![String::from("boundary"), String::from("url")])
+        );
 
-        let ok_import = "use crate::kernel::carrier::Refined;\n";
-        violations.clear();
-        audit_source_file("algebra/schema.rs", ok_import, true, &mut violations);
+        let bad_cases = [
+            ("kernel/carrier.rs", "use crate::algebra::schema::Schema;\n"),
+            ("kernel/carrier.rs", "use super::super::boundary::url::HttpUrl;\n"),
+            ("kernel/carrier.rs", "use super::super::{algebra::Schema, boundary};\n"),
+            ("kernel/mod.rs", "use super::boundary::float::Finite;\n"),
+            ("implies.rs", "use super::boundary::url as u;\n"),
+            (
+                "implies.rs",
+                "fn leak() { let _ = super::boundary::url::HTTP_URL_MAX_LEN; }\n",
+            ),
+            (
+                "kernel/carrier.rs",
+                "mod inner { use super::super::super::boundary::url::HttpUrl; }\n",
+            ),
+        ];
+        for (path, src) in bad_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, true, &mut violations, None);
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.contains("forbidden lower-to-higher layer")),
+                "{path} should reject `{src}`, got: {violations:?}"
+            );
+        }
+
+        let ok_cases = [
+            ("algebra/schema.rs", "use crate::kernel::carrier::Refined;\n"),
+            ("kernel/carrier.rs", "use super::traits::Model;\n"),
+            ("algebra/schema.rs", "use super::super::kernel::traits::Model;\n"),
+            ("boundary/url.rs", "use super::super::primitive::pure_engines::HttpUrlLenGuard;\n"),
+        ];
+        for (path, src) in ok_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, true, &mut violations, None);
+            assert!(
+                violations.is_empty(),
+                "{path} should allow `{src}`, got: {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hygiene_allows_coverage_off_only_on_kernel_laws_unwrap_proved_some() {
+        let allowed = r#"
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub fn unwrap_proved_some<T>(opt: Option<T>) -> T {
+    opt.unwrap()
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("kernel/laws.rs", allowed, true, &mut violations, None);
+        assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+
+        let forbidden_cases = [
+            (
+                "kernel/laws.rs",
+                "#[cfg_attr(coverage_nightly, coverage(off))]\npub fn other_fn() {}\n",
+                true,
+            ),
+            (
+                "kernel/laws.rs",
+                "mod nested {\n    #[coverage(off)]\n    pub fn unwrap_proved_some() {}\n}\n",
+                true,
+            ),
+            (
+                "kernel/laws.rs",
+                "pub fn unwrap_proved_some() { let _ = #[coverage(off)] || {}; }\n",
+                true,
+            ),
+            (
+                "boundary/url.rs",
+                "#[coverage(off)]\npub fn unwrap_proved_some() {}\n",
+                true,
+            ),
+            (
+                "crates/vs-macros/src/lib.rs",
+                "#![coverage(off)]\npub fn helper() {}\n",
+                false,
+            ),
+            (
+                "primitive/numeric.rs",
+                "#[cfg_attr(all(coverage_nightly, test), coverage(off))]\npub fn sneaky() {}\n",
+                true,
+            ),
+        ];
+        for (path, src, check_layers) in forbidden_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, check_layers, &mut violations, None);
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.contains("forbidden `coverage(off)`")),
+                "{path} must reject coverage(off) in `{src}`, got: {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hygiene_rejects_from_proven_in_boundary_and_allows_in_kernel() {
+        let boundary_bad = [
+            "fn a() { let _ = crate::Refined::<u8, R>::from_proven(1); }\n",
+            "fn b(x: Foo) { let _ = x.from_proven(1); }\n",
+            "use crate::kernel::carrier::Refined::from_proven;\n",
+        ];
+        for src in boundary_bad {
+            let mut violations = Vec::new();
+            audit_source_file("boundary/url.rs", src, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains("from_proven")),
+                "boundary/url.rs must reject `{src}`, got: {violations:?}"
+            );
+        }
+
+        let kernel_ok = "fn ok() { let _ = Refined::<u8, R>::from_proven(1); }\n";
+        let mut violations = Vec::new();
+        audit_source_file("kernel/carrier.rs", kernel_ok, true, &mut violations, None);
         assert!(violations.is_empty(), "got: {violations:?}");
+    }
+
+    #[test]
+    fn tcb_ledger_reconciliation_enforces_exact_bijection_and_docs_mentions() {
+        assert!(
+            TCB_MANIFEST.windows(2).all(|w| w[0] < w[1]),
+            "TCB_MANIFEST must remain strictly sorted and deduplicated"
+        );
+        assert!(markdown_mentions_symbol("uses `RuleMarker<R>` and `RuleMarker::new`", "RuleMarker"));
+        assert!(markdown_mentions_symbol("uses `RuleMarker<R>` and `RuleMarker::new`", "RuleMarker::new"));
+        assert!(!markdown_mentions_symbol("uses `RuleMarker::new` only", "RuleMarker"));
+
+        let manifest = &[
+            ("boundary/url.rs", "external_body", "parse_raw_url"),
+            ("trusted_std.rs", "uninterp", "spec_capacity"),
+        ];
+        let docs = "Inventory: `parse_raw_url` and `spec_capacity`.";
+
+        // Exact 1:1 match succeeds.
+        let exact_live = vec![
+            TcbSite::new("boundary/url.rs", "external_body", "parse_raw_url"),
+            TcbSite::new("trusted_std.rs", "uninterp", "spec_capacity"),
+        ];
+        let mut violations = Vec::new();
+        reconcile_tcb_ledger(&exact_live, manifest, docs, &mut violations);
+        assert!(violations.is_empty(), "unexpected violations: {violations:?}");
+
+        // Extra unlisted live site fails.
+        let mut extra_live = exact_live.clone();
+        extra_live.push(TcbSite::new("boundary/url.rs", "external_body", "sneaky_bridge"));
+        violations.clear();
+        reconcile_tcb_ledger(&extra_live, manifest, docs, &mut violations);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("unlisted TCB site") && v.contains("sneaky_bridge")),
+            "expected unlisted site violation, got: {violations:?}"
+        );
+
+        // Missing/stale manifest entry fails.
+        let missing_live = vec![TcbSite::new("boundary/url.rs", "external_body", "parse_raw_url")];
+        violations.clear();
+        reconcile_tcb_ledger(&missing_live, manifest, docs, &mut violations);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("stale/missing TCB manifest entry") && v.contains("spec_capacity")),
+            "expected stale manifest violation, got: {violations:?}"
+        );
+
+        // Duplicate live site fails.
+        let dup_live = vec![
+            TcbSite::new("boundary/url.rs", "external_body", "parse_raw_url"),
+            TcbSite::new("boundary/url.rs", "external_body", "parse_raw_url"),
+            TcbSite::new("trusted_std.rs", "uninterp", "spec_capacity"),
+        ];
+        violations.clear();
+        reconcile_tcb_ledger(&dup_live, manifest, docs, &mut violations);
+        assert!(
+            violations.iter().any(|v| v.contains("duplicate live TCB site")),
+            "expected duplicate live site violation, got: {violations:?}"
+        );
+
+        // Missing docs/verification.md symbol mention fails.
+        violations.clear();
+        reconcile_tcb_ledger(&exact_live, manifest, "Inventory: `parse_raw_url` only.", &mut violations);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("docs/verification.md: missing TCB inventory mention")
+                    && v.contains("spec_capacity")),
+            "expected docs mention violation, got: {violations:?}"
+        );
     }
 
     #[test]

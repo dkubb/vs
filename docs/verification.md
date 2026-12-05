@@ -21,8 +21,13 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   zero mirrored upstream feature names (using `downstream_codecs`,
   `downstream_props`, `downstream_all` with `unexpected_cfgs = "deny"`).
 - **Gate command:** `scripts/verify` (invoked by `just verify` and `just ci`)
-  enforces crate opt-in, runs `verus_syn` AST proof hygiene and lower-to-higher
-  layer-import acyclicity, and then executes all **13** isolated Verus jobs
+  enforces crate opt-in, runs `verus_syn` AST proof hygiene across `crates/`,
+  `src/`, and `tests/verus_downstream/src`, enforces lower-to-higher
+  layer-import acyclicity (normalizing both `crate::` and relative `super::`
+  prefixes against each file's module path and inline `mod` nesting), enforces
+  the mechanical **1:1 TCB ledger cardinality reconciliation** across all
+  **133** live Verus TCB sites in `crates/vs-core/src` against `TCB_MANIFEST`
+  and this document, and then executes all **13** isolated Verus jobs
   concurrently across a bounded worker pool (default `4` workers, configurable
   via `VS_VERIFY_JOBS`, clamped to `1..=jobs`): all 10 `vs-core` feature
   profiles (`default`, `hex`, `serde`, `proptest`, `url`, `chrono`, `decimal`,
@@ -36,29 +41,56 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   (each running a fresh `cargo clean --package verus_downstream`). Each job's
   stdout/stderr is buffered and flushed deterministically in job order, and any
   failure or zero verified project library bodies fails the gate.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **23/23**
-  control tests in `tests/verify_gate.rs` via `cargo nextest` covering AST
-  hygiene rejections, layer-import violation rejections, zero-body count
-  detection, Verus negative fail-to-verify fixtures (including dead-arm
-  unsoundness), and downstream proof-bypass controls.
+- **AST hygiene & mechanical TCB discipline:** `scripts/verify` never skips
+  forbidden-construct checks inside TCB modules (`trusted_std.rs` and
+  `boundary/*.rs`): `assume(...)`, `admit()`, `assume_new()`, `axiom fn`,
+  `#[verifier::axiom]`, `#[verifier::exec_allows_no_decreases_clause]`,
+  `assume_specification`, and `unsafe` are strictly banned everywhere. Every
+  live `#[verifier::external_body]`, `#[verifier::external_type_specification]`,
+  `#[verifier::external_trait_specification]`,
+  `#[verifier::external_fn_specification]`, `#[verifier::external]`, `uninterp`,
+  and `Gate::VALID` site in `crates/vs-core/src` is collected as a
+  `(rel_path, kind, symbol)` tuple and reconciled for exact 1:1 set equality
+  (zero duplicates, zero unlisted sites, zero stale manifest entries) against
+  `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned in
+  `docs/verification.md`.
+- **Verify-gate negative controls (`just verify-gate`):** runs all **28/28**
+  control tests in `tests/verify_gate.rs` via `cargo nextest` (and runs on
+  every push/PR in the pinned `ubuntu-24.04` `verify-gate` job in
+  `.github/workflows/ci.yml` alongside `rust-script --test scripts/verify`),
+  covering AST hygiene rejections (including `assume(false)` inside TCB files,
+  unlisted `#[verifier::external_body]` inside TCB files, `Refined::from_proven`
+  inside `boundary/`, and unauthorized `#[coverage(off)]`), layer-import
+  violation rejections (both `crate::` and relative `super::` imports),
+  zero-body count detection, Verus negative fail-to-verify fixtures (including
+  dead-arm unsoundness), and downstream proof-bypass controls.
 - **Isolated mutation testing (`just mutants`):** runs
   `cargo mutants --workspace --no-shuffle -j 2` (accepting extra CLI flags via
   positional arguments) with `env -u CARGO_TARGET_DIR` and
   `TMPDIR="$PWD/target/mutants-tmp"` so parallel workers never share a target
   directory (preventing Cargo's 1-second mtime freshness false-`MISSED` race)
   even when invoked from a worktree with `CARGO_TARGET_DIR` exported.
+  `.cargo/mutants.toml` sets `cap_lints = true` (preventing `-D warnings`
+  `unused_variables`/`dead_code` lints from falsely marking viable mutants as
+  `unviable`) and includes `crates/vs-macros/src/*.rs` (`FIX-05`: 133/133
+  mutants — 107 caught, 26 unviable, 0 missed) alongside `crates/vs-core/src/`
+  (`FIX-06`: full `boundary/testing.rs` + `boundary/proptest.rs` sweep closed
+  at 856/856 — 288 caught, 568 unviable, 0 missed, 0 timeouts).
 - **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
   `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
   (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100.00%
   thresholds on regions, functions, lines, and branches). `vs-core` enables
   `#![cfg_attr(coverage_nightly, feature(coverage_attribute))]` exclusively
   under `cfg(coverage_nightly)` (inactive under stable `1.99.1` and Verus).
-  Zero `#[coverage(off)]` annotations exist outside Layer 0's single audited
-  `unwrap_proved_some` helper (`crates/vs-core/src/kernel/laws.rs`), whose
-  `None` branch carries `requires opt.is_some()` and `assert(false)`.
-- **Layer 4 construction discipline:** zero `Refined::from_proven` calls exist
-  anywhere under `crates/vs-core/src/boundary/`; every Layer 4 adapter
-  converges on Verus-verified Layer 0–2 entry points.
+  `scripts/verify` mechanically bans `#[coverage(off)]` (direct or inside
+  `cfg_attr`) everywhere across `crates/`, `src/`, and `tests/verus_downstream`
+  except the single exact audited Layer 0 item `unwrap_proved_some` in
+  `crates/vs-core/src/kernel/laws.rs`, whose `None` branch carries
+  `requires opt.is_some()` and `assert(false)`.
+- **Layer 4 construction discipline:** `scripts/verify` mechanically bans any
+  call, path, or import of `from_proven` anywhere under
+  `crates/vs-core/src/boundary/`; every Layer 4 adapter converges on
+  Verus-verified Layer 0–2 entry points.
 
 ## 2. Verified Executable Code
 
@@ -193,10 +225,14 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   (delegating via `And`).
 - `crates/vs-core/src/primitive/net.rs`: `VerifiedEq` and `VerifiedOrd` for
   `core::net::IpAddr` and `core::net::SocketAddr` (proved purely over
-  `trusted_std`'s `ip_to_octets`, `socket_addr_ip`, and `socket_addr_port`,
-  zero new TCB bridges; `SocketAddr::Model` projects `(IpOctets, u16)`
-  lexicographically by `(ip, port)`, ignoring IPv6 `flowinfo` and `scope_id`),
-  and pure-filter rules `NonLoopback`, `NonUnspecified`, `NonMulticast`, and
+  `trusted_std`'s `ip_to_octets`, `socket_addr_ip`, `socket_addr_port`,
+  `socket_addr_flowinfo`, and `socket_addr_scope_id`; `FIX-03` upgraded
+  `SocketAddr::Model` to the bijective `SocketAddrModel` enum
+  `V4 { ipv4, port } | V6 { ipv6, port, flowinfo, scope_id }`, matching Rust
+  `std`'s exact `PartialEq`/`Ord` order
+  `V4(ip, port) < V6(ip, port, flowinfo, scope_id)` and eliminating invalid
+  IPv4 `flowinfo`/`scope_id` specification states), and pure-filter rules
+  `NonLoopback`, `NonUnspecified`, `NonMulticast`, and
   `HostPort<R: PureFilter<IpAddr>>` (returning `raw` untouched so ports, IPv6
   flow info, and scope IDs are preserved without `set_ip` bridges).
 - `crates/vs-core/src/primitive/path.rs`: `RelativePath` pure filter over
@@ -308,7 +344,11 @@ superseded `spike02_witnesses.rs` prototype):
   strictly sorted, `O(log n)` `contains`, exact two-pointer `intersect` linked
   to `spec_labelset_intersect`), opaque recursive `BranchList` (`BranchKind`,
   `len >= 2`, flat, strictly sorted under concrete non-trait `spec_schema_lt`),
-  sealed `Schema` with explicit `Schema::Empty`, borrowed `SchemaView`,
+  sealed `Schema` with explicit `Schema::Empty` (with `FIX-02` enforcing
+  recursive `SpecSchema::is_canonical` in `Schema::wf` and `BranchList::wf`,
+  collapsing uninhabited `Collection` / `Canonicalized` nodes and `hi == 0`
+  collections via `spec_collection` / `spec_canonicalized`), borrowed
+  `SchemaView`,
   human-readable `Display`, canonical `Eq`/`Ord`/`Hash`/`Clone`, total
   panic-free `union`/`union_pair`/`intersect`/`intersect_nonempty`/
   `intersect_many` proved exact against `spec_schema_union` and
@@ -428,12 +468,18 @@ and downstream Verus witnesses in `tests/verus_downstream/src/lib.rs` and
   hooks invoke `$crate::__vs_emit_serde!` (`L4-01`, active under `serde`) and
   `$crate::__vs_emit_proptest!` (`L4-02`, active under `proptest`), expanding
   to no-ops when their respective features are disabled.
-- **Downstream verification & negative control (`VS-VERUS-04`, `VS-VERUS-05`):**
-  `tests/verus_downstream` verifies production `vs::refinement!` and
+- **Downstream verification & negative control (`VS-VERUS-04`, `VS-VERUS-05`,
+  `FIX-04`):** `tests/verus_downstream` verifies all **11/11** public macros
+  (`vs::refinement!`, `vs::record!`, `vs::closed_set!`, `vs::duration!`,
+  `vs::date!`, `vs::float_range!`, `vs::decimal!`, `vs::define_pattern!`,
+  `vs::admitted_set!`, `vs::serialize_flat!`, and `vs::deserialize_rule!`) plus
   `vs_core::refinement!` (nested `>>>` flat specs, ASCII broadcast, partial
   error blocks, cross-module `weaken`, Tier-2 alias) under both `default` and
-  `--all-features` via `scripts/verify`. `tests/verify_gate.rs` includes a
-  two-stage dead-arm negative proof control
+  `--all-features` via `scripts/verify`, with zero mirrored Cargo features.
+  `refinement!` total and partial error blocks route serde ingress through
+  `DeserializeRule::deserialize_refined_with_err` + `MappedWireError` so
+  streaming DoS caps are preserved while emitting mapped flat domain errors.
+  `tests/verify_gate.rs` includes a two-stage dead-arm negative proof control
   (`downstream_rejects_unsound_unreachable_arm_in_verus_after_cargo_check`)
   confirming ordinary `cargo check` succeeds while Verus rejects putting a
   reachable error variant into `unreachable`.
@@ -458,7 +504,9 @@ downstream Verus witnesses in `tests/verus_downstream/src/lib.rs`):
   (matching `refinement!`), allowing `#[derive(Clone)]` on non-`Copy` records
   (such as `Vec<T>` and `String` fields) to verify cleanly under Verus.
   `feature_dispatch.rs`'s `record_fields` codec adds field-level `Serialize` /
-  `Deserialize<'de>` `where` bounds and hygienic `__vs_*` visitor locals.
+  `Deserialize<'de>` `where` bounds, hygienic `__vs_*` visitor locals, and
+  (`FIX-04`) trailing sequence element rejection in `visit_seq` via
+  `IgnoredAny` and `invalid_length`.
 - **Dual-target `closed_set!` (`ARC-L3-02`, `VS-PRIM-06`, `VS-VERUS-04`):**
   generates the closed unit-variant enum, `Model` / `StableModel` /
   `VerifiedClone` / `VerifiedEq` / `VerifiedOrd`, `ClosedSet` (`members`,
@@ -496,19 +544,28 @@ downstream Verus witnesses in `tests/verus_downstream/src/lib.rs`):
   `float_range!`, `decimal!`, and `#[cfg(feature = "regex")]`
   `define_pattern!`) resolving `::vs` / `::vs_core` via `proc-macro-crate` and
   expanding directly into verified Layer 1 / Layer 4 rule types (`ARC-L3-03`).
+  Covered by `.cargo/mutants.toml` (`cap_lints = true`, `FIX-05`: 133/133
+  mutants — 107 caught, 26 unviable, 0 missed).
 
 ## 3. Trusted Computing Base (TCB) Inventory
 
-The following components are outside direct Z3 discharge:
+The following components are outside direct Z3 discharge. Across
+`crates/vs-core/src`, `scripts/verify` mechanically reconciles all **133**
+live Verus TCB sites (`53` `gate_valid`, `45` `external_body`, `21` `uninterp`,
+`12` `external_type_specification`, `2` `external_trait_specification`) 1:1
+against `TCB_MANIFEST` and confirms every symbol below appears verbatim in this
+document:
 
 1. **Toolchain & Verifier:** `rustc 1.99.1`, LLVM backend, Verus
    `0.2026.11.02.8bf68ee`, Z3, and `vstd = 0.0.0-2026-11-01-0251`.
-2. **Foundation TCB (`crates/vs-core/src/trusted_std.rs`, `L0-01`):**
+2. **Foundation TCB (`crates/vs-core/src/trusted_std.rs`, `L0-01`, `FIX-03`,
+   40 Verus TCB sites):**
    - `RuleMarker<R>`: `#[verifier::external_body]`,
      `#[verifier::reject_recursive_types(R)]`, `#[repr(transparent)]` over
-     `PhantomData<fn() -> R>` with `new()`, `Clone`, `Copy`, and ghost-only
-     `lemma_rule_marker_unique` (`a == b`, restoring the single-inhabitant ZST
-     equality of `PhantomData` needed for `obeys_concrete_eq::<Refined<K, R>>()`).
+     `PhantomData<fn() -> R>` with `RuleMarker::new`, `RuleMarker::clone`,
+     `Copy`, and ghost-only `lemma_rule_marker_unique` (`a == b`, restoring the
+     single-inhabitant ZST equality of `PhantomData` needed for
+     `obeys_concrete_eq::<Refined<K, R>>()`).
    - `Gate` (`sealed::GateSealed`) + `AlwaysValidGate` + `force_gate<G>()`:
      forces `const { G::VALID }` and establishes `G::gate_wf()`.
    - `spec_capacity<T>(&Vec<T>) -> nat` (`uninterp`), `vec_try_reserve`
@@ -518,10 +575,14 @@ The following components are outside direct Z3 discharge:
    - `Duration` bridges: `spec_duration_secs`, `spec_duration_subsec_nanos`
      (`uninterp`), `duration_as_secs`, `duration_subsec_nanos`
      (`< 1_000_000_000`), and `duration_new`.
-   - Network bridges: `external_type_specification` for `Ipv4Addr`, `Ipv6Addr`,
-     `IpAddr`, `SocketAddrV4`, `SocketAddrV6`, `SocketAddr`; `uninterp`
-     projections `spec_ip_octets`, `spec_socket_ip`, `spec_socket_port`; exec
-     accessors `ip_to_octets`, `socket_addr_ip`, `socket_addr_port`.
+   - Network bridges (`FIX-03`): `#[verifier::external_type_specification]`
+     wrappers `ExIpv4Addr`, `ExIpv6Addr`, `ExIpAddr`, `ExSocketAddrV4`,
+     `ExSocketAddrV6`, `ExSocketAddr`; bijective `SocketAddrModel` enum
+     (`V4 { ipv4, port } | V6 { ipv6, port, flowinfo, scope_id }`); `uninterp`
+     projections `spec_ip_octets`, `spec_socket_ip`, `spec_socket_port`,
+     `spec_socket_flowinfo`, `spec_socket_scope_id`; exec accessors
+     `ip_to_octets`, `socket_addr_ip`, `socket_addr_port`,
+     `socket_addr_flowinfo`, `socket_addr_scope_id`.
    - Bit-level `f64` bridges: `f64_to_bits_exec` and `f64_from_bits_exec`
      linked directly to `vstd::float::f64_to_bits`.
    - `Box<str>` bridges (`L0-04`, `L1-02`): `box_str_clone`, `box_str_as_str`,
@@ -624,19 +685,25 @@ The following components are outside direct Z3 discharge:
        `All::refine_after_first`, `LiftErr::from_inner_refined`,
        `AndLift::refine_after_first`, `AllLift::refine_after_first`,
        `AllMap::refine_after_len`, `parse_closed_set`, and `TotalMap::try_new`).
-     - **Streaming & resource-exhaustion posture:** `LenItems` and `LenEntries`
-       visitors drive Layer 1's verified `StreamingSeqBound` and
+     - **Streaming & resource-exhaustion posture (`FIX-04`):** `LenItems` and
+       `LenEntries` visitors drive Layer 1's verified `StreamingSeqBound` and
        `StreamingMapBound` state machines (clamping `SeqAccess::size_hint` to
        `MAX`, preserving last-wins distinct-key counting for `LenEntries`, and
        aborting immediately at `MAX + 1` without buffering tails);
        `TotalMap::deserialize` streams `MapAccess` directly into
        `TotalMap::try_new` for hard duplicate rejection in `<= |K| + 1` steps.
        Leading-operand streaming forwards through `And`, `All`, `LiftErr`,
-       `AndLift`, `AllLift`, and `LenEntries`-leading `AllMap`; `MapErr`, `Or`,
-       and `Any` take `parse_then_refine` (`MapErr` to preserve mapped domain
-       error text; `Or`/`Any` because `Deserializer` cannot be rewound).
-       Transport-level byte caps and nesting depth limits remain the caller's
-       codec responsibility (`VS-TCB-02`).
+       `AndLift`, `AllLift`, and `LenEntries`-leading `AllMap`. `FIX-04` adds
+       `DeserializeRule::deserialize_refined_with_err` and `MappedWireError`
+       (for `LenItems`, `LenEntries`, `AllMap`, `And`, `LiftErr`, `AndLift`,
+       `All`, `AllLift`, and `HttpUrl`), routing `refinement!` total and
+       partial error blocks through it so streaming DoS caps are preserved
+       while emitting mapped flat domain errors without forging `Rejected`
+       witnesses or panicking on wire-only residuals (`HttpUrlError::Parse`).
+       Standalone `MapErr`, `Or`, and `Any` take `parse_then_refine` (`MapErr`
+       to preserve mapped domain error text; `Or`/`Any` because `Deserializer`
+       cannot be rewound). Transport-level byte caps and nesting depth limits
+       remain the caller's codec responsibility (`VS-TCB-02`).
      - **Feature-selected macro dispatch:** `crates/vs-core/src/macros/feature_dispatch.rs`
        activates `__vs_emit_serde!` under `#[cfg(feature = "serde")]` via
        crate-root re-exports (`__serde`, `DeserializeRule`,
@@ -657,10 +724,18 @@ The following components are outside direct Z3 discharge:
      `transform`, `collection`, `map`, `duration`, `net`, `path`,
      `closed_set`, `total_map`), and `PureFilter`-gated conjunctions (`And`,
      `All` `2..=8`, `AndLift`, `AllLift` `2..=8`) that fuse verified schemas
-     when available (gating `Sorted<K>` schema fusion strictly to
-     `K == IdentityKey` and delegating `AllItems<R>` element fusion to
-     `R::strategy_from_fused_schema`) and fail loudly on uninhabited domains
-     or empty intersections.
+     when available (gating `Sorted<K>` and `UniqueByKey<K>` schema fusion
+     strictly to `K == IdentityKey`, delegating `AllItems<R>` element fusion to
+     `R::strategy_from_fused_schema`, forwarding
+     `strategy_constrained_by_schema` across `AndLift`/`All`/`AllLift`,
+     propagating `None` in `AndCollection::schema_hint` for opaque element
+     rules, aligning `schema_hint() == Some(schema())` across every
+     `SchemaRule` family including `HexFixedLower`, `HexFixedAny`, `Trim`,
+     `AsciiLowercase`, and `AsciiUppercase`, and short-circuiting `{[]}` and
+     `EachChar<EmptyPred>` cleanly) and fail loudly on uninhabited domains or
+     empty intersections. `FIX-06` closed the full lint-capped
+     `boundary/testing.rs` + `boundary/proptest.rs` mutation sweep at **856/856**
+     mutants (288 caught, 568 unviable, 0 missed, 0 timeouts).
      - **Trusted boundary contract:** `proptest` strategy construction and
        shrinking sit outside Z3. Zero `Refined::from_proven` calls or
        `Refined` struct literals exist in `boundary/proptest.rs`: every
@@ -740,28 +815,33 @@ The following components are outside direct Z3 discharge:
        `boundary/float.rs`):** all bit-level `NaN`, infinity, finiteness,
        canonical-zero, and total-order interval comparisons reuse Layer 1
        `primitive/float_bits.rs` and Layer 2
-       `Schema::try_float_canonical_interval` directly; bit-vector lemmas
-       (`lemma_not_nan_iff_in_inf_interval`,
+       `Schema::try_float_canonical_interval` directly; `FIX-01` replaced
+       double-rounded `(num as F) / (den as F)` conversions with pure-Verus
+       `u128` exact single-rounding IEEE-754 round-to-nearest-even conversion
+       (`msb_u64`, `i64_sign_and_abs_exec`, `round_pos_ratio_mag_exec`,
+       `f64_from_ratio_exec`, `f32_from_ratio_exec`) and discharged both
+       `lemma_f64_ratio_ordered` and `lemma_f32_ratio_ordered` directly inside
+       Verus with zero rational-ordering axioms (retiring the 6 former ratio
+       TCB items for a net **-4** reduction -> **9** Verus TCB items);
+       bit-vector lemmas (`lemma_not_nan_iff_in_inf_interval`,
        `lemma_finite_iff_non_nan_and_not_infinite`,
        `lemma_f64_finite_iff_in_max_interval`, `lemma_f32_max_bits_valid`,
        `lemma_closed_range_implies_finite`), `SpecRule`/`Rule`/`PureFilter`,
        `Implies`, and `SchemaRule::lemma_schema_exact` verify in Verus with
        zero new bridges in `trusted_std.rs` and zero new `#[coverage(off)]`.
-     - **Float TCB inventory (outside Z3):**
-       - `spec_f32_into_f64_bits` (`uninterp`), `f32_into_f64_exec`
-         (`f64::from(x)`), and `lemma_f32_finite_range`
-         (`#[verifier::external_body]`, IEEE-754 binary32-to-binary64 class
-         preservation and `[-f32::MAX, +f32::MAX]` finite range bound without
-         assuming platform-dependent NaN payload bits).
-       - `spec_f64_ratio_bits` / `spec_f32_ratio_f64_bits` (`uninterp`),
-         `f64_from_ratio_exec` / `f32_from_ratio_exec`
-         (`(num as F) / (den as F)` for `den > 0`), and
-         `lemma_f64_ratio_ordered` / `lemma_f32_ratio_ordered`
-         (`#[verifier::external_body]`, IEEE-754 finiteness and
-         round-to-nearest-even monotonicity for `i64` rationals with positive
-         denominators).
-       - `const FINITE_MAX: f64` associated constants on `Float`
-         (`#[verifier::external_body]` derived directly from verified
+     - **Float TCB inventory (9 Verus TCB items outside Z3, plus
+       `serde`/`proptest` adapters):**
+       - `spec_f32_into_f64_bits` (`uninterp`), `f32_from_bits_exec`
+         (`f32::from_bits`), `f32_into_f64_exec` (`f64::from(x)`),
+         `lemma_f32_finite_range` (`#[verifier::external_body]`, IEEE-754
+         binary32-to-binary64 class preservation and `[-f32::MAX, +f32::MAX]`
+         finite range bound without assuming platform-dependent NaN payload
+         bits), and `lemma_f32_normal_or_zero_into_f64`
+         (`#[verifier::external_body]`, exact IEEE-754 exponent-bias `+896`
+         and 29-bit mantissa zero-extension widening for `+0.0_f32` and normal
+         binary32 values).
+       - `f32::FINITE_MAX` and `f64::FINITE_MAX` associated constants on
+         `Float` (`#[verifier::external_body]` derived directly from verified
          `POS_F32_MAX_F64_BITS` / `POS_F64_MAX_BITS` via `f64_from_bits_exec`).
        - Sealed compile-time `Gate::VALID` assertions (`FloatRangeGate` and
          `FloatRangeNarrowGate`, overflow-free `i128` cross-multiplication
@@ -792,18 +872,21 @@ The following components are outside direct Z3 discharge:
        (`HttpUrlLenGuard` -> `MissingHost` -> `UnsupportedScheme` ->
        `HasUserinfo` -> `HasFragment`) and `PureFilter<Url>` identity law
        (`out == raw`).
-     - **Explicitly quarantined TCB items (`boundary/url.rs` only; zero additions
-       to `trusted_std.rs`):** `#[verifier::external_type_specification]`
-       wrappers `ExUrl(url::Url)` and `ExParseError(url::ParseError)`;
-       uninterpreted projections `spec_url_canonical_bytes`, `spec_url_has_host`,
+     - **Explicitly quarantined TCB items (`boundary/url.rs` only, 14 Verus
+       TCB sites; zero additions to `trusted_std.rs`):**
+       `#[verifier::external_type_specification]` wrappers `ExUrl(url::Url)`
+       and `ExParseError(url::ParseError)`; uninterpreted projections
+       `spec_url_canonical_bytes`, `spec_url_has_host`,
        `spec_url_is_http_scheme`, `spec_url_has_userinfo`, and
        `spec_url_has_fragment`; thin `#[verifier::external_body]` wrappers
        `url_as_str`, `url_has_host`, `url_is_http_scheme`, `url_has_userinfo`,
        `url_has_fragment`, `parse_raw_url` (mapping `ParseError::EmptyHost` to
        `HttpUrlError::MissingHost`), and `Url::verified_clone`; plus the
-       `#[cfg(feature = "serde")]` `DeserializeRule<'de, Url>` visitor and
-       `#[cfg(feature = "proptest")]` constructive `ArbitraryRule<Url>`
-       strategy.
+       `#[cfg(feature = "serde")]` `DeserializeRule<'de, Url>` visitor
+       (including `FIX-04` `deserialize_refined_with_err` + `MappedWireError`
+       preserving pre-parse streaming length caps inside `refinement!` error
+       blocks) and `#[cfg(feature = "proptest")]` constructive
+       `ArbitraryRule<Url>` strategy.
      - **Opaque schema & single construction point:** `HttpUrl` deliberately
        omits `SchemaRule` (`admitted_set!(Url, HttpUrl)` falls back to
        `"opaque (hand-written refine)"`), contains zero `Refined::from_proven`
@@ -818,8 +901,10 @@ The following components are outside direct Z3 discharge:
      `DateTimeInRange<MIN_SECS, MAX_SECS>` (`DateTimeError`,
      `DATETIME_MIN_SECS == -8_334_601_228_800`,
      `DATETIME_MAX_SECS == 8_210_266_876_799`, checked at compile time against
-     `DateTime::<Utc>::MIN_UTC.timestamp()`, `MAX_UTC.timestamp()`, and
-     exact `from_timestamp` representability).
+     `DateTime::<Utc>::MIN_UTC.timestamp()`, `MAX_UTC.timestamp()`, exact
+     `from_timestamp` representability, and `FIX-03` leap-second supremum
+     assertions pinning `(DATETIME_MAX_SECS, 1_999_999_999).is_some()` and
+     `(DATETIME_MAX_SECS, 2_000_000_000).is_none()`).
      - **Verified outside the TCB:** Layer 1's `DateTimeTicksBound`,
        `whole_second_ticks`, and `lemma_timestamp_ticks_order_iso` verify the
        `2_000_000_000` ticks/sec monotonic order isomorphism preserving both

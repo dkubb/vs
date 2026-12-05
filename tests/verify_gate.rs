@@ -421,7 +421,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (6 tests)
+// VerifyGate controls (11 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -502,6 +502,82 @@ fn verify_gate_rejects_forbidden_lower_to_higher_layer_import_control() {
     let result = fixture.verify();
     result.assert_failure("scripts/verify on lower-to-higher layer import control");
     result.assert_stderr_contains("forbidden lower-to-higher layer import");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_assume_inside_tcb_module() {
+    let fixture = VerifyGateFixture::new();
+    let url_path = fixture.repo.join("crates/vs-core/src/boundary/url.rs");
+    let orig = fs::read_to_string(&url_path).expect("read boundary/url.rs");
+    let mutated = replace_unique(
+        &orig,
+        "/// Layer 4 TCB projection borrowing `url.as_str()`.",
+        "proof fn injected_tcb_assume_control() {\n    assume(false);\n}\n\n/// Layer 4 TCB projection borrowing `url.as_str()`.",
+    );
+    fs::write(&url_path, mutated).expect("write mutated boundary/url.rs");
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on assume(false) inside TCB module");
+    result.assert_stderr_contains("boundary/url.rs: forbidden `assume(...)`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_unlisted_external_body_inside_tcb_module() {
+    let fixture = VerifyGateFixture::new();
+    let url_path = fixture.repo.join("crates/vs-core/src/boundary/url.rs");
+    let orig = fs::read_to_string(&url_path).expect("read boundary/url.rs");
+    let mutated = replace_unique(
+        &orig,
+        "/// Layer 4 TCB projection borrowing `url.as_str()`.",
+        "#[verifier::external_body]\nfn unlisted_tcb_bridge_control() {}\n\n/// Layer 4 TCB projection borrowing `url.as_str()`.",
+    );
+    fs::write(&url_path, mutated).expect("write mutated boundary/url.rs");
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on unlisted external_body inside TCB module");
+    result
+        .assert_stderr_contains("unlisted TCB site (external_body, `unlisted_tcb_bridge_control`)");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_from_proven_inside_boundary_module() {
+    let fixture = VerifyGateFixture::new();
+    let url_path = fixture.repo.join("crates/vs-core/src/boundary/url.rs");
+    let orig = fs::read_to_string(&url_path).expect("read boundary/url.rs");
+    let mutated = replace_unique(
+        &orig,
+        "/// Layer 4 TCB projection borrowing `url.as_str()`.",
+        "fn forged_boundary_from_proven(u: Url) -> crate::Refined<Url, HttpUrl> {\n    crate::Refined::<Url, HttpUrl>::from_proven(u)\n}\n\n/// Layer 4 TCB projection borrowing `url.as_str()`.",
+    );
+    fs::write(&url_path, mutated).expect("write mutated boundary/url.rs");
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on Refined::from_proven inside boundary/url.rs");
+    result.assert_stderr_contains("forbidden `from_proven` reference in Layer 4 boundary module");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_relative_super_layer_crossing_import() {
+    let fixture = VerifyGateFixture::new();
+    let implies_path = fixture.repo.join("crates/vs-core/src/implies.rs");
+    let orig = fs::read_to_string(&implies_path).expect("read implies.rs");
+    let mutated = format!("{orig}\nuse super::boundary::url::HttpUrl;\n");
+    fs::write(&implies_path, mutated).expect("write mutated implies.rs");
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on relative super:: layer-crossing import");
+    result.assert_stderr_contains("forbidden lower-to-higher layer import `super::boundary`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_unauthorized_coverage_off_attribute() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!("{SENTINEL_LIB}\n#[coverage(off)]\npub fn sneaky_uncovered_control() {{}}\n");
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on unauthorized #[coverage(off)] attribute");
+    result.assert_stderr_contains("forbidden `coverage(off)` attribute");
 }
 
 // ---------------------------------------------------------------------------

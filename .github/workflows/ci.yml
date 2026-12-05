@@ -46,6 +46,36 @@ jobs:
           cargo deny --config .cargo/deny.toml check
           cargo deny --config .cargo/deny.toml --all-features check
 
+  verify-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned verify-gate CLI tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0,cargo-binstall,cargo-nextest@0.9.122
+      - name: Install pinned rust-script
+        run: cargo binstall --no-confirm rust-script@0.36.0
+      - name: Cache Verus and verusfmt tools
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: vs-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-verus') }}
+      - name: Bootstrap Verus and verusfmt
+        run: |
+          if [ ! -x .tools/verus-x86-linux/verus ] || [ ! -x .tools/verus-x86-linux/cargo-verus ] || [ ! -x .tools/bin/verusfmt ]; then
+            scripts/bootstrap-verus
+          fi
+      - name: Prefetch downstream fixture dependencies
+        run: cargo fetch --locked --manifest-path tests/verus_downstream/Cargo.toml
+      - name: Run scripts/verify unit tests
+        run: rust-script --test scripts/verify
+      - name: Run verify-gate negative controls
+        run: just verify-gate
+
   coverage:
     runs-on: ubuntu-24.04
     env:

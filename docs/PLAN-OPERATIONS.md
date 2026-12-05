@@ -271,7 +271,7 @@ mado check $(git ls-files '*.md') </dev/null
   profiles) concurrently across a bounded worker pool (`VS_VERIFY_JOBS`,
   default `4`, clamped to `1..=13`) with disjoint `target/verus/<job>`
   directories and deterministic job-ordered output. Run `just verify-gate` to
-  execute all 23 negative-control and hygiene tests in `tests/verify_gate.rs`
+  execute all 28 negative-control and hygiene tests in `tests/verify_gate.rs`
   in parallel via `cargo nextest`.
 - **Isolated mutation testing (`just mutants`):** `just mutants` unsets
   `CARGO_TARGET_DIR` and sets `TMPDIR="$PWD/target/mutants-tmp"` before
