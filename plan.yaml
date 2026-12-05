@@ -931,13 +931,17 @@ tasks:
 - id: DM-11
   title: Update data-modelling skill to 2026-12-v5 with DM-09 and FIX-08..11 learnings
   description: Apply the 2 approved DM-09 skill refinements (verifier AST-auditor grammar-alias completeness and coupled byte-width x first-element constraints in constructive generators) plus any new lessons from FIX-08..FIX-11 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v5, verify mado check and just validate-skills).
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-08
   - FIX-09
   - FIX-10
   - FIX-11
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 84c45fa09461f6491e2bbe996b5354367d1e66d7
+  git_head_revision: 569a1b0307368ed134a695131097d798888acdb7
 - id: DM-12
   title: Third independent data-modelling (2026-12-v5) re-audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v5) to re-audit vs after FIX-08..FIX-11 land and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
