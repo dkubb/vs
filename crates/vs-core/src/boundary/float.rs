@@ -107,6 +107,14 @@
 //! let _ = Refined::<f64, InClosedRange<1, 2, 1, 3>>::try_new(0.4_f64);
 //! ```
 //!
+//! Inverted [`InClosedRange`] schema construction fails at compile time (`E0080`):
+//!
+//! ```compile_fail
+//! use vs_core::{InClosedRange, SchemaRule};
+//!
+//! let _ = <InClosedRange<2, 1, 1, 1> as SchemaRule<f64>>::schema();
+//! ```
+//!
 //! Widening into a narrower [`InClosedRange`] fails at compile time (`E0080`):
 //!
 //! ```compile_fail
@@ -1167,17 +1175,15 @@ const fn msb_u64(x: u64) -> (b: u32)
     b
 }
 
-/// Verified sign and positive magnitude extraction for nonzero `i64`.
+/// Verified sign and magnitude extraction for any `i64`.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "Verus-proved exact i64 magnitude in 1..=2^63 fits losslessly in u64"
+    reason = "Verus-proved exact i64 magnitude in 0..=2^63 fits losslessly in u64"
 )]
 #[inline]
 const fn i64_sign_and_abs_exec(num: i64) -> (out: (bool, u64))
-    requires
-        num != 0i64,
     ensures
         out.0 == (num < 0i64),
         (out.1 as nat) == if num < 0i64 {
@@ -1185,12 +1191,7 @@ const fn i64_sign_and_abs_exec(num: i64) -> (out: (bool, u64))
         } else {
             num as nat
         },
-        1u64 <= out.1,
-        (out.1 as nat) <= spec_pow2(63),
 {
-    proof {
-        lemma_pow2_known();
-    }
     if num < 0_i64 {
         (true, (0_i128 - (num as i128)) as u64)
     } else {

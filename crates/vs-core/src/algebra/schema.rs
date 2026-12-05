@@ -1659,7 +1659,7 @@ impl IntInterval {
     clippy::arithmetic_side_effects,
     clippy::single_match_else,
     clippy::too_many_lines,
-    reason = "Verus proves s1 < s2 or s2 < s1 before u8 subtraction and erases inline proof blocks"
+    reason = "Verus proves s1 < s2 or s2 <= s1 before u8 subtraction and erases inline proof blocks"
 )]
 const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOutcome)
     ensures
@@ -1690,147 +1690,140 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
             None => IntFuseOutcome::Disjoint,
         },
         (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => {
-            if s1 == s2 {
-                match a.intersect_same_kind(b) {
-                    Some(iv) => IntFuseOutcome::Fused(iv),
-                    None => IntFuseOutcome::Disjoint,
-                }
+            let (hi_scale, diff, narrow, wide) = if s1 < s2 {
+                (s2, s2 - s1, a, b)
             } else {
-                let (hi_scale, diff, narrow, wide) = if s1 < s2 {
-                    (s2, s2 - s1, a, b)
-                } else {
-                    (s1, s1 - s2, b, a)
-                };
-                let narrow_lo = match narrow.lo() {
-                    Some(x) => match checked_mul_pow10(x, diff) {
-                        Some(scaled) => Some(scaled),
-                        None => return IntFuseOutcome::Incompatible,
-                    },
-                    None => None,
-                };
-                let narrow_hi = match narrow.hi() {
-                    Some(x) => match checked_mul_pow10(x, diff) {
-                        Some(scaled) => Some(scaled),
-                        None => return IntFuseOutcome::Incompatible,
-                    },
-                    None => None,
-                };
-                let lo = max_opt_i128(narrow_lo, wide.lo());
-                let hi = min_opt_i128(narrow_hi, wide.hi());
-                let target_kind = IntScalarKind::Decimal { scale: hi_scale };
-                match IntInterval::try_new(target_kind, lo, hi) {
-                    Ok(iv) => {
-                        proof {
-                            let narrow_scale = if s1 < s2 {
-                                s1
-                            } else {
-                                s2
-                            };
-                            assert forall|v: SpecSchemaValue|
-                                spec_int_interval_denotes(iv.model(), v) <==> (
-                                spec_int_interval_denotes(a.model(), v)
-                                    && spec_int_interval_denotes(b.model(), v)) by {
-                                if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                                    lemma_pow10_pos(val_scale);
-                                    if let Some(x) = narrow.model().lo {
-                                        lemma_mul_pow10_preserves_decimal_le(
-                                            x,
-                                            narrow_scale as nat,
-                                            diff as nat,
-                                            mantissa,
-                                            val_scale,
-                                        );
-                                    }
-                                    if let Some(x) = narrow.model().hi {
-                                        lemma_mul_pow10_preserves_decimal_le(
-                                            x,
-                                            narrow_scale as nat,
-                                            diff as nat,
-                                            mantissa,
-                                            val_scale,
-                                        );
-                                    }
-                                    let p_val = spec_pow10(val_scale);
-                                    if let (Some(x), Some(y)) = (
-                                        spec_opt_i128_model(narrow_lo),
-                                        wide.model().lo,
-                                    ) {
-                                        assert(x >= y ==> x * p_val >= y * p_val)
-                                            by (nonlinear_arith)
-                                            requires
-                                                p_val >= 1,
-                                        ;
-                                        assert(y >= x ==> y * p_val >= x * p_val)
-                                            by (nonlinear_arith)
-                                            requires
-                                                p_val >= 1,
-                                        ;
-                                    }
-                                    if let (Some(x), Some(y)) = (
-                                        spec_opt_i128_model(narrow_hi),
-                                        wide.model().hi,
-                                    ) {
-                                        assert(x <= y ==> x * p_val <= y * p_val)
-                                            by (nonlinear_arith)
-                                            requires
-                                                p_val >= 1,
-                                        ;
-                                        assert(y <= x ==> y * p_val <= x * p_val)
-                                            by (nonlinear_arith)
-                                            requires
-                                                p_val >= 1,
-                                        ;
-                                    }
+                (s1, s1 - s2, b, a)
+            };
+            let narrow_lo = match narrow.lo() {
+                Some(x) => match checked_mul_pow10(x, diff) {
+                    Some(scaled) => Some(scaled),
+                    None => return IntFuseOutcome::Incompatible,
+                },
+                None => None,
+            };
+            let narrow_hi = match narrow.hi() {
+                Some(x) => match checked_mul_pow10(x, diff) {
+                    Some(scaled) => Some(scaled),
+                    None => return IntFuseOutcome::Incompatible,
+                },
+                None => None,
+            };
+            let lo = max_opt_i128(narrow_lo, wide.lo());
+            let hi = min_opt_i128(narrow_hi, wide.hi());
+            let target_kind = IntScalarKind::Decimal { scale: hi_scale };
+            match IntInterval::try_new(target_kind, lo, hi) {
+                Ok(iv) => {
+                    proof {
+                        let narrow_scale = if s1 < s2 {
+                            s1
+                        } else {
+                            s2
+                        };
+                        assert forall|v: SpecSchemaValue|
+                            spec_int_interval_denotes(iv.model(), v) <==> (
+                            spec_int_interval_denotes(a.model(), v)
+                                && spec_int_interval_denotes(b.model(), v)) by {
+                            if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
+                                lemma_pow10_pos(val_scale);
+                                if let Some(x) = narrow.model().lo {
+                                    lemma_mul_pow10_preserves_decimal_le(
+                                        x,
+                                        narrow_scale as nat,
+                                        diff as nat,
+                                        mantissa,
+                                        val_scale,
+                                    );
                                 }
-                            };
-                        }
-                        IntFuseOutcome::Fused(iv)
-                    },
-                    Err(_) => {
-                        proof {
-                            let narrow_scale = if s1 < s2 {
-                                s1
-                            } else {
-                                s2
-                            };
-                            assert forall|v: SpecSchemaValue|
-                                !(spec_int_interval_denotes(a.model(), v)
-                                    && spec_int_interval_denotes(b.model(), v)) by {
-                                if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                                    lemma_pow10_pos(val_scale);
-                                    if let Some(x) = narrow.model().lo {
-                                        lemma_mul_pow10_preserves_decimal_le(
-                                            x,
-                                            narrow_scale as nat,
-                                            diff as nat,
-                                            mantissa,
-                                            val_scale,
-                                        );
-                                    }
-                                    if let Some(x) = narrow.model().hi {
-                                        lemma_mul_pow10_preserves_decimal_le(
-                                            x,
-                                            narrow_scale as nat,
-                                            diff as nat,
-                                            mantissa,
-                                            val_scale,
-                                        );
-                                    }
-                                    let l = lo.unwrap();
-                                    let h = hi.unwrap();
-                                    let p_val = spec_pow10(val_scale);
-                                    assert((l as int) * p_val > (h as int) * p_val)
+                                if let Some(x) = narrow.model().hi {
+                                    lemma_mul_pow10_preserves_decimal_le(
+                                        x,
+                                        narrow_scale as nat,
+                                        diff as nat,
+                                        mantissa,
+                                        val_scale,
+                                    );
+                                }
+                                let p_val = spec_pow10(val_scale);
+                                if let (Some(x), Some(y)) = (
+                                    spec_opt_i128_model(narrow_lo),
+                                    wide.model().lo,
+                                ) {
+                                    assert(x >= y ==> x * p_val >= y * p_val)
                                         by (nonlinear_arith)
                                         requires
-                                            l > h,
+                                            p_val >= 1,
+                                    ;
+                                    assert(y >= x ==> y * p_val >= x * p_val)
+                                        by (nonlinear_arith)
+                                        requires
                                             p_val >= 1,
                                     ;
                                 }
-                            };
-                        }
-                        IntFuseOutcome::Disjoint
-                    },
-                }
+                                if let (Some(x), Some(y)) = (
+                                    spec_opt_i128_model(narrow_hi),
+                                    wide.model().hi,
+                                ) {
+                                    assert(x <= y ==> x * p_val <= y * p_val)
+                                        by (nonlinear_arith)
+                                        requires
+                                            p_val >= 1,
+                                    ;
+                                    assert(y <= x ==> y * p_val <= x * p_val)
+                                        by (nonlinear_arith)
+                                        requires
+                                            p_val >= 1,
+                                    ;
+                                }
+                            }
+                        };
+                    }
+                    IntFuseOutcome::Fused(iv)
+                },
+                Err(_) => {
+                    proof {
+                        let narrow_scale = if s1 < s2 {
+                            s1
+                        } else {
+                            s2
+                        };
+                        assert forall|v: SpecSchemaValue|
+                            !(spec_int_interval_denotes(a.model(), v)
+                                && spec_int_interval_denotes(b.model(), v)) by {
+                            if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
+                                lemma_pow10_pos(val_scale);
+                                if let Some(x) = narrow.model().lo {
+                                    lemma_mul_pow10_preserves_decimal_le(
+                                        x,
+                                        narrow_scale as nat,
+                                        diff as nat,
+                                        mantissa,
+                                        val_scale,
+                                    );
+                                }
+                                if let Some(x) = narrow.model().hi {
+                                    lemma_mul_pow10_preserves_decimal_le(
+                                        x,
+                                        narrow_scale as nat,
+                                        diff as nat,
+                                        mantissa,
+                                        val_scale,
+                                    );
+                                }
+                                let l = lo.unwrap();
+                                let h = hi.unwrap();
+                                let p_val = spec_pow10(val_scale);
+                                assert((l as int) * p_val > (h as int) * p_val)
+                                    by (nonlinear_arith)
+                                    requires
+                                        l > h,
+                                        p_val >= 1,
+                                ;
+                            }
+                        };
+                    }
+                    IntFuseOutcome::Disjoint
+                },
             }
         },
         _ => IntFuseOutcome::Disjoint,
@@ -2587,7 +2580,7 @@ proof fn lemma_insert_label_at_preserves(
 )
     requires
         0 <= pos <= orig.len(),
-        new_m =~= orig.subrange(0, pos) + seq![item_m] + orig.subrange(pos, orig.len() as int),
+        new_m == orig.subrange(0, pos) + seq![item_m] + orig.subrange(pos, orig.len() as int),
         forall|k: int| 0 <= k < orig.len() - 1 ==> spec_str_lt(#[trigger] orig[k], orig[k + 1]),
         forall|k: int| 0 <= k < pos ==> spec_str_lt(#[trigger] orig[k], item_m),
         pos < orig.len() ==> spec_str_lt(item_m, orig[pos]),
@@ -2597,6 +2590,7 @@ proof fn lemma_insert_label_at_preserves(
         forall|s: Seq<char>| #[trigger]
             spec_labels_contains(new_m, s) <==> (spec_labels_contains(orig, s) || s == item_m),
 {
+    assert(new_m.len() == orig.len() + 1);
     assert forall|k: int| 0 <= k < new_m.len() - 1 implies spec_str_lt(
         #[trigger] new_m[k],
         new_m[k + 1],
@@ -2611,7 +2605,7 @@ proof fn lemma_insert_label_at_preserves(
             assert(new_m[k] == orig[k - 1] && new_m[k + 1] == orig[k]);
         }
     };
-    assert forall|s: Seq<char>|
+    assert forall|s: Seq<char>| #[trigger]
         spec_labels_contains(new_m, s) <==> (spec_labels_contains(orig, s) || s == item_m) by {
         if spec_labels_contains(new_m, s) {
             let idx = choose|i: int| 0 <= i < new_m.len() && (#[trigger] new_m[i]) == s;
@@ -2814,15 +2808,15 @@ fn cmp_string_vecs(a: &Vec<String>, b: &Vec<String>) -> (ord: Ordering)
         assert(am.skip(i as int).len() == a_len - i);
         assert(bm.skip(i as int).len() == b_len - i);
     }
-    if a_len == b_len {
+    if a_len < b_len {
+        Ordering::Less
+    } else if a_len > b_len {
+        Ordering::Greater
+    } else {
         proof {
             assert(am =~= bm);
         }
         Ordering::Equal
-    } else if a_len < b_len {
-        Ordering::Less
-    } else {
-        Ordering::Greater
     }
 }
 
@@ -3218,9 +3212,6 @@ impl LabelSet {
             },
     {
         let len = labels.len();
-        if len == 0 {
-            return Err(SchemaError::EmptyLabelSet);
-        }
         let mut owned: Vec<String> = Vec::with_capacity(len);
         let mut i: usize = 0;
         while i < len
@@ -4773,15 +4764,15 @@ fn cmp_branch_items(a: &BranchList, b: &BranchList) -> (ord: Ordering)
         assert(am.skip(i as int).len() == a_len - i);
         assert(bm.skip(i as int).len() == b_len - i);
     }
-    if a_len == b_len {
+    if a_len < b_len {
+        Ordering::Less
+    } else if a_len > b_len {
+        Ordering::Greater
+    } else {
         proof {
             assert(am =~= bm);
         }
         Ordering::Equal
-    } else if a_len < b_len {
-        Ordering::Less
-    } else {
-        Ordering::Greater
     }
 }
 
@@ -7666,8 +7657,6 @@ impl SchemaFuseOutcome {
 fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (res:
     SchemaFuseOutcome)
     requires
-        spec_branch_child_allowed(BranchKind::Intersection, a.model()),
-        spec_branch_child_allowed(BranchKind::Intersection, b.model()),
         spec_collection_depth(a.model()) <= depth_bound,
         spec_collection_depth(b.model()) <= depth_bound,
     ensures
@@ -10311,6 +10300,10 @@ fn witness_interval_intersections() -> (out: (Schema, Schema, Schema))
         !out.2.model().denotes(SpecSchemaValue::Int(3)),
 {
     let a = WitnessIntRange::<0, 10>::schema();
+    proof {
+        WitnessIntRange::<0, 10>::lemma_schema_exact(0);
+        assert(a.model().denotes(SpecSchemaValue::Int(0)));
+    }
     let b = WitnessIntRange::<5, 15>::schema();
     let c = WitnessIntRange::<20, 30>::schema();
     let overlap = Schema::intersect(a.verified_clone(), b);
@@ -10323,6 +10316,7 @@ fn witness_interval_intersections() -> (out: (Schema, Schema, Schema))
         WitnessIntRange::<5, 15>::lemma_schema_exact(7);
         WitnessIntRange::<0, 10>::lemma_schema_exact(3);
         WitnessIntRange::<5, 15>::lemma_schema_exact(3);
+        assert(iv_a.model().lo == Some(0int));
         assert(overlap.model().denotes(SpecSchemaValue::Int(7)));
         assert(!overlap.model().denotes(SpecSchemaValue::Int(3)));
         assert(fused.model() == (SpecIntInterval {
@@ -10338,6 +10332,7 @@ fn witness_interval_intersections() -> (out: (Schema, Schema, Schema))
 /// preserves `BranchList` flatness, strict canonical order, and exact denotation.
 fn witness_recursive_branch_list_and_decimal_scale() -> (out: (Schema, Result<Schema, SchemaError>))
     ensures
+        out.0.model().denotes(SpecSchemaValue::Int(0)),
         out.0.model().denotes(SpecSchemaValue::Int(3)),
         !out.0.model().denotes(SpecSchemaValue::Int(9)),
         match out.1 {

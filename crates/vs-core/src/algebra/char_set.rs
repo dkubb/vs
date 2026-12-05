@@ -281,7 +281,6 @@ proof fn lemma_vec_model_update(
     r: CharRange,
 )
     requires
-        0 <= idx < old_v.len(),
         new_v == old_v.update(idx, r),
     ensures
         spec_range_slice_model(new_v) == spec_range_slice_model(old_v).update(idx, r.model()),
@@ -744,7 +743,6 @@ proof fn lemma_merge_last_range(
 )
     requires
         spec_canonical_ranges(old_rs),
-        CharRange::spec_admits(r),
         old_rs.last().0 <= r.0,
         !spec_strictly_separated(old_rs.last().1, r.0),
         new_hi == if r.1 > old_rs.last().1 {
@@ -953,7 +951,6 @@ proof fn lemma_intersect_step_a(
     j: int,
 )
     requires
-        spec_canonical_ranges(a_m),
         spec_canonical_ranges(b_m),
         0 <= i < a_m.len(),
         0 <= j < b_m.len(),
@@ -1004,7 +1001,6 @@ proof fn lemma_intersect_step_b(
 )
     requires
         spec_canonical_ranges(a_m),
-        spec_canonical_ranges(b_m),
         0 <= i < a_m.len(),
         0 <= j < b_m.len(),
         b_m[j].1 < a_m[i].1,
@@ -1135,8 +1131,6 @@ proof fn lemma_diff_step_advance(
         0 <= j < b_m.len(),
         j > 0 ==> b_m[j - 1].1 < old_rem_lo,
         old_rem_lo <= b_m[j].1,
-        b_m[j].0 <= a_hi,
-        b_m[j].1 < a_hi,
         spec_char_succ(b_m[j].1) == Some(next_lo),
         forall|c: char| #[trigger]
             spec_ranges_contains(old_out, c) <==> (spec_ranges_contains(base_out, c) || (a_lo <= c
@@ -1257,7 +1251,6 @@ proof fn lemma_diff_advance_sep(
         0 <= prev_j < b_m.len(),
         old_rem_lo <= b_m[prev_j].1,
         spec_char_succ(b_m[prev_j].1) == Some(next_lo),
-        pushed_left <==> (old_rem_lo < b_m[prev_j].0),
         !pushed_left ==> mid_out == old_out,
         !pushed_left && old_out.len() > 0 ==> spec_strictly_separated(old_out.last().1, old_rem_lo),
         pushed_left ==> (mid_out.len() > 0 && spec_char_pred(b_m[prev_j].0) == Some(

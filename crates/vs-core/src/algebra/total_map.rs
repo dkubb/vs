@@ -446,7 +446,6 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
                 #![trigger K::spec_members()[i]]
                 0 <= i < members@.len() ==> members@[i].0@ == K::spec_members()[i].0
                     && members@[i].1 == K::spec_members()[i].1,
-            spec_no_dup_keys(consumed),
             forall|j: int|
                 0 <= j < consumed.len() ==> 0 <= K::spec_index((#[trigger] consumed[j]).0)
                     < slots@.len() && slots@[K::spec_index(consumed[j].0)] == Some(consumed[j].1),
@@ -719,7 +718,7 @@ impl<K: ClosedSet, V> TotalMap<K, V> {
                             0 <= j < consumed.len() ==> (#[trigger] consumed[j]).0
                                 != K::spec_members()[s].1,
                     },
-            decreases (len as int) + 1 - (filled as int),
+            decreases (len as int) - (filled as int),
         {
             if let Some((key, value)) = iter.next() {
                 let idx = key.index_of();
