@@ -1034,10 +1034,14 @@ tasks:
 - id: DM-17
   title: Update data-modelling skill to 2026-12-v7 with DM-15 and FIX-14 learnings
   description: Fold the approved DM-15 refinement (normalize raw identifiers and derive banned calls/attributes from desugared verifier builtins and modern successor attributes in static proof-hygiene gates) into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v7, verify mado check and just validate-skills).
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-14
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: d240e722fbc083446831723a5ed85b593853234e
+  git_head_revision: bda5c7481b2d6074064e1e109699138ad3469f7e
 - id: DM-18
   title: Confirmation data-modelling (2026-12-v7) audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading data-modelling 2026-12-v7 to confirm Q-01..Q-03 closure, check scripts/verify and the workspace for any remaining bypasses, and confirm all offline gates exit 0.
