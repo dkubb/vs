@@ -876,213 +876,469 @@ fn str_chars_strategy(
     }
 }
 
-fn ascii_char_set() -> CharSet {
-    CharSet::from_range(CharRange::try_new('\0', '\x7f').expect("ASCII range is valid"))
+const UTF8_WIDTH_BOUNDS: [(char, char); 4] = [
+    ('\0', '\u{7F}'),
+    ('\u{80}', '\u{7FF}'),
+    ('\u{800}', '\u{FFFF}'),
+    ('\u{10000}', '\u{10FFFF}'),
+];
+
+struct Utf8WidthBuckets {
+    buckets: [Option<CharSet>; 4],
+    mask: u8,
 }
 
-fn pack_utf8_bytes(
-    target: usize,
-    first_char: Option<char>,
-    candidates: &[char],
-    fill: &[char],
-) -> String {
-    let mut out = String::with_capacity(target);
-    if let Some(ch) = first_char {
-        out.push(ch);
-    }
-    for &ch in candidates {
-        if out
-            .len()
-            .checked_add(ch.len_utf8())
-            .expect("bounded UTF-8 target")
-            <= target
-        {
-            out.push(ch);
-        }
-        if out.len() == target {
-            return out;
-        }
-    }
-    for &ch in fill {
-        if out.len() == target {
-            break;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn utf8_width_mask(set: &CharSet) -> u8 {
-    let mut mask = 0_u8;
-    for range in set.as_ranges() {
-        for width in range.lo().len_utf8()..=range.hi().len_utf8() {
-            let bit = 1_u8
-                .checked_shl(u32::try_from(width).expect("UTF-8 width fits in u32"))
-                .expect("UTF-8 width <= 4");
-            mask |= bit;
-        }
-    }
-    mask
-}
-
-fn has_reachable_nonempty_byte_len(lo: usize, hi: usize, head_mask: u8, tail_mask: u8) -> bool {
-    // Every non-empty subset of UTF-8 widths {1, 2, 3, 4} has Frobenius number
-    // <= 5 and period dividing lcm(1, 2, 3, 4) = 12. Starting from a first char
-    // of width in 1..=4, reachability stabilizes by byte length 10, so every
-    // n >= 10 has the same reachability as 10 + (n - 10) % 12 in 10..=21.
-    let mut dp = u32::from(head_mask);
-    for s in 1_u32..21_u32 {
-        let bit = 1_u32.checked_shl(s).expect("s < 21");
-        if (dp & bit) != 0 {
-            let shifted = u32::from(tail_mask).checked_shl(s).expect("s < 21");
-            dp |= shifted;
-        }
-    }
-    let start = lo.max(1);
-    let end = start.checked_add(3).map_or(hi, |cap| hi.min(cap));
-    (start..=end).any(|n| {
-        let reduced = n.checked_sub(10).map_or(n, |d| {
-            let rem = d.checked_rem(12).expect("12 != 0");
-            rem.checked_add(10).expect("rem < 12")
-        });
-        let bit = 1_u32
-            .checked_shl(u32::try_from(reduced).expect("reduced <= 21"))
-            .expect("reduced <= 21");
-        (dp & bit) != 0
-    })
-}
-
-fn cap_char_set_by_utf8_bytes(set: &CharSet, max_bytes: usize) -> CharSet {
-    let hi_ch = match max_bytes {
-        1 => '\x7f',
-        2 => '\u{7ff}',
-        3 => '\u{ffff}',
-        _ => return set.clone(),
-    };
-    let cap = CharSet::from_range(CharRange::try_new('\0', hi_ch).expect("valid UTF-8 cap"));
-    set.intersection(&cap)
-        .expect("reachable byte bound guarantees at least one fitting scalar")
-}
-
-fn str_bytes_ascii_fill_strategy(
-    lo: usize,
-    hi: usize,
-    alphabet: &CharSet,
-    fill_cs: &CharSet,
-    first: Option<&CharSet>,
-) -> BoxedStrategy<String> {
-    let body = strategy_from_char_set(alphabet);
-    let fill = strategy_from_char_set(fill_cs);
-    if let Some(f) = first {
-        let first_min = f.first_range().lo().len_utf8();
-        let target_strat = if lo > 0 {
-            assert!(
-                first_min <= hi,
-                "uninhabited LenBytes string schema: minimum first-char width {first_min} exceeds max bytes {hi}",
-            );
-            edge_biased_usize(lo.max(first_min), hi)
-        } else if hi < first_min {
-            return Just(String::new()).boxed();
-        } else {
-            prop_oneof![
-                1 => Just(0),
-                3 => edge_biased_usize(first_min, hi),
-            ]
-            .boxed()
-        };
-        let first_set = f.clone();
-        return target_strat
-            .prop_flat_map(move |target| {
-                if target == 0 {
-                    Just(String::new()).boxed()
-                } else {
-                    let bounded_head = cap_char_set_by_utf8_bytes(&first_set, target);
-                    (
-                        strategy_from_char_set(&bounded_head),
-                        proptest::collection::vec(body.clone(), 0..=target),
-                        proptest::collection::vec(fill.clone(), target),
-                    )
-                        .prop_map(move |(h, cands, fills)| {
-                            pack_utf8_bytes(target, Some(h), &cands, &fills)
-                        })
-                        .boxed()
-                }
-            })
-            .boxed();
-    }
-    edge_biased_usize(lo, hi)
-        .prop_flat_map(move |target| {
-            if target == 0 {
-                Just(String::new()).boxed()
-            } else {
-                (
-                    proptest::collection::vec(body.clone(), 0..=target),
-                    proptest::collection::vec(fill.clone(), target),
-                )
-                    .prop_map(move |(cands, fills)| pack_utf8_bytes(target, None, &cands, &fills))
-                    .boxed()
+impl Utf8WidthBuckets {
+    fn from_char_set(set: &CharSet) -> Self {
+        let mut mask = 0_u8;
+        let buckets = core::array::from_fn(|idx| {
+            let &(lo, hi) = UTF8_WIDTH_BOUNDS
+                .get(idx)
+                .expect("UTF-8 width index in 0..4");
+            let range_set =
+                CharSet::from_range(CharRange::try_new(lo, hi).expect("valid UTF-8 width range"));
+            let inter = set.intersection(&range_set);
+            if inter.is_some() {
+                let bit = 1_u8
+                    .checked_shl(u32::try_from(idx).expect("idx < 4"))
+                    .expect("idx < 4");
+                mask |= bit;
             }
+            inter
+        });
+        Self { buckets, mask }
+    }
+}
+
+fn mask_min_width(mask: u8) -> usize {
+    usize::try_from(mask.trailing_zeros())
+        .expect("trailing_zeros fits in usize")
+        .checked_add(1)
+        .expect("non-zero 4-bit width mask has trailing_zeros < 4")
+}
+
+fn mask_max_width(mask: u8) -> usize {
+    8_usize
+        .checked_sub(usize::try_from(mask.leading_zeros()).expect("leading_zeros fits in usize"))
+        .expect("non-zero 4-bit width mask has leading_zeros < 8")
+}
+
+fn tail_widths_reachable(tail_mask: u8, m: usize, rem: usize) -> bool {
+    let t_min = u128::try_from(mask_min_width(tail_mask)).expect("width fits in u128");
+    let t_max = u128::try_from(mask_max_width(tail_mask)).expect("width fits in u128");
+    let m_u = u128::try_from(m).expect("usize fits in u128");
+    let rem_u = u128::try_from(rem).expect("usize fits in u128");
+    let min_b = m_u.checked_mul(t_min).expect("4 * usize::MAX fits in u128");
+    let max_b = m_u.checked_mul(t_max).expect("4 * usize::MAX fits in u128");
+    if rem_u < min_b || rem_u > max_b {
+        return false;
+    }
+    let d = rem_u.checked_sub(min_b).expect("rem_u >= min_b");
+    let span = max_b.checked_sub(min_b).expect("max_b >= min_b");
+    match tail_mask {
+        0b0101 | 0b1010 => d.checked_rem(2) == Some(0),
+        0b1001 => d.checked_rem(3) == Some(0),
+        0b1011 => d.checked_add(1) != Some(span),
+        0b1101 => d != 1,
+        _ => true,
+    }
+}
+
+const fn tail_count(char_count: usize) -> usize {
+    char_count
+        .checked_sub(1)
+        .expect("non-empty string has char count >= 1")
+}
+
+const fn div_by_width(bytes: usize, width: usize) -> usize {
+    bytes.checked_div(width).expect("UTF-8 width >= 1")
+}
+
+fn largest_reachable_tail_count(tail_mask: u8, first: usize, hi: usize, rem: usize) -> usize {
+    (first..=hi)
+        .rev()
+        .take(3)
+        .find(|&m| tail_widths_reachable(tail_mask, m, rem))
+        .expect("first <= hi is reachable so a largest reachable tail count exists")
+}
+
+fn reachable_tail_count_bounds(
+    tail_mask: u8,
+    m_lo: usize,
+    m_hi: usize,
+    rem: usize,
+) -> Option<(usize, usize)> {
+    let t_min = mask_min_width(tail_mask);
+    let t_max = mask_max_width(tail_mask);
+    let lo = m_lo.max(rem.div_ceil(t_max));
+    let hi = m_hi.min(div_by_width(rem, t_min));
+    if lo > hi {
+        return None;
+    }
+    let first = (lo..=hi)
+        .take(3)
+        .find(|&m| tail_widths_reachable(tail_mask, m, rem))?;
+    let last = largest_reachable_tail_count(tail_mask, first, hi, rem);
+    Some((first, last))
+}
+
+fn valid_head_choices(
+    head_mask: u8,
+    tail_mask: u8,
+    m_lo: usize,
+    m_hi: usize,
+    target_b: usize,
+) -> Vec<(usize, usize, usize)> {
+    let mut choices = Vec::new();
+    for idx in 0_u8..4_u8 {
+        let bit = 1_u8.checked_shl(u32::from(idx)).expect("idx < 4");
+        if (head_mask & bit) != 0 {
+            let w_h = usize::from(idx).checked_add(1).expect("idx < 4");
+            if let Some(rem) = target_b.checked_sub(w_h)
+                && let Some((m_first, m_last)) =
+                    reachable_tail_count_bounds(tail_mask, m_lo, m_hi, rem)
+            {
+                choices.push((w_h, m_first, m_last));
+            }
+        }
+    }
+    choices
+}
+
+fn coupled_byte_span_u128(head_mask: u8, tail_mask: u8, m_lo: usize, m_hi: usize) -> (u128, u128) {
+    let h_min = u128::try_from(mask_min_width(head_mask)).expect("width fits in u128");
+    let h_max = u128::try_from(mask_max_width(head_mask)).expect("width fits in u128");
+    let t_min = u128::try_from(mask_min_width(tail_mask)).expect("width fits in u128");
+    let t_max = u128::try_from(mask_max_width(tail_mask)).expect("width fits in u128");
+    let min_from_c = h_min
+        .checked_add(
+            u128::try_from(m_lo)
+                .expect("usize fits in u128")
+                .checked_mul(t_min)
+                .expect("4 * usize::MAX fits in u128"),
+        )
+        .expect("min byte bound fits in u128");
+    let max_from_c = h_max
+        .checked_add(
+            u128::try_from(m_hi)
+                .expect("usize fits in u128")
+                .checked_mul(t_max)
+                .expect("4 * usize::MAX fits in u128"),
+        )
+        .expect("max byte bound fits in u128");
+    (min_from_c, max_from_c)
+}
+
+fn largest_reachable_byte_len(
+    head_mask: u8,
+    tail_mask: u8,
+    m_lo: usize,
+    m_hi: usize,
+    exact_min: usize,
+    coupled_hi: usize,
+) -> usize {
+    (exact_min..=coupled_hi)
+        .rev()
+        .take(4)
+        .find(|&b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty())
+        .expect("exact_min <= coupled_hi is reachable so a largest reachable byte length exists")
+}
+
+fn exact_nonempty_byte_bounds(
+    head_mask: u8,
+    tail_mask: u8,
+    c_bounds: (usize, usize),
+    b_bounds: (usize, usize),
+) -> Option<(usize, usize)> {
+    let (c_lo_eff, c_hi) = c_bounds;
+    let (b_lo_eff, b_hi) = b_bounds;
+    if c_lo_eff > c_hi || b_lo_eff > b_hi {
+        return None;
+    }
+    let m_lo = tail_count(c_lo_eff);
+    let m_hi = tail_count(c_hi);
+    let (min_from_c, max_from_c) = coupled_byte_span_u128(head_mask, tail_mask, m_lo, m_hi);
+    let coupled_lo_u = u128::try_from(b_lo_eff)
+        .expect("usize fits in u128")
+        .max(min_from_c);
+    let coupled_hi_u = u128::try_from(b_hi)
+        .expect("usize fits in u128")
+        .min(max_from_c);
+    if coupled_lo_u > coupled_hi_u {
+        return None;
+    }
+    let coupled_lo = usize::try_from(coupled_lo_u).expect("coupled_lo <= b_hi fits in usize");
+    let coupled_hi = usize::try_from(coupled_hi_u).expect("coupled_hi <= b_hi fits in usize");
+    let exact_min = (coupled_lo..=coupled_hi)
+        .take(4)
+        .find(|&b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty())?;
+    let exact_max =
+        largest_reachable_byte_len(head_mask, tail_mask, m_lo, m_hi, exact_min, coupled_hi);
+    Some((exact_min, exact_max))
+}
+
+fn peel_width_count(
+    w: usize,
+    r_min: usize,
+    r_max: usize,
+    m: usize,
+    rem: usize,
+    seed: usize,
+) -> usize {
+    let w_u = u128::try_from(w).expect("width fits in u128");
+    let r_min_u = u128::try_from(r_min).expect("width fits in u128");
+    let r_max_u = u128::try_from(r_max).expect("width fits in u128");
+    let m_u = u128::try_from(m).expect("usize fits in u128");
+    let rem_u = u128::try_from(rem).expect("usize fits in u128");
+    let (c_lo_u, c_hi_u) = if w == 1 {
+        let m_min = m_u.checked_mul(r_min_u).expect("fits in u128");
+        let lo_num = m_min
+            .max(rem_u)
+            .checked_sub(rem_u)
+            .expect("m_min.max(rem_u) >= rem_u");
+        let lo_den = r_min_u.checked_sub(w_u).expect("w < r_min");
+        let hi_num = m_u
+            .checked_mul(r_max_u)
+            .expect("fits in u128")
+            .checked_sub(rem_u)
+            .expect("reachable tail guarantees rem <= m * r_max");
+        let hi_den = r_max_u.checked_sub(w_u).expect("r_max > w");
+        (
+            lo_num.div_ceil(lo_den),
+            hi_num.checked_div(hi_den).expect("hi_den >= 1"),
+        )
+    } else {
+        let m_max = m_u.checked_mul(r_max_u).expect("fits in u128");
+        let lo_num = rem_u
+            .max(m_max)
+            .checked_sub(m_max)
+            .expect("rem_u.max(m_max) >= m_max");
+        let lo_den = w_u.checked_sub(r_max_u).expect("w > r_max");
+        let hi_num = rem_u
+            .checked_sub(m_u.checked_mul(r_min_u).expect("fits in u128"))
+            .expect("reachable tail guarantees rem >= m * r_min");
+        let hi_den = w_u.checked_sub(r_min_u).expect("w > r_min");
+        (
+            lo_num.div_ceil(lo_den),
+            hi_num.checked_div(hi_den).expect("hi_den >= 1"),
+        )
+    };
+    let c_lo = usize::try_from(c_lo_u).expect("c_lo <= m fits in usize");
+    let c_hi = usize::try_from(c_hi_u).expect("c_hi <= m fits in usize");
+    let len = c_hi
+        .checked_sub(c_lo)
+        .expect("reachable tail guarantees c_lo <= c_hi")
+        .checked_add(1)
+        .expect("count range fits in usize");
+    let offset = seed.checked_rem(len).expect("len >= 1");
+    c_lo.checked_add(offset)
+        .expect("c_lo + offset <= c_hi fits in usize")
+}
+
+fn decompose_tail_widths(
+    mut mask: u8,
+    mut m: usize,
+    mut rem: usize,
+    seeds: [usize; 2],
+) -> [usize; 4] {
+    let mut counts = [0_usize; 4];
+    let mut seed_idx = 0_usize;
+    while mask.count_ones() >= 3 {
+        let w = if mask == 0b1101 {
+            1
+        } else {
+            mask_max_width(mask)
+        };
+        let w_idx = w.checked_sub(1).expect("width >= 1");
+        let bit = 1_u8
+            .checked_shl(u32::try_from(w_idx).expect("w_idx < 4"))
+            .expect("w_idx < 4");
+        let rest = mask & !bit;
+        let r_min = mask_min_width(rest);
+        let r_max = mask_max_width(rest);
+        let seed = *seeds.get(seed_idx).expect("at most 2 peels for 4 widths");
+        let c = peel_width_count(w, r_min, r_max, m, rem, seed);
+        *counts.get_mut(w_idx).expect("w_idx < 4") = c;
+        m = m.checked_sub(c).expect("c <= m");
+        rem = rem
+            .checked_sub(c.checked_mul(w).expect("c * w <= rem"))
+            .expect("c * w <= rem");
+        mask = rest;
+        seed_idx = seed_idx.checked_add(1).expect("seed_idx < 2");
+    }
+    let lo_w = mask_min_width(mask);
+    let hi_w = mask_max_width(mask);
+    let lo_idx = lo_w.checked_sub(1).expect("width >= 1");
+    let hi_idx = hi_w.checked_sub(1).expect("width >= 1");
+    if lo_w == hi_w {
+        *counts.get_mut(lo_idx).expect("lo_idx < 4") = m;
+    } else {
+        let diff = hi_w.checked_sub(lo_w).expect("hi_w > lo_w");
+        let c_hi = rem
+            .checked_sub(m.checked_mul(lo_w).expect("m * lo_w <= rem"))
+            .expect("rem >= m * lo_w")
+            .checked_div(diff)
+            .expect("diff >= 1");
+        let c_lo = m.checked_sub(c_hi).expect("c_hi <= m");
+        *counts.get_mut(lo_idx).expect("lo_idx < 4") = c_lo;
+        *counts.get_mut(hi_idx).expect("hi_idx < 4") = c_hi;
+    }
+    counts
+}
+
+fn assemble_width_partitioned_string(
+    target_b: usize,
+    w_h: usize,
+    counts: [usize; 4],
+    head_strats: &[Option<BoxedStrategy<char>>; 4],
+    tail_strats: &[Option<BoxedStrategy<char>>; 4],
+) -> BoxedStrategy<String> {
+    let head_idx = w_h.checked_sub(1).expect("w_h >= 1");
+    let head_ch = head_strats
+        .get(head_idx)
+        .and_then(Option::as_ref)
+        .expect("valid head choice guarantees matching head bucket")
+        .clone();
+    let mut tail_parts: Vec<BoxedStrategy<Vec<char>>> = Vec::new();
+    for (idx, &count) in counts.iter().enumerate() {
+        if count > 0 {
+            let ch_strat = tail_strats
+                .get(idx)
+                .and_then(Option::as_ref)
+                .expect("non-zero width count guarantees matching tail bucket")
+                .clone();
+            tail_parts.push(proptest::collection::vec(ch_strat, count).boxed());
+        }
+    }
+    let tail_vec = tail_parts
+        .prop_map(|parts| parts.into_iter().flatten().collect::<Vec<char>>())
+        .prop_shuffle();
+    (head_ch, tail_vec)
+        .prop_map(move |(h, tail)| {
+            let mut out = String::with_capacity(target_b);
+            out.push(h);
+            out.extend(tail);
+            out
         })
         .boxed()
 }
 
-fn str_bytes_multibyte_strategy(
-    lo: usize,
-    hi: usize,
+fn nonempty_coupled_str_strategy(
+    target_bounds: (usize, usize),
+    m_bounds: (usize, usize),
+    head_info: &Utf8WidthBuckets,
+    tail_info: &Utf8WidthBuckets,
+) -> BoxedStrategy<String> {
+    let (target_lo, target_hi) = target_bounds;
+    let (m_lo, m_hi) = m_bounds;
+    let head_mask = head_info.mask;
+    let tail_mask = tail_info.mask;
+    let head_strats: [Option<BoxedStrategy<char>>; 4] = head_info
+        .buckets
+        .each_ref()
+        .map(|b| b.as_ref().map(strategy_from_char_set));
+    let tail_strats: [Option<BoxedStrategy<char>>; 4] = tail_info
+        .buckets
+        .each_ref()
+        .map(|b| b.as_ref().map(strategy_from_char_set));
+
+    edge_biased_usize(target_lo, target_hi)
+        .prop_flat_map(move |raw_b| {
+            let (target_b, choices) = (raw_b..=target_hi)
+                .take(4)
+                .find_map(|b| {
+                    let cs = valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b);
+                    if cs.is_empty() { None } else { Some((b, cs)) }
+                })
+                .expect("target_hi is reachable so a reachable byte length exists within +3");
+            let head_strats = head_strats.clone();
+            let tail_strats = tail_strats.clone();
+            proptest::sample::select(choices).prop_flat_map(move |(w_h, m_first, m_last)| {
+                let head_strats = head_strats.clone();
+                let tail_strats = tail_strats.clone();
+                let rem = target_b
+                    .checked_sub(w_h)
+                    .expect("valid head choice satisfies w_h <= target_b");
+                (
+                    edge_biased_usize(m_first, m_last),
+                    proptest::arbitrary::any::<[usize; 2]>(),
+                )
+                    .prop_flat_map(move |(raw_m, seeds)| {
+                        let m = (raw_m..=m_last)
+                            .take(3)
+                            .find(|&cand| tail_widths_reachable(tail_mask, cand, rem))
+                            .expect(
+                                "m_last is reachable so a reachable tail count exists within +2",
+                            );
+                        let counts = decompose_tail_widths(tail_mask, m, rem, seeds);
+                        assemble_width_partitioned_string(
+                            target_b,
+                            w_h,
+                            counts,
+                            &head_strats,
+                            &tail_strats,
+                        )
+                    })
+            })
+        })
+        .boxed()
+}
+
+fn str_coupled_strategy(
+    c_bounds: (usize, usize),
+    b_bounds: (usize, usize),
     alphabet: &CharSet,
     first: Option<&CharSet>,
+    profile: SizeProfile,
 ) -> BoxedStrategy<String> {
-    let tail_mask = utf8_width_mask(alphabet);
-    let head_mask = first.map_or(tail_mask, utf8_width_mask);
-    if lo == 0 {
-        if !has_reachable_nonempty_byte_len(1, hi, head_mask, tail_mask) {
-            return Just(String::new()).boxed();
-        }
-    } else {
+    let (c_lo, c_hi) = c_bounds;
+    let (b_lo, b_hi) = b_bounds;
+    let allows_empty = c_lo == 0 && b_lo == 0;
+    let tail_info = Utf8WidthBuckets::from_char_set(alphabet);
+    let head_info = first.map(Utf8WidthBuckets::from_char_set);
+    let head_ref = head_info.as_ref().unwrap_or(&tail_info);
+    let head_mask = head_ref.mask;
+    let tail_mask = tail_info.mask;
+    let c_lo_eff = c_lo.max(1);
+    let b_lo_eff = b_lo.max(1);
+
+    let Some((exact_min_b, exact_max_b)) =
+        exact_nonempty_byte_bounds(head_mask, tail_mask, (c_lo_eff, c_hi), (b_lo_eff, b_hi))
+    else {
         assert!(
-            has_reachable_nonempty_byte_len(lo, hi, head_mask, tail_mask),
-            "uninhabited LenBytes string schema: no UTF-8 byte length in {lo}..={hi} is reachable",
+            allows_empty,
+            "uninhabited LenBytes string schema: no UTF-8 string satisfies chars {c_lo}..={c_hi} and bytes {b_lo}..={b_hi}",
         );
+        return Just(String::new()).boxed();
+    };
+
+    let raw_lo = if allows_empty { 0 } else { exact_min_b };
+    let (p_lo, p_hi) = effective_len_range(
+        raw_lo,
+        exact_max_b,
+        profile,
+        DEFAULT_STR_LEN_CAP,
+        EXACT_STR_LEN_CAP,
+    );
+    if p_hi < exact_min_b {
+        return Just(String::new()).boxed();
     }
 
-    let min_unit = alphabet.first_range().lo().len_utf8();
-    let max_unit = alphabet.last_range().hi().len_utf8();
-    let body = strategy_from_char_set(alphabet);
-    let eff_lo = lo.max(1);
-    let candidate = if let Some(f) = first {
-        let head_set = cap_char_set_by_utf8_bytes(f, hi);
-        let first_min = head_set.first_range().lo().len_utf8();
-        let first_max = head_set.last_range().hi().len_utf8();
-        let head = strategy_from_char_set(&head_set);
-        let min_tail = eff_lo
-            .checked_sub(first_max)
-            .map_or(0, |rem| rem.div_ceil(max_unit));
-        let max_tail = hi
-            .checked_sub(first_min)
-            .expect("reachable non-empty byte bound guarantees hi >= first_min")
-            .checked_div(min_unit)
-            .expect("UTF-8 char width >= 1");
-        (head, proptest::collection::vec(body, min_tail..=max_tail))
-            .prop_map(|(h, tail)| {
-                let mut s = String::new();
-                s.push(h);
-                s.extend(tail);
-                s
-            })
-            .boxed()
-    } else {
-        let min_chars = eff_lo.div_ceil(max_unit);
-        let max_chars = hi.checked_div(min_unit).expect("UTF-8 char width >= 1");
-        proptest::collection::vec(body, min_chars..=max_chars)
-            .prop_map(|cs| cs.into_iter().collect::<String>())
-            .boxed()
-    };
-    let nonempty = candidate
-        .prop_filter("multi-byte UTF-8 byte range", move |s| {
-            s.len() >= eff_lo && s.len() <= hi
-        })
-        .boxed();
-    if lo == 0 {
+    let m_lo = tail_count(c_lo_eff);
+    let m_hi = tail_count(c_hi);
+    let clamp_lo = p_lo.max(exact_min_b);
+    let target_bounds =
+        exact_nonempty_byte_bounds(head_mask, tail_mask, (c_lo_eff, c_hi), (clamp_lo, p_hi))
+            .unwrap_or_else(|| {
+                let next_lo = (clamp_lo..=exact_max_b)
+                    .take(4)
+                    .find(|&b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty())
+                    .expect("exact_max_b >= clamp_lo guarantees a reachable byte length within +3");
+                (next_lo, next_lo)
+            });
+
+    let nonempty = nonempty_coupled_str_strategy(target_bounds, (m_lo, m_hi), head_ref, &tail_info);
+    if allows_empty && p_lo == 0 {
         prop_oneof![
             1 => Just(String::new()),
             3 => nonempty,
@@ -1098,17 +1354,16 @@ fn str_bytes_strategy(
     hi: usize,
     alphabet: &CharSet,
     first: Option<&CharSet>,
+    profile: SizeProfile,
 ) -> BoxedStrategy<String> {
     let all_ascii = *alphabet.last_range().hi() <= '\x7f'
         && first.is_none_or(|f| *f.last_range().hi() <= '\x7f');
     if all_ascii {
-        return str_chars_strategy(lo, hi, alphabet, first);
+        let (eff_lo, eff_hi) =
+            effective_len_range(lo, hi, profile, DEFAULT_STR_LEN_CAP, EXACT_STR_LEN_CAP);
+        return str_chars_strategy(eff_lo, eff_hi, alphabet, first);
     }
-    let ascii = ascii_char_set();
-    if let Some(fill_cs) = alphabet.intersection(&ascii) {
-        return str_bytes_ascii_fill_strategy(lo, hi, alphabet, &fill_cs, first);
-    }
-    str_bytes_multibyte_strategy(lo, hi, alphabet, first)
+    str_coupled_strategy((0, usize::MAX), (lo, hi), alphabet, first, profile)
 }
 
 fn strategy_from_mixed_str_intersection(
@@ -1139,41 +1394,13 @@ fn strategy_from_mixed_str_intersection(
         );
         return Just(String::new()).boxed();
     }
-    let min_unit = merged_first
-        .as_ref()
-        .unwrap_or(&alphabet)
-        .first_range()
-        .lo()
-        .len_utf8();
-    let min_bytes = if *c_len.lo() > 0 {
-        (*b_len.lo()).max(min_unit)
-    } else {
-        *b_len.lo()
-    };
-    assert!(
-        min_bytes <= *b_len.hi(),
-        "uninhabited LenBytes string schema: minimum bytes {min_bytes} exceeds max bytes {}",
-        *b_len.hi(),
-    );
-    let (b_lo, b_hi) = effective_len_range(
-        min_bytes,
-        *b_len.hi(),
+    str_coupled_strategy(
+        (*c_len.lo(), *c_len.hi()),
+        (*b_len.lo(), *b_len.hi()),
+        &alphabet,
+        merged_first.as_ref(),
         profile,
-        DEFAULT_STR_LEN_CAP,
-        EXACT_STR_LEN_CAP,
-    );
-    let base = str_bytes_strategy(b_lo, b_hi, &alphabet, merged_first.as_ref());
-    let c_lo = *c_len.lo();
-    let c_hi = *c_len.hi();
-    if c_lo <= 1 && c_hi == usize::MAX {
-        base
-    } else {
-        base.prop_filter("char length bound", move |s| {
-            let n = s.chars().count();
-            n >= c_lo && n <= c_hi
-        })
-        .boxed()
-    }
+    )
 }
 
 fn strategy_from_str_schema<S>(schema: &Schema, profile: SizeProfile) -> Option<BoxedStrategy<S>>
@@ -1187,16 +1414,18 @@ where
         first,
     } = schema.view()
     {
-        let (lo, hi) = effective_len_range(
-            *len.lo(),
-            *len.hi(),
-            profile,
-            DEFAULT_STR_LEN_CAP,
-            EXACT_STR_LEN_CAP,
-        );
         let strat = match unit {
-            LenUnit::Chars => str_chars_strategy(lo, hi, alphabet, first),
-            LenUnit::Bytes => str_bytes_strategy(lo, hi, alphabet, first),
+            LenUnit::Chars => {
+                let (lo, hi) = effective_len_range(
+                    *len.lo(),
+                    *len.hi(),
+                    profile,
+                    DEFAULT_STR_LEN_CAP,
+                    EXACT_STR_LEN_CAP,
+                );
+                str_chars_strategy(lo, hi, alphabet, first)
+            }
+            LenUnit::Bytes => str_bytes_strategy(*len.lo(), *len.hi(), alphabet, first, profile),
         };
         return Some(strat.prop_map(S::from).boxed());
     }
@@ -1291,9 +1520,7 @@ where
     }
 
     fn strategy_with_profile(profile: SizeProfile) -> BoxedStrategy<S> {
-        let (lo, hi) =
-            effective_len_range(MIN, MAX, profile, DEFAULT_STR_LEN_CAP, EXACT_STR_LEN_CAP);
-        str_bytes_strategy(lo, hi, &CharSet::full(), None)
+        str_bytes_strategy(MIN, MAX, &CharSet::full(), None, profile)
             .prop_map(S::from)
             .boxed()
     }

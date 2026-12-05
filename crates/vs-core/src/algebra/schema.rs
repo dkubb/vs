@@ -6858,6 +6858,21 @@ pub open spec fn spec_fuse_two_schemas(
                 SpecSchemaFuseOutcome::Fused(fused)
             }
         },
+        (SpecSchema::Str { len: l1, unit: u1, .. }, SpecSchema::Str { len: l2, unit: u2, .. }) if u1
+            != u2 && 0 <= l1.0 <= l1.1 && 0 <= l2.0 <= l2.1 && (l1.1 == 0 || l2.1 == 0) => {
+            if l1.0 == 0 && l2.0 == 0 {
+                SpecSchemaFuseOutcome::Fused(
+                    SpecSchema::Str {
+                        len: (0, 0),
+                        unit: LenUnit::Chars,
+                        alphabet: seq![('\0', '\u{10FFFF}')],
+                        first: None,
+                    },
+                )
+            } else {
+                SpecSchemaFuseOutcome::Disjoint
+            }
+        },
         (
             SpecSchema::Collection { len: l1, element: e1, sorted: s1, unique: u1 },
             SpecSchema::Collection { len: l2, element: e2, sorted: s2, unique: u2 },
@@ -7295,6 +7310,16 @@ proof fn lemma_spec_fuse_two_schemas_denotes(
         }) => {
             lemma_spec_fuse_str_schemas_denotes(l1, u1, a1, f1, l2, a2, f2, v);
         },
+        (SpecSchema::Str { len: l1, unit: u1, .. }, SpecSchema::Str { len: l2, unit: u2, .. }) if u1
+            != u2 && 0 <= l1.0 <= l1.1 && 0 <= l2.0 <= l2.1 && (l1.1 == 0 || l2.1 == 0) => {
+            if let SpecSchemaValue::Str(chars) = v {
+                if chars.len() == 0 {
+                    assert(encode_utf8(chars).len() == 0);
+                } else {
+                    crate::primitive::string::lemma_char_len_le_utf8_len(chars);
+                }
+            }
+        },
         (
             SpecSchema::Collection { len: l1, element: e1, sorted: s1, unique: u1 },
             SpecSchema::Collection { len: l2, element: e2, sorted: s2, unique: u2 },
@@ -7722,7 +7747,7 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
         (
             SchemaNode::Str { len: l1, unit: u1, alphabet: a1, first: f1 },
             SchemaNode::Str { len: l2, unit: u2, alphabet: a2, first: f2 },
-        ) if matches!(cmp_len_unit(*u1, *u2), Ordering::Equal) => {
+        ) => {
             proof {
                 l1.lemma_wf();
                 l2.lemma_wf();
@@ -7747,14 +7772,43 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                     first: f2.model(),
                 }));
             }
-            let fused = fuse_str_schemas(*l1, *u1, a1, f1, *l2, a2, f2);
-            if fused.is_empty() {
-                SchemaFuseOutcome::Disjoint
-            } else {
-                proof {
-                    use_type_invariant(&fused);
+            if matches!(cmp_len_unit(*u1, *u2), Ordering::Equal) {
+                let fused = fuse_str_schemas(*l1, *u1, a1, f1, *l2, a2, f2);
+                if fused.is_empty() {
+                    SchemaFuseOutcome::Disjoint
+                } else {
+                    proof {
+                        use_type_invariant(&fused);
+                    }
+                    SchemaFuseOutcome::Fused(fused)
                 }
-                SchemaFuseOutcome::Fused(fused)
+            } else {
+                let lo1 = *l1.lo();
+                let hi1 = *l1.hi();
+                let lo2 = *l2.lo();
+                let hi2 = *l2.hi();
+                proof {
+                    assert(l1.model() == (lo1 as int, hi1 as int));
+                    assert(l2.model() == (lo2 as int, hi2 as int));
+                }
+                if hi1 == 0 || hi2 == 0 {
+                    if lo1 == 0 && lo2 == 0 {
+                        let out = Schema::string(
+                            LenBound::exact(0),
+                            LenUnit::Chars,
+                            CharSet::full(),
+                            None,
+                        );
+                        proof {
+                            use_type_invariant(&out);
+                        }
+                        SchemaFuseOutcome::Fused(out)
+                    } else {
+                        SchemaFuseOutcome::Disjoint
+                    }
+                } else {
+                    SchemaFuseOutcome::Incompatible
+                }
             }
         },
         (
@@ -11715,6 +11769,22 @@ mod tests {
             ),
             Schema::empty()
         );
+        // Cross-unit empty-string collapse: `Str(0..=0, Chars)` denotes `{""}` regardless of unit.
+        let bytes_1_4 = Schema::string(lb(1, 4), LenUnit::Bytes, CharSet::full(), None);
+        let bytes_0_4 = Schema::string(lb(0, 4), LenUnit::Bytes, CharSet::full(), None);
+        assert_eq!(
+            Schema::intersect(empty_str.clone(), bytes_1_4.clone()),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::intersect(bytes_1_4, empty_str.clone()),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::intersect(empty_str.clone(), bytes_0_4.clone()),
+            empty_str
+        );
+        assert_eq!(Schema::intersect(bytes_0_4, empty_str.clone()), empty_str);
     }
 
     #[test]

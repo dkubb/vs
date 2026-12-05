@@ -1545,7 +1545,7 @@ fn mixed_str_intersection_disjoint_first_nonzero_chars_panics() {
 }
 
 #[test]
-#[should_panic(expected = "minimum bytes 2 exceeds max bytes 1")]
+#[should_panic(expected = "uninhabited LenBytes string schema")]
 fn mixed_str_intersection_min_bytes_exceeds_max_panics() {
     let schema = Schema::intersect(
         Schema::string(
@@ -1680,7 +1680,13 @@ fn schema_hints_and_non_degenerate_strategies() {
     assert!(two_samples.contains(&'a') && two_samples.contains(&'z'));
 
     // str_bytes_strategy with ASCII body and multi-byte first char must respect byte length.
-    let mb_first = str_bytes_strategy(2, 2, &CharSet::single('a'), Some(&CharSet::single('é')));
+    let mb_first = str_bytes_strategy(
+        2,
+        2,
+        &CharSet::single('a'),
+        Some(&CharSet::single('é')),
+        SizeProfile::FULL_BOUNDARY,
+    );
     let mb_samples = sample_many(&mb_first, 16);
     assert!(mb_samples.iter().all(|s| s == "é"));
 
@@ -2453,7 +2459,13 @@ fn str_bytes_strategy_multibyte_first_char_n01() {
     assert_all_refine::<String, And<LenBytes<22, 22>, EachChar<CharLiteral<'é'>>>>(16);
 
     // Multi-byte alphabet whose tail width exceeds hi, with fitting head char (empty tail only).
-    let head_only = str_bytes_strategy(3, 3, &CharSet::single('😀'), Some(&CharSet::single('€')));
+    let head_only = str_bytes_strategy(
+        3,
+        3,
+        &CharSet::single('😀'),
+        Some(&CharSet::single('€')),
+        SizeProfile::FULL_BOUNDARY,
+    );
     let head_only_samples = sample_many(&head_only, 16);
     assert!(head_only_samples.iter().all(|s| s == "€"));
 }
@@ -2561,5 +2573,313 @@ fn uninhabited_multibyte_head_tail_parity_panics_loudly() {
         4,
         &CharSet::single('é'),
         Some(&CharSet::single('€')),
+        SizeProfile::FULL_BOUNDARY,
     ));
+}
+
+fn sample_zero_rejects<T: fmt::Debug>(strat: &BoxedStrategy<T>, count: usize) -> Vec<T> {
+    let mut cfg = Config::with_cases(u32::try_from(count).expect("test count fits in u32"));
+    cfg.max_local_rejects = 0;
+    cfg.max_global_rejects = 0;
+    let mut runner = TestRunner::new(cfg);
+    core::iter::repeat_with(|| {
+        strat
+            .new_tree(&mut runner)
+            .expect("strategy must generate with zero local/global rejects")
+            .current()
+    })
+    .take(count)
+    .collect()
+}
+
+fn brute_tail_reachable(mask: u8, m: usize, rem: usize) -> bool {
+    let Some(next_m) = m.checked_sub(1) else {
+        return rem == 0;
+    };
+    for idx in 0_u8..4_u8 {
+        if (mask & (1_u8 << idx)) != 0 {
+            let w = usize::from(idx).checked_add(1).expect("idx < 4");
+            if let Some(next_rem) = rem.checked_sub(w)
+                && brute_tail_reachable(mask, next_m, next_rem)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn width_reachability_and_decomposition_match_brute_force_for_all_15_masks() {
+    for mask in 1_u8..=15_u8 {
+        for m in 0_usize..=5 {
+            for rem in 0_usize..=20 {
+                let expected = brute_tail_reachable(mask, m, rem);
+                assert_eq!(
+                    tail_widths_reachable(mask, m, rem),
+                    expected,
+                    "mask={mask:#06b}, m={m}, rem={rem}"
+                );
+                if expected {
+                    for s0 in 0_usize..4 {
+                        for s1 in 0_usize..4 {
+                            let counts = decompose_tail_widths(mask, m, rem, [s0, s1]);
+                            let total_chars: usize = counts.iter().sum();
+                            let total_bytes: usize =
+                                counts.iter().enumerate().map(|(i, &c)| (i + 1) * c).sum();
+                            assert_eq!(total_chars, m, "mask={mask:#06b} m={m} rem={rem}");
+                            assert_eq!(total_bytes, rem, "mask={mask:#06b} m={m} rem={rem}");
+                            for (i, &c) in counts.iter().enumerate() {
+                                if (mask & (1_u8 << i)) == 0 {
+                                    assert_eq!(c, 0, "unused width used for mask={mask:#06b}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Verify seed sensitivity on 3-width and 4-width masks (both w > r_max and w < r_min).
+    let mask_124_a = decompose_tail_widths(0b1011, 4, 10, [0, 0]);
+    let mask_124_b = decompose_tail_widths(0b1011, 4, 10, [1, 0]);
+    assert_ne!(mask_124_a, mask_124_b);
+    let mask_134_a = decompose_tail_widths(0b1101, 4, 10, [0, 0]);
+    let mask_134_b = decompose_tail_widths(0b1101, 4, 10, [1, 0]);
+    assert_ne!(mask_134_a, mask_134_b);
+    let all_four_a = decompose_tail_widths(0b1111, 6, 15, [0, 0]);
+    let all_four_b = decompose_tail_widths(0b1111, 6, 15, [1, 1]);
+    assert_ne!(all_four_a, all_four_b);
+
+    // Verify exact_nonempty_byte_bounds finds tight endpoints across gaps and coupled bounds.
+    assert_eq!(
+        exact_nonempty_byte_bounds(0b0010, 0b0010, (1, 3), (3, 5)),
+        Some((4, 4))
+    );
+    assert_eq!(
+        exact_nonempty_byte_bounds(0b0010, 0b0010, (2, 4), (3, 7)),
+        Some((4, 6))
+    );
+    assert_eq!(
+        exact_nonempty_byte_bounds(0b1001, 0b1001, (2, 2), (3, 7)),
+        Some((5, 5))
+    );
+    assert_eq!(
+        exact_nonempty_byte_bounds(0b1010, 0b1010, (3, 3), (7, 7)),
+        None
+    );
+    assert_eq!(
+        exact_nonempty_byte_bounds(0b0001, 0b0001, (1, 0), (1, 4)),
+        None
+    );
+    assert_eq!(
+        exact_nonempty_byte_bounds(0b0001, 0b0001, (1, 4), (1, 0)),
+        None
+    );
+    // Verify reachable_tail_count_bounds tight snapping on step-3 mask {1, 4}.
+    assert_eq!(
+        reachable_tail_count_bounds(0b1001, 0, 10, 10),
+        Some((4, 10))
+    );
+    assert_eq!(reachable_tail_count_bounds(0b1001, 0, 10, 9), Some((3, 9)));
+}
+
+#[test]
+#[should_panic(expected = "uninhabited LenBytes string schema")]
+fn uninhabited_t03_chars_5_bytes_1_4_panics_loudly() {
+    drop(any::<Refined<String, And<LenChars<5, 5>, LenBytes<1, 4>>>>());
+}
+
+#[test]
+#[should_panic(expected = "uninhabited")]
+fn uninhabited_t03_chars_0_bytes_1_4_panics_loudly() {
+    drop(any::<Refined<String, And<LenChars<0, 0>, LenBytes<1, 4>>>>());
+}
+
+#[test]
+#[should_panic(expected = "uninhabited LenBytes string schema")]
+fn uninhabited_t03_direct_mixed_chars_0_bytes_1_4_panics_loudly() {
+    drop(strategy_from_mixed_str_intersection(
+        &LenBound::exact(0),
+        &LenBound::try_new(1, 4).expect("valid"),
+        &CharSet::full(),
+        &CharSet::full(),
+        None,
+        None,
+        SizeProfile::FULL_BOUNDARY,
+    ));
+}
+
+#[test]
+#[should_panic(expected = "uninhabited LenBytes string schema")]
+fn uninhabited_t03_chars_1_2_bytes_10_12_panics_loudly() {
+    drop(any::<Refined<String, And<LenChars<1, 2>, LenBytes<10, 12>>>>());
+}
+
+#[test]
+#[should_panic(expected = "uninhabited LenBytes string schema")]
+fn uninhabited_t03_chars_3_bytes_4_5_two_byte_char_panics_loudly() {
+    drop(any::<
+        Refined<String, All<(LenChars<3, 3>, LenBytes<4, 5>, EachChar<CharLiteral<'é'>>)>>,
+    >());
+}
+
+#[test]
+#[should_panic(expected = "uninhabited LenBytes string schema")]
+fn uninhabited_t03_chars_3_bytes_7_even_width_parity_panics_loudly() {
+    type TwoOrFour = CharEither<CharLiteral<'é'>, CharLiteral<'😀'>>;
+    drop(any::<
+        Refined<String, All<(LenChars<3, 3>, LenBytes<7, 7>, EachChar<TwoOrFour>)>>,
+    >());
+}
+
+#[test]
+fn t03_coupled_str_bounds_and_size_profile_clamping_zero_rejects() {
+    // SizeProfile::small_valid(5) must NOT clamp below minimum required 10 bytes.
+    let clamped_strat = profiled_refined::<String, And<LenChars<10, 20>, LenBytes<1, 100>>>(
+        SizeProfile::small_valid(5),
+    );
+    let clamped_samples = sample_zero_rejects(&clamped_strat, 32);
+    assert!(clamped_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        (10..=20).contains(&raw.chars().count()) && (1..=100).contains(&raw.len())
+    }));
+    assert!(clamped_samples.iter().all(|s| s.as_inner().len() == 10));
+
+    // LenChars<0, 5> ∩ LenBytes<0, 10>: hits both "" and nonempty with 0 local rejects.
+    let both_strat = any::<Refined<String, And<LenChars<0, 5>, LenBytes<0, 10>>>>();
+    let both_samples = sample_zero_rejects(&both_strat, 64);
+    assert!(both_samples.iter().any(|s| s.as_inner().is_empty()));
+    assert!(both_samples.iter().any(|s| !s.as_inner().is_empty()));
+    assert!(both_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        raw.chars().count() <= 5 && raw.len() <= 10
+    }));
+
+    // small_valid(0) on empty-allowing coupled rule yields only "".
+    let small0_strat = profiled_refined::<String, And<LenChars<0, 5>, LenBytes<0, 10>>>(
+        SizeProfile::small_valid(0),
+    );
+    let small0_samples = sample_zero_rejects(&small0_strat, 16);
+    assert!(small0_samples.iter().all(|s| s.as_inner().is_empty()));
+
+    // try_bounded(4, 8) on empty-allowing coupled rule yields nonempty strings in 4..=8 bytes.
+    let bounded_strat = profiled_refined::<String, And<LenChars<0, 5>, LenBytes<0, 10>>>(
+        SizeProfile::try_bounded(4, 8).expect("valid"),
+    );
+    let bounded_samples = sample_zero_rejects(&bounded_strat, 32);
+    assert!(bounded_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        !raw.is_empty() && raw.chars().count() <= 5 && (4..=8).contains(&raw.len())
+    }));
+
+    // LenChars<0, 5> ∩ LenBytes<1, 10>: nonempty only, 0 local rejects.
+    let nonempty_strat = any::<Refined<String, And<LenChars<0, 5>, LenBytes<1, 10>>>>();
+    let nonempty_samples = sample_zero_rejects(&nonempty_strat, 48);
+    assert!(nonempty_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        (1..=5).contains(&raw.chars().count()) && (1..=10).contains(&raw.len())
+    }));
+
+    // LenChars<0, 0> ∩ LenBytes<0, 10>: "" only (both via fused schema and direct helper).
+    let zero_only_strat = any::<Refined<String, And<LenChars<0, 0>, LenBytes<0, 10>>>>();
+    let zero_only_samples = sample_zero_rejects(&zero_only_strat, 16);
+    assert!(zero_only_samples.iter().all(|s| s.as_inner().is_empty()));
+
+    let direct_zero = strategy_from_mixed_str_intersection(
+        &LenBound::exact(0),
+        &LenBound::try_new(0, 10).expect("valid"),
+        &CharSet::full(),
+        &CharSet::full(),
+        None,
+        None,
+        SizeProfile::FULL_BOUNDARY,
+    );
+    assert!(
+        sample_zero_rejects(&direct_zero, 8)
+            .iter()
+            .all(String::is_empty)
+    );
+
+    // LenBytes<0, 0> direct strategy yields "".
+    let zero_bytes_strat = any::<Refined<String, LenBytes<0, 0>>>();
+    assert!(
+        sample_zero_rejects(&zero_bytes_strat, 8)
+            .iter()
+            .all(|s| s.as_inner().is_empty())
+    );
+
+    // SizeProfile::try_bounded(3, 3) landing inside a width gap on even-only bytes snaps cleanly.
+    let gap_snap_strat = profiled_refined::<String, And<LenBytes<2, 6>, EachChar<CharLiteral<'é'>>>>(
+        SizeProfile::try_bounded(3, 3).expect("valid"),
+    );
+    let gap_snap_samples = sample_zero_rejects(&gap_snap_strat, 16);
+    assert!(gap_snap_samples.iter().all(|s| s.as_inner() == "éé"));
+
+    // SizeProfile::small_valid(1) with 2-byte FirstChar never clamps below 2 bytes.
+    let mb_first_clamp = profiled_refined::<String, And<LenBytes<1, 6>, FirstChar<CharLiteral<'é'>>>>(
+        SizeProfile::small_valid(1),
+    );
+    let mb_first_samples = sample_zero_rejects(&mb_first_clamp, 16);
+    assert!(mb_first_samples.iter().all(|s| s.as_inner() == "é"));
+}
+
+#[test]
+fn t04_constructive_multibyte_generation_zero_rejects_and_diversity() {
+    type NonAsciiNonControl = CharExcept<NonControl, Ascii>;
+    type TwoOrFour = CharEither<CharLiteral<'é'>, CharLiteral<'😀'>>;
+    type OneThreeFour =
+        CharEither<CharLiteral<'a'>, CharEither<CharLiteral<'€'>, CharLiteral<'😀'>>>;
+
+    // Witness 1: LenBytes<3, 3> with non-ASCII non-control alphabet (widths {2, 3, 4}).
+    let w1_strat = any::<Refined<String, And<LenBytes<3, 3>, EachChar<NonAsciiNonControl>>>>();
+    let w1_samples = sample_zero_rejects(&w1_strat, 48);
+    assert!(w1_samples.iter().all(|s| s.as_inner().len() == 3));
+    let w1_unique: std::collections::BTreeSet<&str> =
+        w1_samples.iter().map(|s| s.as_inner().as_str()).collect();
+    assert!(
+        w1_unique.len() > 8,
+        "expected diverse 3-byte scalars, got {}",
+        w1_unique.len()
+    );
+
+    // Witness 2: LenBytes<100, 100> with {'é', '😀'} (widths {2, 4}).
+    let w2_strat = any::<Refined<String, And<LenBytes<100, 100>, EachChar<TwoOrFour>>>>();
+    let w2_samples = sample_zero_rejects(&w2_strat, 48);
+    assert!(w2_samples.iter().all(|s| s.as_inner().len() == 100));
+    let w2_char_counts: std::collections::BTreeSet<usize> = w2_samples
+        .iter()
+        .map(|s| s.as_inner().chars().count())
+        .collect();
+    assert!(
+        w2_char_counts.len() > 3,
+        "expected diverse char-count decompositions, got {w2_char_counts:?}"
+    );
+    assert!(w2_samples.iter().any(|s| s.as_inner().starts_with('é')));
+    assert!(w2_samples.iter().any(|s| s.as_inner().starts_with('😀')));
+
+    // Witness 3: Distinct 2-byte FirstChar with 3/4-byte tail alphabet (0 local rejects).
+    let tail_34 = CharSet::single('€').union(&CharSet::single('😀'));
+    let head_2 = CharSet::single('é');
+    let w3_strat = str_bytes_strategy(10, 16, &tail_34, Some(&head_2), SizeProfile::FULL_BOUNDARY);
+    let w3_samples = sample_zero_rejects(&w3_strat, 48);
+    assert!(w3_samples.iter().all(|s| {
+        s.starts_with('é')
+            && (10..=16).contains(&s.len())
+            && s.chars().skip(1).all(|c| c == '€' || c == '😀')
+    }));
+    let w3_lens: std::collections::BTreeSet<usize> = w3_samples.iter().map(String::len).collect();
+    assert!(
+        w3_lens.contains(&10) && w3_lens.contains(&16) && w3_lens.len() > 3,
+        "expected diverse byte lengths including endpoints, got {w3_lens:?}"
+    );
+
+    // Witness 4: Mixed LenChars + LenBytes with 3-width {1, 3, 4} alphabet (exercises w < r_min peel).
+    let w4_strat =
+        any::<Refined<String, All<(LenChars<4, 6>, LenBytes<10, 16>, EachChar<OneThreeFour>)>>>();
+    let w4_samples = sample_zero_rejects(&w4_strat, 48);
+    assert!(w4_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        (4..=6).contains(&raw.chars().count()) && (10..=16).contains(&raw.len())
+    }));
 }
