@@ -1008,3 +1008,31 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - DM-15
+- id: FM-01
+  title: Run cargo-verus-mutants exec and spec-redundancy sweep on core verified modules
+  description: Execute cargo-verus-mutants across kernel/, algebra/{schema,char_set,total_map}.rs, and boundary/float.rs (both exec-body mutations and contract/redundancy operators), triage all survivors, and tighten any weak ensures/requires or under-constrained bodies.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-16
+- id: FM-02
+  title: Prove Schema normal-form/idempotence invariants in Verus and lift pure Layer 4 helpers into verus!
+  description: Define and prove explicit Schema is_canonical normal-form preservation and idempotence theorems in algebra/schema.rs, and lift pure Layer 4 decision procedures (UTF-8 width-reachability DP and Pattern strip_outer_anchors) into verified verus! functions.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-01
+- id: FM-03
+  title: Add and run Kani bounded model checking harnesses on external_body TCB bridges
+  description: Install kani-verifier and write symbolic Kani proof harnesses checking compiled Rust MIR and bit-exact IEEE-754 semantics for boundary/float.rs (u128 single-rounding ratio conversion, subnormals/NaN/signed-zero), date/datetime/decimal model bijections, and UTF-8 DP overflow/panic freedom.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-02
+- id: FM-04
+  title: Add and run cargo-fuzz differential harnesses for boundary/serde.rs and scripts/verify
+  description: Build and run coverage-guided differential cargo-fuzz targets comparing streaming DeserializeRule against raw parse + Refined::try_new (plus allocation caps) in boundary/serde.rs, and differential Rust/Verus AST syntax fuzzing against scripts/verify + pinned Verus.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-03
