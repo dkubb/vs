@@ -753,12 +753,14 @@ tasks:
 - id: FIX-01
   title: 'Fix F-01 false float ratio TCB axioms (exact single-rounding) and F-05 #1/#4 float survivors'
   description: 'Replace double-rounded (num as F)/(den as F) in crates/vs-core/src/boundary/float.rs with exact single-rounding integer i128 shift-and-divide with sticky bit (round-to-nearest-even of num/den), making InClosedRange ordering sound (and shrinking the Float TCB). Add regression tests for all 4 double-rounding witnesses (f32/f64 + float_range!, weaken(), schema(), proptest). Close F-05 #1 (distinct-hash check in primitive/float_bits.rs) and F-05 #4 (direct f32 finite-interval fast-path test in boundary/float_tests.rs). Verify 0 missed mutants on float_bits.rs and float.rs under cap_lints = true, 100% 4-axis coverage, and just ci.'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
   git_branch: dkubb/fix/fix-01-float-ratio-single-rounding
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-01
+  git_base_revision: 14d7f11c19c161fedc090abfa2016ac3c801ffe8
+  git_head_revision: b4cb8e5ef210c873f5141c627458ab681ac6689a
 - id: FIX-02
   title: Fix F-03 non-canonical uninhabited Schema::Collection and Schema::Canonicalized nodes
   description: Normalize Schema::collection (element == Empty -> Empty if !len.contains(0) else {[]}; len == 0..=0 -> {[]} with element=None, sorted=false, unique=false), Schema::canonicalized (inner == Empty -> Empty), and spec_fuse_two_schemas (Some(el), None)|(None, Some(el)) arm in crates/vs-core/src/algebra/schema.rs. Preserve Verus proofs of SchemaRule::lemma_schema_exact and intersect associativity, 0 missed mutants on schema.rs, 100% 4-axis coverage, and just ci.
