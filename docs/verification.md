@@ -421,8 +421,12 @@ superseded `spike02_witnesses.rs` prototype):
   strictly sorted, `O(log n)` `contains`, exact two-pointer `intersect` linked
   to `spec_labelset_intersect`), opaque recursive `BranchList` (`BranchKind`,
   `len >= 2`, flat, strictly sorted under concrete non-trait `spec_schema_lt`),
-  sealed `Schema` with explicit `Schema::Empty` (with `FIX-02` enforcing
-  recursive `SpecSchema::is_canonical` in `Schema::wf` and `BranchList::wf`,
+  sealed `Schema` with explicit `Schema::Empty` (with `FIX-02` and `FM-02`
+  enforcing complete recursive `SpecSchema::is_canonical` in `Schema::wf` and
+  `BranchList::wf`, including `spec_scalar_interval_valid`,
+  `spec_label_set_valid`, pairwise `spec_schemas_incompatible` checked by
+  `schemas_incompatible_exec` in `BranchList::try_new`, cascading re-scan
+  fusion in `spec_intersect_push_atomic_scan` / `intersect_push_atomic_exec`,
   collapsing uninhabited `Collection` / `Canonicalized` nodes and `hi == 0`
   collections via `spec_collection` / `spec_canonicalized`), borrowed
   `SchemaView`,
@@ -430,8 +434,14 @@ superseded `spike02_witnesses.rs` prototype):
   panic-free `union`/`union_pair`/`intersect`/`intersect_nonempty`/
   `intersect_many` proved exact against `spec_schema_union` and
   `spec_schema_intersect*` (with unconditional
-  `lemma_spec_schema_union_denotes`, `lemma_spec_schema_intersect_denotes`, and
-  `lemma_spec_schema_intersect_nonempty_denotes`), `SchemaValue` (including
+  `lemma_spec_schema_union_denotes`, `lemma_spec_schema_intersect_denotes`,
+  `lemma_spec_schema_intersect_nonempty_denotes`, explicit smart-constructor
+  canonical-preservation proofs `lemma_spec_int_interval_canonical` /
+  `lemma_spec_string_canonical` / `lemma_spec_collection_canonical` /
+  `lemma_spec_canonicalized_canonical` / `lemma_spec_schema_union_canonical` /
+  `lemma_spec_schema_intersect_canonical`, and algebraic idempotence theorems
+  `lemma_spec_schema_union_idempotent` and
+  `lemma_spec_schema_intersect_idempotent`), `SchemaValue` (including
   `spec_in_domain` carrier-domain representability), verbatim `ARC-L2-02`
   `SchemaRule`, `SchemaInterval` + `integer_interval_from_bounds` +
   `duration_interval_from_bounds`, `SchemaChar` (`Option<CharSet>` so empty
@@ -623,6 +633,26 @@ downstream Verus witnesses in `tests/verus_downstream/src/lib.rs`):
   expanding directly into verified Layer 1 / Layer 4 rule types (`ARC-L3-03`).
   Covered by `.cargo/mutants.toml` (`cap_lints = true`, `FIX-05`: 133/133
   mutants — 107 caught, 26 unviable, 0 missed).
+
+### Layer 4 Pure Decision Procedures Lifted into Verus (`FM-02`)
+
+Two pure Layer 4 algorithmic decision procedures were lifted into `verus! { ... }`
+with zero new TCB sites and zero `#[verifier::external_body]` annotations:
+
+- `crates/vs-core/src/boundary/proptest.rs`: UTF-8 width-reachability and
+  Diophantine decomposition (`mask_min_width`, `mask_max_width`,
+  `mask_popcount`, `tail_widths_reachable`, `peel_width_count`,
+  `finish_tail_widths`, `decompose_tail_widths`) verified under both
+  `vs-core:proptest` and `vs-core:all-features`, proving biconditional
+  completeness (`ok <==> spec_tail_widths_reachable(mask, m, rem)`),
+  decomposition soundness (`spec_valid_utf8_width_decomp`), exact functional
+  refinement, and overflow/panic freedom for all `m, rem: usize`.
+- `crates/vs-core/src/boundary/pattern.rs`: outer anchor-stripping byte-slice
+  bounds (`outer_anchor_strip_bounds`, called by `strip_outer_anchors`)
+  verified under both `vs-core:regex,literals` and `vs-core:all-features`,
+  proving `0 <= start <= end <= bytes.len()`, ASCII UTF-8 boundary safety,
+  and exact leading `^`/`\A` and even-backslash trailing `$`/`\z` stripping
+  (`spec_outer_anchor_strip_bounds`).
 
 ## 3. Trusted Computing Base (TCB) Inventory
 

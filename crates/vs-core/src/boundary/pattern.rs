@@ -83,7 +83,6 @@
 //!     Err(PatternError::InvalidPattern),
 //! );
 //! ```
-
 use crate::algebra::schema::{Schema, SchemaRule};
 #[cfg(verus_only)]
 use crate::algebra::schema::{SpecSchema, spec_regex_denotes};
@@ -283,8 +282,134 @@ impl<S: StrCarrier + StrSchemaValue, P: RegexPattern> SchemaRule<S> for Pattern<
     }
 }
 
-} // verus!
+/// Number of consecutive trailing backslash bytes (`0x5C`) in `bytes[start..end]`.
+pub open spec fn spec_trailing_backslashes(bytes: Seq<u8>, start: int, end: int) -> nat
+    decreases
+            if end > start {
+                (end - start) as nat
+            } else {
+                0nat
+            },
+{
+    if end <= start || end > bytes.len() || bytes[end - 1] != 0x5Cu8 {
+        0
+    } else {
+        1 + spec_trailing_backslashes(bytes, start, end - 1)
+    }
+}
 
+/// Exact leading start offset after stripping at most one leading `^` (`0x5E`)
+/// or `\A` (`0x5C, 0x41`).
+pub open spec fn spec_strip_leading_anchor(bytes: Seq<u8>) -> int {
+    if bytes.len() >= 1 && bytes[0] == 0x5Eu8 {
+        1
+    } else if bytes.len() >= 2 && bytes[0] == 0x5Cu8 && bytes[1] == 0x41u8 {
+        2
+    } else {
+        0
+    }
+}
+
+/// Exact `(start, end)` byte-slice bounds after stripping outermost `^`/`\A`
+/// and unescaped trailing `$`/`\z` anchors (unescaped iff preceded within
+/// `bytes[start..]` by an even run of `\` bytes).
+pub open spec fn spec_outer_anchor_strip_bounds(bytes: Seq<u8>) -> (int, int) {
+    let start = spec_strip_leading_anchor(bytes);
+    let len = bytes.len() as int;
+    let end = if len - start >= 1 && bytes[len - 1] == 0x24u8 {
+        if spec_trailing_backslashes(bytes, start, len - 1) % 2 == 0 {
+            len - 1
+        } else {
+            len
+        }
+    } else if len - start >= 2 && bytes[len - 2] == 0x5Cu8 && bytes[len - 1] == 0x7Au8 {
+        if spec_trailing_backslashes(bytes, start, len - 2) % 2 == 0 {
+            len - 2
+        } else {
+            len
+        }
+    } else {
+        len
+    };
+    (start, end)
+}
+
+/// Compute verified `(start, end)` byte bounds for stripping outermost `^`/`\A`
+/// and unescaped trailing `$`/`\z` anchors from UTF-8 pattern bytes.
+#[cfg(any(feature = "proptest", verus_only))]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::integer_division_remainder_used,
+    clippy::manual_is_multiple_of,
+    clippy::missing_asserts_for_indexing,
+    reason = "Verus proves all slice indices, decrements, and parity checks overflow-free and in bounds"
+)]
+const fn outer_anchor_strip_bounds(bytes: &[u8]) -> (bounds: (usize, usize))
+    ensures
+        0 <= bounds.0 <= bounds.1 <= bytes@.len(),
+        (bounds.0 as int, bounds.1 as int) == spec_outer_anchor_strip_bounds(bytes@),
+        forall|k: int| 0 <= k < bounds.0 ==> (#[trigger] bytes@[k]) < 0x80u8,
+        bounds.1 < bytes@.len() ==> bytes@[bounds.1 as int] < 0x80u8,
+{
+    let len = bytes.len();
+    let start = if len >= 1 && bytes[0] == b'^' {
+        1
+    } else if len >= 2 && bytes[0] == b'\\' && bytes[1] == b'A' {
+        2
+    } else {
+        0
+    };
+    let rem_len = len - start;
+    let cand_end = if rem_len >= 1 && bytes[len - 1] == b'$' {
+        len - 1
+    } else if rem_len >= 2 && bytes[len - 2] == b'\\' && bytes[len - 1] == b'z' {
+        len - 2
+    } else {
+        return (start, len);
+    };
+    let mut cursor = cand_end;
+    let mut backslashes: usize = 0;
+    while cursor > start && bytes[cursor - 1] == b'\\'
+        invariant
+            start <= cursor <= cand_end <= len,
+            len == bytes@.len(),
+            backslashes as nat == (cand_end - cursor) as nat,
+            spec_trailing_backslashes(bytes@, start as int, cand_end as int) == (backslashes as nat)
+                + spec_trailing_backslashes(bytes@, start as int, cursor as int),
+        decreases cursor - start,
+    {
+        cursor -= 1;
+        backslashes += 1;
+    }
+    let end = if (backslashes % 2) == 0 {
+        cand_end
+    } else {
+        len
+    };
+    (start, end)
+}
+
+/// Proof witness: `spec_outer_anchor_strip_bounds` preserves escaped `\$` and
+/// `\\z` while stripping even-backslash `\\$` and `\\\z`.
+#[cfg(verus_only)]
+proof fn witness_outer_anchor_strip_bounds() {
+    reveal_with_fuel(spec_trailing_backslashes, 5);
+    // `\$` -> preserved: (0, 2)
+    let esc_dollar = seq![0x5Cu8, 0x24u8];
+    assert(spec_outer_anchor_strip_bounds(esc_dollar) == (0int, 2int));
+    // `\\$` -> stripped: (0, 2)
+    let even_dollar = seq![0x5Cu8, 0x5Cu8, 0x24u8];
+    assert(spec_outer_anchor_strip_bounds(even_dollar) == (0int, 2int));
+    // `\\z` -> preserved: (0, 3)
+    let esc_z = seq![0x5Cu8, 0x5Cu8, 0x7Au8];
+    assert(spec_outer_anchor_strip_bounds(esc_z) == (0int, 3int));
+    // `\\\z` -> stripped: (0, 2)
+    let even_z = seq![0x5Cu8, 0x5Cu8, 0x5Cu8, 0x7Au8];
+    assert(spec_outer_anchor_strip_bounds(even_z) == (0int, 2int));
+}
+
+} // verus!
 impl Display for PatternError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match *self {
@@ -375,25 +500,13 @@ where
 /// such as `(?m)^abc$` remain interior and are rejected loudly by
 /// `proptest::string::string_regex`.
 #[cfg(feature = "proptest")]
+#[expect(
+    clippy::string_slice,
+    reason = "Verus proves outer_anchor_strip_bounds returns ASCII-aligned in-bounds indices"
+)]
 fn strip_outer_anchors(re: &str) -> &str {
-    let re = re
-        .strip_prefix('^')
-        .or_else(|| re.strip_prefix(r"\A"))
-        .unwrap_or(re);
-    let candidate = re.strip_suffix('$').or_else(|| re.strip_suffix(r"\z"));
-    match candidate {
-        Some(stripped)
-            if stripped
-                .chars()
-                .rev()
-                .take_while(|&c| c == '\\')
-                .count()
-                .is_multiple_of(2) =>
-        {
-            stripped
-        }
-        _ => re,
-    }
+    let (start, end) = outer_anchor_strip_bounds(re.as_bytes());
+    &re[start..end]
 }
 
 #[cfg(feature = "proptest")]
@@ -740,21 +853,40 @@ mod tests {
     fn strip_outer_anchors_handles_real_and_escaped_anchors() {
         use super::strip_outer_anchors;
 
-        assert_eq!(strip_outer_anchors(r"^abc$"), "abc");
-        assert_eq!(strip_outer_anchors(r"\A[a-z]+\z"), "[a-z]+");
-        assert_eq!(strip_outer_anchors(r"\Aabc"), "abc");
-        assert_eq!(strip_outer_anchors(r"abc\z"), "abc");
-        assert_eq!(strip_outer_anchors(r"\A\z"), "");
-        assert_eq!(strip_outer_anchors(r"\\Aabc"), r"\\Aabc");
-        assert_eq!(strip_outer_anchors(r"[0-9]+\$"), r"[0-9]+\$");
-        assert_eq!(strip_outer_anchors(r"a\\$"), r"a\\");
-        assert_eq!(strip_outer_anchors(r"a\\\$"), r"a\\\$");
-        assert_eq!(strip_outer_anchors(r"foo\\z"), r"foo\\z");
-        assert_eq!(strip_outer_anchors(r"foo\\\z"), r"foo\\");
-        assert_eq!(strip_outer_anchors(r"foo\\\\z"), r"foo\\\\z");
-        assert_eq!(strip_outer_anchors(r"\^a"), r"\^a");
-        assert_eq!(strip_outer_anchors(r"(?m)^abc$"), "(?m)^abc");
-        assert_eq!(strip_outer_anchors(r"abc"), "abc");
+        let cases = [
+            (r"^abc$", "abc"),
+            (r"\A[a-z]+\z", "[a-z]+"),
+            (r"\Aabc", "abc"),
+            (r"abc\z", "abc"),
+            (r"\A\z", ""),
+            (r"\\Aabc", r"\\Aabc"),
+            (r"[0-9]+\$", r"[0-9]+\$"),
+            (r"a\\$", r"a\\"),
+            (r"a\\\$", r"a\\\$"),
+            (r"foo\\z", r"foo\\z"),
+            (r"foo\\\z", r"foo\\"),
+            (r"foo\\\\z", r"foo\\\\z"),
+            (r"\^a", r"\^a"),
+            (r"(?m)^abc$", "(?m)^abc"),
+            (r"abc", "abc"),
+            ("", ""),
+            ("a", "a"),
+            (r"\", r"\"),
+            ("^", ""),
+            (r"\A", ""),
+            ("z", "z"),
+            (r"a\x", r"a\x"),
+            ("$", ""),
+            ("^$", ""),
+            (r"\$", r"\$"),
+            (r"\\$", r"\\"),
+            (r"\z", ""),
+            (r"\\z", r"\\z"),
+            (r"\\\z", r"\\"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(strip_outer_anchors(input), expected, "input={input:?}");
+        }
     }
 
     #[cfg(feature = "proptest")]
