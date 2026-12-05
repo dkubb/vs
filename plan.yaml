@@ -1,0 +1,1094 @@
+tasks:
+- id: BOOT-01
+  title: Rename workspace to vs with clean-slate skeleton, test-target reset, lints, and CI selectors
+  description: |-
+    IDs: VS-ID-01, VS-ID-02, VS-ID-03, VS-SELF-04, VS-GATE-01 | ARC-WS-01, ARC-TC-01, ARC-MIG-01.
+    Baseline preparation: commit docs/IDEA.md, docs/ARCHITECTURE.md, plan.yaml, and docs/PLAN-OPERATIONS.md on main before claiming BOOT-01.
+    Rename packages to vs, vs-core (#![no_std]+alloc), and vs-macros (keeping parent directory unchanged). Clean-slate strategy: reset vs-core/src, vs-macros/src, root src/lib.rs doctests, legacy tests/*.rs, and legacy [[test]] entries in Cargo.toml to a compiling empty skeleton (preserving all legacy whittle code and tests in Git history; zero nightly adt_const_params). Port rule: every legacy test file and cross-layer inline test lands with the LAST feature/module it uses. Set edition=2024, rust-version=1.99.1, rust-toolchain.toml=1.99.1, unsafe_code=forbid, remove disallowed blanket restriction allows (as_conversions, indexing_slicing, arithmetic_side_effects, unreachable) in Layers 0-3, pin vstd=0.0.0-2026-11-01-0251 (default-features=false, features=[alloc]), configure [package.metadata.verus] verify=true on vs-core, declare feature matrix, and update package/MSRV selectors in justfile, .github/workflows/{ci,mutants}.yml, .cargo/{config,mutants,deny}.toml, and scripts/hooks/.
+    Acceptance: cargo check -p vs-core --no-default-features, cargo clippy --workspace --all-features --all-targets, cargo test --workspace --all-features --no-run, default dependency-graph audit (zero non-Verus runtime deps), facade feature-forwarding check, and no_std target check pass.
+  status: completed
+  assignee: antigravity://primary/1
+  evidence: 'commit be42cd2: cargo check -p vs-core --no-default-features, cargo clippy --workspace --all-features --all-targets, cargo test --workspace --all-features --no-run, cargo tree (only vstd), all 9 facade features, thumbv7em-none-eabihf no_std check, and just ci all passed'
+- id: BOOT-02
+  title: Bootstrap Verus toolchain, scripts/verify, AST hygiene + layer-import audit, and offline cache
+  description: |-
+    IDs: VS-VERUS-01, VS-VERUS-04, VS-SELF-04, VS-TCB-01, VS-TEST-01, VS-GATE-01 | ARC-TC-01, ARC-STRAT-01.
+    Add scripts/bootstrap-verus (SHA-256-verified Verus 0.2026.11.02.8bf68ee, Rust 1.99.1, verusfmt 0.7.4 under .tools/), scripts/support.rs, scripts/verify (isolated target/verus, cargo clean of project crates, per-crate N>0 parser ignoring vstd counts, verus_syn/syn AST hygiene audit banning admit/assume/axiom/assume_specification/assume_new/uninterp/external*/exec_allows_no_decreases_clause/no_unwind/unsafe and outside-verus! Refined construction in Layers 0-3 with allowlist for trusted_std.rs, boundary/, and Gate::VALID, automated lower-to-higher layer-import check, and separate verbatim ARCHITECTURE.md Rust-block extractor staged by milestone), a real sentinel proof body in vs-core, tests/test_verify_gate.py (failing proof control, hygiene rejection control, forbidden lower-to-higher import control), offline Cargo cache/vendor provisioning, wire verusfmt-check, verify, and mado check </dev/null into justfile and just ci, and add initial docs/verification.md.
+    Common DoD for all subsequent code tasks (from L0-01 onward): fmt, verusfmt, Clippy, scripts/verify, unit/doctests, and 100% 4-axis coverage over touched non-proc-macro library code using SPIKE-05's qualified nightly pin.
+    Acceptance: scripts/bootstrap-verus, rust-script --test scripts/{verify,bootstrap-verus}, python3 -m unittest tests/test_verify_gate.py, just verusfmt-check, just verify, and just ci pass offline.
+  status: completed
+  depends_on:
+  - BOOT-01
+  assignee: antigravity://primary/1
+  evidence: 'commit 0373d33: scripts/bootstrap-verus (SHA-256 verified Verus 0.2026.11.02.8bf68ee + verusfmt 0.7.4), rust-script --test scripts/{bootstrap-verus,verify} (3/3 + 6/6), python3 -m unittest tests/test_verify_gate.py (6/6), just verusfmt-check, just verify (9 profiles offline), and just ci all passed'
+- id: SPIKE-05
+  title: 'Spike: qualify >=1.99.1 llvm-cov branch gate, verus!/dead-arm coverage, and pre-push hook'
+  description: |-
+    IDs: VS-TEST-01, VS-GATE-01 | ARC-TC-01.
+    Must run BEFORE L0-01 so the Common DoD coverage gate is proven before code tasks depend on it: verify cargo +nightly-2026-09-03 llvm-cov nextest --branch builds against rust-version=1.99.1, fails on 1 deliberately missed branch, passes at 100% on a clean control, handles a verus! body + erased ghost code + Verus-proved dead unreachable!() arm (establishing the exact coverage annotation policy, e.g. #[cfg_attr(coverage_nightly, coverage(off))]), confirms offline resolution of pinned vstd + optional ecosystem crates, adds the qualified just coverage recipe to justfile, and installs/validates the qualified nightly pin in .cargo/config.toml, scripts/hooks/pre-push, and .github/workflows/ci.yml.
+    Failure exit: if nightly-2026-09-03 fails llvm-cov or dead-arm handling, select a compatible >=1.99.1 nightly / coverage policy and update docs/ARCHITECTURE.md before L0-01 starts.
+    Acceptance: missed-branch control fails; 100% control with verus! + proved-dead arm passes; just coverage and pre-push hook pass offline.
+  status: completed
+  depends_on:
+  - BOOT-02
+  assignee: antigravity://primary/1
+  evidence: 'commit e705afc: qualified nightly-2026-09-03 offline llvm-cov --branch against rust-version=1.99.1; missed-branch control failed (rc=1, 50% branches); verus!+ghost+unwrap_proved_some coverage(off) control passed Verus (4 verified, 0 errors), verusfmt, and 100% llvm-cov; just coverage, scripts/hooks/pre-push, and just ci all passed offline'
+- id: L0-01
+  title: Implement trusted_std Foundation TCB seam
+  description: |-
+    IDs: VS-CORE-03, VS-VERUS-01, VS-VERUS-04, VS-TCB-01 | ARC-L0-01, ARC-STRAT-01.
+    Implement crates/vs-core/src/trusted_std.rs with ONLY audited Verus/stdlib bridges: RuleMarker<R> (external_body reject_recursive_types(R) #[repr(transparent)] over PhantomData<fn() -> R>), sealed Gate (GateSealed) + pub(crate) force_gate<G: Gate>(), uninterp spec_capacity<T>(&Vec<T>) -> nat, no_unwind vec_try_reserve (preserving Vec on Ok and Err) and vec_push_within_capacity (preserving spec_capacity across loops), and minimal Duration, IpAddr/SocketAddr, and f64::to_bits/from_bits projections. Document every bridge in docs/verification.md.
+    Acceptance: scripts/verify passes with 0 errors, AST allowlist matches exactly, ordinary cargo --no-default-features compiles, and Common DoD passes.
+  status: completed
+  depends_on:
+  - SPIKE-05
+  assignee: antigravity://primary/1
+  evidence: 'commit 7436f41: implemented crates/vs-core/src/trusted_std.rs (RuleMarker, sealed Gate+AlwaysValidGate+force_gate, spec_capacity/vec_try_reserve/vec_push_within_capacity, Duration, IpAddr/SocketAddr, f64 bit bridges) and enumerated all bridges in docs/verification.md; just ci (9 profiles, 2 verified, 0 errors, AST/layer audit green) and just coverage (100% 4-axis: 156/156 regions, 21/21 fns, 98/98 lines, 2/2 branches) passed offline'
+- id: L0-02
+  title: Implement Layer 0 Model, StableModel, Opaque<T>, Check/Filter, and verified rule/law traits
+  description: |-
+    IDs: VS-CORE-01, VS-CORE-02, VS-CORE-04, VS-CORE-05, VS-VERUS-02, VS-VERUS-04, VS-VERUS-05 | ARC-L0-01, ARC-L0-02, ARC-MIG-01.
+    Implement kernel/traits.rs and kernel/laws.rs: local Model (uniform int model for integers, deep elementwise Seq<T::M> for Vec<T>), unsealed StableModel, #[repr(transparent)] Opaque<T> with Copy-only VerifiedClone (no blanket non-Copy Clone/Eq/Ord), VerifiedClone/VerifiedEq/VerifiedOrd, SpecRule<T> (no 'static bound, open spec fn is_pure_filter() -> bool { false }, deterministic spec_error(raw: T::M) over an injective error-value Model preserving variants/payloads), Rule<T> (single authoritative refine with Self::is_pure_filter() ==> out == raw, plus accepts), sealed PureFilter<T>, Check<T> + library-owned Filter<P> adapter, sealed Implies<T, W> (full (Self, T, W) EdgeSealed + EdgeGate: Gate), Rejected<T, R> (private fields, spec_raw, into_err linked to spec_raw), and VerifiedErrorMapper<T, R>.
+    Acceptance: generic PureFilter<T> caller proves out == raw on Rule::refine, Filter<P> verifies, Rejected::into_err proves two-offset mapping (with distinct inputs sharing a length error and distinct offsets yielding distinct models), and Common DoD passes.
+  status: completed
+  depends_on:
+  - L0-01
+  assignee: antigravity://primary/1
+  evidence: 'just ci green (23 verified, 0 errors across 9 Verus profiles; AST/layer audit green; 10/10 tests; doc-build + mado green); just coverage 100% 4-axis (270/270 regions, 35/35 functions, 177/177 lines, 6/6 branches); note: cargo-mutants 27.1.0 skipped verus! macro bodies (0 mutants).'
+- id: L0-03
+  title: Implement Layer 0 Refined<T, R> carrier, accessors, weaken/try_weaken, and try_map
+  description: |-
+    IDs: VS-CORE-02, VS-CORE-03, VS-CORE-04, VS-API-02, VS-API-03, VS-VERUS-01, VS-VERUS-04 | ARC-L0-01, ARC-MIG-01.
+    Implement kernel/carrier.rs: #[verifier::reject_recursive_types(R)] #[repr(transparent)] Refined<T: StableModel, R: SpecRule<T>> with #[verifier::type_invariant], pub(crate) const fn from_proven, try_new, const fn as_inner, into_inner, weaken (forcing EdgeGate), try_weaken, try_map (with explicit #[trigger], no T: 'static), AsRef<T>, manual pass-through impls (Clone: VerifiedClone, Copy: Copy + VerifiedClone, Debug/Display/Hash/PartialEq/Eq/PartialOrd/Ord). Omit legacy from_inner/as_inner_mut and blanket TryFrom<T>. Activate Layer 0 verbatim ARCHITECTURE.md blocks in scripts/verify and retire BOOT-02 sentinel proof.
+    Acceptance: Layer 0 blocks verify verbatim with 0 errors, layout/align/niche + Send/Sync/Unpin/drop-check tests pass, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L0-02
+  assignee: antigravity://primary/1
+  evidence: just ci green (65 verified, 0 errors across 9 Verus profiles + 7 verified, 0 errors on 4 verbatim Layer-0 ARCHITECTURE.md blocks; BOOT-02 sentinel retired; AST/layer audit green; 13/13 tests; doc-build + mado green); just coverage 100% 4-axis (605/605 regions, 73/73 functions, 381/381 lines, 14/14 branches); rust-script --test scripts/verify 6/6 + test_verify_gate.py 6/6; cargo-mutants carrier.rs 9 tested (1 caught, 8 unviable, 0 missed).
+- id: L0-04
+  title: Implement core carrier Model, StableModel, VerifiedClone, and scalar VerifiedEq/VerifiedOrd impls
+  description: |-
+    IDs: VS-CORE-02, VS-CORE-04, VS-VERUS-02 | ARC-L0-01.
+    Implement per-carrier trait table in vs-core: (1) Model + StableModel + VerifiedClone for i8..=i128, u8..=u64, isize, usize, NonZeroUsize, f32, f64, char, bool, String, &str, Box<str>, Cow<str>, Duration, IpAddr, SocketAddr, Vec<T>, BTreeMap<K, V>, Option<T>, and tuples (2..=8) with propagated element bounds; (2) VerifiedEq + VerifiedOrd ONLY for carriers with faithful total order here: integers, NonZeroUsize, char, bool, Option<T>, and tuples (explicitly EXCLUDING raw f32/f64 where NaN != NaN and Ord does not exist; total float ordering uses Layer 1 NonNanCanonicalF64). String/Vec ordering laws land in L1-02/L1-03a, BTreeMap laws in L1-03b, and Duration/Net comparison laws in L1-04b (any new trusted_std comparison bridge follows SPIKE-04's audit route); external boundary carriers land in L4-05/L4-07/L4-08.
+    Acceptance: all assigned carrier impls verify under scripts/verify with 0 errors and pass Common DoD.
+  status: completed
+  depends_on:
+  - L0-03
+  assignee: antigravity://primary/1
+  evidence: just ci green (210 verified, 0 errors across 9 Verus profiles + 7 verified, 0 errors on 4 verbatim Layer-0 ARCHITECTURE.md blocks; AST/layer audit green; 19/19 tests; doc-build + mado green); just coverage 100% 4-axis (1031/1031 regions, 112/112 functions, 658/658 lines, 24/24 branches).
+- id: L1-00
+  title: Implement Layer 1 core generic composition operators, OrCompatible/PipelineCompatible, and ErrorLift
+  description: |-
+    IDs: VS-CORE-01, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-05.
+    Implement composition.rs core BEFORE primitives: And, Or (requiring VerifiedClone + OrCompatible, with blanket proved OrCompatible<T, A, B> whenever A: PureFilter<T> plus a positive Or fixture combining a pure left operand and a canonicalising right operand), All/Any (arities 2..=8), MapErr (constructing Rejected<T, R> exclusively on Err), sealed PipelineCompatible (blanket proved impl for PureFilter B), ErrorLift trait + IdLift, LiftErr, AndLift, and AllLift. Unblocks composed primitive aliases (BoundedLine, BoundedText, DurationInRange) cleanly.
+    Acceptance: verifies under scripts/verify with 0 errors, proves whole-pipeline idempotence and pure-left OrCompatible, and passes Common DoD.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/L1-00
+  git_branch: dkubb/add/l1-00-composition-core
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-00
+  evidence: commit 4becbde6174a29d6e7cd9b4fcd86b78bda291aa5; just ci green (vs-core 372 verified/0 errors across 9 profiles + 7 verified Layer-0 arch blocks + tests/verus_downstream 85 verified/0 errors; 29/29 unit tests + 7/7 doctests incl 4 compile_fail); just coverage 100% 4-axis (1502/1502 regions, 157/157 functions, 1046/1046 lines, 42/42 branches).
+- id: L1-01
+  title: Implement Layer 1 numeric rules, Not/Xor, and IndexBelow<N> with verified Fin indexing
+  description: |-
+    IDs: VS-PRIM-01, VS-CORE-01, VS-CORE-05, VS-VERUS-02, VS-VERUS-04 | ARC-L1-01, ARC-L1-05, ARC-MIG-01.
+    Implement primitive/numeric.rs (Within, AtLeast, AtMost, GreaterThan, LessThan, EqualTo, Not, Xor, aliases NotEqualTo/NonZero/Positive/Negative, Numeric including NonZeroUsize and carrier-width Gate impls rejecting Within<0,300> and GreaterThan<255> on u8, const fn try_new_* constructors) and primitive/index.rs (IndexBelow<N> with Gate N>0, const try_new, checked_add, checked_sub, verified get_from/get_mut_from using self.model() as int). Activate get_from/get_mut_from verbatim ARCHITECTURE.md block in scripts/verify. Port pure numeric/index unit tests plus tests/numeric_bounds.rs, tests/index_below.rs, and tests/cross_field_invariant.rs (numeric SchemaRule tests land in L2-02b).
+    Acceptance: verifies with 0 errors, full cargo build compile-fail tests reject invalid bounds/widths with positive controls, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-00
+  assignee: antigravity://worker/L1-01
+  git_branch: dkubb/add/l1-01-numeric-and-index-below
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-01
+  evidence: commit f24740d99f9afce85bc28e9dcd02c735ef856894; just ci green (vs-core 1030 verified/0 errors across 9 profiles + 14 verified on 6 verbatim ARCHITECTURE.md blocks incl ARC-L1-01 IndexBelow + tests/verus_downstream 85 verified/0 errors; 31/31 compile_fail + positive doctests; cross_field_invariant/index_below/numeric_bounds integration tests pass); just coverage 100% 4-axis (7626/7626 regions, 572/572 functions, 5516/5516 lines, 362/362 branches); rust-script --test scripts/verify 6/6; cargo-mutants 21 tested (9 caught, 12 unviable, 0 missed).
+- id: L1-04a
+  title: Implement Layer 1 core ClosedSet trait with single authoritative members() table
+  description: |-
+    IDs: VS-PRIM-06, VS-VERUS-02, VS-VERUS-04 | ARC-L1-04, ARC-MIG-01.
+    Implement primitive/closed_set_core.rs: ClosedSet with single authoritative members() linked pointwise to spec_members() (no diverging const MEMBERS), fallible member_at, parameterless lemma_table_wf, lemma_bijection, index_of, as_str, and verify_table helper for non-Verus hand-written impls. Activate ClosedSet verbatim ARCHITECTURE.md block in scripts/verify.
+    Acceptance: ClosedSet block verifies verbatim with 0 errors and Common DoD passes.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/L1-04a
+  git_branch: dkubb/add/l1-04a-closed-set-core
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-04a
+  evidence: commit 1cc762556b5aa1e29f277165b61f086f66628c79 (tree verified at eb62702); just ci green (vs-core 386 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks incl ARC-L1-04 ClosedSet + tests/verus_downstream 85 verified/0 errors; 40/40 unit tests); just coverage 100% 4-axis (1890/1890 regions, 209/209 functions, 1355/1355 lines, 60/60 branches); rust-script --test scripts/verify 6/6; cargo-mutants 19 tested (9 caught, 10 unviable, 0 missed).
+- id: L1-04b
+  title: Implement Layer 1 Duration, Net, and RelativePath rules with comparison laws
+  description: |-
+    IDs: VS-PRIM-05, VS-VERUS-02, VS-VERUS-04 | ARC-L1-04, ARC-MIG-01.
+    Implement primitive/duration.rs (Duration VerifiedEq/VerifiedOrd laws + DurationAtLeast/AtMost/InRange delegating cleanly with L1-00 And, verified lossless u128->(u64,u32)), primitive/net.rs (IpAddr/SocketAddr VerifiedEq/VerifiedOrd laws + NonLoopback/NonUnspecified/NonMulticast/HostPort over trusted_std octet/port views, auditing any comparison bridge in docs/verification.md), and primitive/path.rs (RelativePath preserving exact check order: empty -> char scan backslash/control/NUL byte offsets -> root checks -> left-to-right / segments accepting '.', verified with mixed fixture '/a\\b' -> Backslash{offset:2}). Port tests/relative_path.rs.
+    Acceptance: all three modules verify with 0 errors, mixed-failure and boundary tests pass, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-00
+  assignee: antigravity://worker/L1-04b
+  git_branch: dkubb/add/l1-04b-duration-net-relative-path
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-04b
+  evidence: commit b7ad3ba55886ad7d5b204c03d21900fac177d15c; just ci green (vs-core 1140 verified/0 errors across 9 profiles + 14 verified on 6 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; tests/relative_path.rs passes; zero new trusted_std bridges); just coverage 100% 4-axis (8836/8836 regions, 633/633 functions, 6266/6266 lines, 424/424 branches).
+- id: L1-06a
+  title: Implement Layer 1 macros_core (core record! targeting Layer 0 only)
+  description: |-
+    IDs: VS-SELF-04, VS-VERUS-04 | ARC-L1-06, ARC-STRAT-01.
+    Implement crates/vs-core/src/macros_core.rs providing the core record! macro expanding strictly to Layer 0 (Refined, Check, Filter, Model, StableModel) with zero references to Layer 2-4 types so Layer 2 LenBound/CharRange invoke it acyclically.
+    Acceptance: verifies with 0 errors, passes automated layer-import audit, and passes Common DoD.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/L1-06a
+  git_branch: dkubb/add/l1-06a-macros-core
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-06a
+  evidence: commit 65ae5f9ab36b281a7dd17b36f956766cb350df40; just ci green (vs-core 436 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 45/45 unit tests + 14/14 doctests incl 9 compile_fail); just coverage 100% 4-axis (2340/2340 regions, 231/231 functions, 1631/1631 lines, 64/64 branches).
+- id: L1-06b
+  title: Implement Layer 1 float_bits and unconditional pure_engines state machines
+  description: |-
+    IDs: VS-CORE-07, VS-SELF-04, VS-TCB-01, VS-TCB-02, VS-VERUS-04 | ARC-L1-06, ARC-STRAT-01.
+    Implement primitive/float_bits.rs (NonNanCanonicalF64 via u64 IEEE-754 masks, -0.0->+0.0, total VerifiedEq/VerifiedOrd over u64 bits) and primitive/pure_engines.rs (StreamingSeqBound, StreamingMapBound with distinct-key last-wins semantics, HttpUrlLenGuard 1..=2048, DateDaysBound, DateTimeTicksBound at 2_000_000_000 ticks/sec preserving sub-second + leap-second order, DecimalRangeBound).
+    Acceptance: verifies unconditionally on default features with 0 errors, passes layer-import audit, and passes Common DoD.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/L1-06b
+  git_branch: dkubb/add/l1-06b-float-bits-pure-engines
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-06b
+  evidence: commit 10ce6ef3dff22e73be539cc7f5bedea53dfa387d; just ci green (vs-core 663 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 66/66 unit tests + 16/16 doctests); just coverage 100% 4-axis (4473/4473 regions, 384/384 functions, 3348/3348 lines, 190/190 branches, zero coverage(off)).
+- id: L2-01a
+  title: Implement Layer 2 self-hosted LenBound, CharRange, and SizeProfile
+  description: |-
+    IDs: VS-SELF-01, VS-SELF-03, VS-SELF-04, VS-VERUS-04 | ARC-L2-01, ARC-L2-03, ARC-MIG-01.
+    Implement algebra/len_bound.rs and algebra/char_range.rs via Layer 1 macros_core record! (lo<=hi, panic-free Option intersection), and algebra/size_profile.rs wrapping LenBound so inverted sizing bands are unrepresentable.
+    Acceptance: verifies with 0 errors and passes Common DoD.
+  status: completed
+  depends_on:
+  - L1-06a
+  assignee: antigravity://worker/L2-01a
+  git_branch: dkubb/add/l2-01a-len-bound-char-range-size-profile
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L2-01a
+  evidence: commit 9240b728ac4892c3f95b4dd7478ea478ed9090a4; just ci green (vs-core 858 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 12 compile_fail doctests); just coverage 100% 4-axis (6776/6776 regions, 499/499 functions, 4873/4873 lines, 334/334 branches).
+- id: L3-00
+  title: 'Define #[doc(hidden)] no-op __vs_emit_serde! and __vs_emit_proptest! macro helpers in BOTH feature states'
+  description: |-
+    IDs: VS-SELF-04, VS-API-03 | ARC-STRAT-01, ARC-L3-01, ARC-L3-02.
+    Create the feature-selected helper macro dispatch module in vs-core exporting #[doc(hidden)] __vs_emit_serde! and __vs_emit_proptest! with their final call signatures as no-ops under BOTH enabled and disabled feature states (so L3-01/L3-02 pass --all-features Clippy/tests/coverage cleanly before L4-01/L4-02 replace the feature-enabled variants). Prevents consumer-side #[cfg(feature = "...")] bugs.
+    Acceptance: helper expansion test passes under both --no-default-features and --all-features, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://primary/L3-00
+  git_branch: dkubb/add/l3-00-feature-dispatch-macros
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L3-00
+  evidence: commit 23adfa9a38d0900b8fce050ebac0cdd0487ebf41; both --no-default-features and --all-features expansion tests pass; just ci green (210 verified, 0 errors across 9 Verus profiles + 7 verified Layer-0 arch blocks; AST/layer audit green; 20/20 tests); just coverage 100% 4-axis (1041/1041 regions, 113/113 functions, 664/664 lines, 24/24 branches).
+- id: L3-03
+  title: Implement Layer 3 vs-macros compile-time literal proc-macros (parsing, diagnostics, and duration! end-to-end)
+  description: |-
+    IDs: VS-ID-03, VS-VERUS-01, VS-PRIM-02, VS-PRIM-05, VS-API-04 | ARC-L3-03, ARC-MIG-01.
+    Implement crates/vs-macros/src/lib.rs on 100% stable Rust 1.99.1 (zero nightly features): duration! (closed + open-ended), date! (closed + open-ended), float_range! (closed only), decimal! (closed only), and define_pattern! (validating exact anchored \A(?:RE)\z with runtime flags/limits to catch (?x)x #tail, emitting #[doc(hidden)] RegexPattern + Pattern<Id>), resolving ::vs -> ::vs_core via proc-macro-crate. Test parsing, span diagnostics, emitted token streams, and end-to-end duration! on both facade and direct vs-core paths; end-to-end tests for date!/float_range!/decimal!/define_pattern! live in L4-04/L4-06/L4-07/L4-08.
+    Acceptance: unit token/diagnostic tests and duration! end-to-end + compile-fail (with positive controls) pass Common DoD.
+  status: completed
+  depends_on:
+  - L1-04b
+  assignee: antigravity://worker/L3-03
+  git_branch: dkubb/add/l3-03-vs-macros-literals
+  git_base_revision: c11c1ee5c9150fb607471d399b7e3eb15568c68a
+  git_head_revision: f0a1ab1eaccf658a46abe8f953bcdaa85f86d13c
+  evidence: 'Post-rebase head gate green on main (f0a1ab1eaccf658a46abe8f953bcdaa85f86d13c): just ci + just coverage (1243 verified/0 errors across 9 Verus profiles, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 9909/9909 regions, 670/670 functions, 7020/7020 lines, 454/454 branches, 0 missed); vs-macros proc-macros duration!/date!/decimal!/float_range!/define_pattern! implemented with zero Verus involvement and dual standalone+wrapped regex validation.'
+- id: SPIKE-01
+  title: 'Spike: refinement! declarative TT-matcher (nested >>) and tests/verus_downstream consumer crate'
+  description: |-
+    IDs: VS-VERUS-03, VS-VERUS-05, VS-API-03 | ARC-TC-01, ARC-L3-01.
+    Prototype (using local stub rules for And/Trim/EachChar; downstream crate scaffold is KEPT and wired into scripts/verify): prove declarative TT-matching splits nested >> closes (And<Trim<NonEmpty>, EachChar<CharEither<A, B>>>) producing a flat spec proved equivalent to the rule and exposing derived ASCII byte==char length. Scaffold tests/verus_downstream verifying consumer DomainType (Model+StableModel), record!-style Check/Filter containing DomainType, Vec<DomainType>, Opaque<CopyThirdParty> Clone, negative seal compile-fail checks (Gate, PureFilter), and negative Verus proof-bypass fixture.
+    Failure exit: if nested >> TT-matching or downstream vstd verification fails, revise docs/ARCHITECTURE.md before L3-01/L3-02 start.
+    Acceptance: tests/verus_downstream passes cargo build and cargo verus verify (N>0 verified, 0 errors), and negative controls fail.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/SPIKE-01
+  git_branch: dkubb/add/spike-01-downstream-and-tt-matcher
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-01
+  evidence: commit c5943b4ee451f166d5fe99f0bcf5fe6674bb32d4; just ci green (vs-core 210 verified/0 errors across 9 profiles + 7 verified Layer-0 arch blocks + tests/verus_downstream 85 verified/0 errors); just coverage 100% 4-axis (1041/1041 regions, 113/113 functions, 664/664 lines, 24/24 branches); standalone downstream build/clippy/test (3/3) pass; test_verify_gate.py 16/16 pass (5 type-protected seal/ctor controls, 3 two-stage proof-protected Verus controls, 1 policy-protected AST control).
+- id: BOOT-03
+  title: Port verify-gate and downstream negative controls from Python to Rust + nextest
+  description: 'IDs: VS-VERUS-04, VS-TEST-01, VS-GATE-01 | ARC-TC-01.\nReplace tests/test_verify_gate.py (and untracked tests/__pycache__) with a pure Rust integration test tests/verify_gate.rs (zero new dependencies, RAII temp dir helper, checked by cargo fmt and cargo clippy --all-targets) running all 16 verify-gate and downstream negative controls in parallel via cargo nextest. Mark subprocess fixture tests #[ignore = "verify-gate harness"] and add a just verify-gate recipe (cargo nextest run --test verify_gate --run-ignored only) plus update docs/verification.md and .github/workflows/ci.yml references.\nAcceptance: tests/test_verify_gate.py removed, just verify-gate passes all 16 tests via cargo nextest, just ci passes, and just coverage stays 100.00% on all 4 axes.'
+  status: completed
+  assignee: antigravity://worker/BOOT-03
+  depends_on:
+  - SPIKE-01
+  git_branch: dkubb/add/boot-03-rust-nextest-verify-gate
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/BOOT-03
+  evidence: commit 2b1b55946af8c236345f83c376be8ad8ae64987d; tests/test_verify_gate.py deleted and ported to pure Rust tests/verify_gate.rs (0 new deps, strict clippy clean); just verify-gate 16/16 passed via cargo nextest in parallel; just ci green (479 verified/0 errors across 9 profiles + 8 arch blocks + 85 downstream); just coverage 100% 4-axis (2618/2618 regions, 243/243 functions, 1878/1878 lines, 78/78 branches).
+- id: BOOT-04
+  title: Parallelize scripts/verify profiles, add proptest profile, and isolate just mutants target dirs
+  description: |-
+    IDs: VS-VERUS-01, VS-TEST-01, VS-GATE-01 | ARC-TC-01, ARC-TEST-01.
+    Give each VERIFY_PROFILES entry in scripts/verify its own target/verus/<profile> directory and run Verus profiles concurrently (3-4 workers) to eliminate sequential cargo-clean thrash; add explicit "proptest" profile (--no-default-features --features proptest) to VERIFY_PROFILES; update just mutants in justfile to isolate target dirs (e.g. env -u CARGO_TARGET_DIR with per-worker TMPDIR) so parallel cargo-mutants never hits Cargo 1s mtime freshness races inside worktrees.
+    Acceptance: just ci, just verify-gate, and cargo mutants --list pass 100% offline with measurably faster scripts/verify wall-clock time.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-03
+  git_branch: dkubb/add/boot-04-parallel-verify-and-mutants
+  git_base_revision: 4ebf7586ceaa71756ee8c4a583b6d0fb117b4998
+  git_head_revision: 8f4d731a164fd55f7f69559ee8cf679162eaa2a8
+  evidence: 'Post-rebase head gate green on main (8f4d731a164fd55f7f69559ee8cf679162eaa2a8): just ci + just coverage + just verify-gate (13/13 isolated parallel Verus jobs incl. new standalone proptest profile: 3126/3180 verified, 14 arch-blocks, 221 downstream default+all-features, 0 errors; 3.81x faster scripts/verify warm 77.57s / cold 158.28s vs 295.82s sequential; verify-gate 17/17 passed in 159.7s; 100.00% 4-axis coverage 22616/1382/16958/960 0 missed; isolated just mutants --list 210 mutants).'
+- id: SPIKE-02
+  title: 'Spike: End-to-end Trim<String> and AllItems<Trim<_>> deep-model verification'
+  description: |-
+    IDs: VS-CORE-01, VS-PRIM-03, VS-PRIM-04, VS-VERUS-02 | ARC-L1-02, ARC-L1-03.
+    Prototype (using local stub AllItems; proof witness is RETAINED and re-run against production Trim in L1-02 and combined Trim+AllItems in L1-05): verify a pure Verus byte/char loop Trim<String> and nested Vec<String> AllItems<Trim<NonEmpty>> proving out.model() == spec_canon(raw.model()) and carried fixed-point idempotence over deep Seq<Seq<char>> without assume_specification.
+    Failure exit: if deep-model canonicalisation fails to verify, revise docs/ARCHITECTURE.md before L1-02/L1-03a start.
+    Acceptance: named witness lemmas verify with 0 errors under scripts/verify.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/SPIKE-02
+  git_branch: dkubb/add/spike-02-trim-allitems-deep-model
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-02
+  evidence: commit ceefc9a412fa863e90119bf83048b1b0a323c87a; just ci green (vs-core 479 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 48/48 unit tests; zero assume_specification/external_body); just coverage 100% 4-axis (2618/2618 regions, 243/243 functions, 1878/1878 lines, 78/78 branches).
+- id: L1-02
+  title: Implement Layer 1 string grammar, verified transformers, string ordering laws, and Preserves*/StableUnder*
+  description: |-
+    IDs: VS-PRIM-03, VS-CORE-01, VS-CORE-04, VS-VERUS-02, VS-VERUS-03, VS-VERUS-04 | ARC-L1-02, ARC-MIG-01.
+    Implement primitive/string.rs (StrCarrier without 'static, VerifiedEq/VerifiedOrd for String/&str/Box<str>/Cow<str> auditing any needed trusted_std spec bridge in docs/verification.md, LenChars, LenBytes, NonEmpty, EachChar, FirstChar, CharPredicate retaining test(), verified scalar-range ASCII/ident/control/combinator predicates, dep-free PrintableLine/PrintableMultiline moved to Layer 1, BoundedLine/BoundedText using L1-00 And, hex feature HexChar/HexFixed*, proved RejectsTrimWhitespace, broadcast lemma_ascii_bytes_eq_chars) and transform.rs (verified Trim, owned/CoW AsciiLowercase/AsciiUppercase, concrete-carrier coherence-safe Preserves* covering library pure rules, Filter<P>, And/All, and stacked transformers with inner-rule propagation, plus proved StableUnder*). Re-run SPIKE-02 witness against production Trim and port string_validation/hex_and_normalization/transformers tests.
+    Acceptance: verifies under scripts/verify (default and --features hex), And<LenChars<3,3>, Trim<NonEmpty>> fails compilation with positive control And<Trim<NonEmpty>, LenChars<3,3>>, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-00
+  - SPIKE-02
+  assignee: antigravity://worker/L1-02
+  git_branch: dkubb/add/l1-02-string-grammar-and-transformers
+  git_base_revision: 639f749b2b90cdba52e8a674b2c39e65892b8a51
+  git_head_revision: 5eddd9515dfd779138535339aeb1f1b04f526b21
+  evidence: 'Post-rebase head gate green on main (5eddd9515dfd779138535339aeb1f1b04f526b21): just ci + just coverage (2057 verified/0 errors on default+non-hex profiles, 2100 verified/0 errors on hex+all-features, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 12622/12622 regions, 811/811 functions, 9012/9012 lines, 702/702 branches, 0 missed); string grammar, Unicode White_Space Trim, AsciiLowercase/Uppercase, Preserves*/StableUnder* traits, and hex/string/transformer integration tests verified.'
+- id: L1-03a
+  title: Implement Layer 1 Vec<T> collection rules, PushError checked mutations, Vec ordering, and CollectionLenLift
+  description: |-
+    IDs: VS-PRIM-04, VS-CORE-04, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-03, ARC-L1-05, ARC-MIG-01.
+    Implement primitive/collection.rs (no T: 'static; VerifiedEq/VerifiedOrd for Vec<T>, LenItems, AllItems, UniqueByKey<K>, Distinct, Sorted<K> dropping T from marker for Vec<&'a T>, NoneOf, AnyOf, map_items with proved StableUnderElementMap, &mut self try_push/try_extend returning PushError<P> [CapacityFull vs AllocFailed] via fallible iterator staging + overflow-safe batch.len() <= MAX - len + vec_try_reserve + vec_push_within_capacity, total first/last/split_first) plus CollectionLenLift and AndCollection alias (including E=Infallible identity case). Cross-family AllItems<Trim<_>> witness and tests/collection_validation.rs (using Numeric/Trim) run in L1-05.
+    Acceptance: verifies with 0 errors, borrowed Vec<&'a str> and AndCollection<LenItems, AllItems> compile/verify with local/Collection rules, overflow/allocator-failure receiver preservation tests pass, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-00
+  - SPIKE-02
+  assignee: antigravity://worker/L1-03a
+  git_branch: dkubb/add/l1-03a-vec-collections-push-error
+  git_base_revision: 043ac2e7d72b3cb48f73b95e0dee9ac2495fd573
+  git_head_revision: 09985734ad507a44b733a96a942275efd10b6976
+  evidence: 'Post-rebase head gate green on main (09985734ad507a44b733a96a942275efd10b6976): just ci + just coverage (1368 verified/0 errors across 9 Verus profiles, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 11399/11399 regions, 731/731 functions, 8088/8088 lines, 534/534 branches, 0 missed); Vec<T> collection rules, PushError unwind-safe try_push/try_extend, VerifiedEq/VerifiedOrd, CollectionLenLift, and collection_unwind tests verified.'
+- id: L2-03
+  title: Implement Layer 2 self-hosted ClosedSetError and TotalMap
+  description: |-
+    IDs: VS-SELF-03, VS-PRIM-06, VS-CORE-05, VS-VERUS-04 | ARC-L2-03, ARC-MIG-01.
+    Implement algebra/closed_set_error.rs (Refined<String, LenChars<0, 64>> with verified UTF-8-safe char-prefix truncation) and algebra/total_map.rs (verified cardinality invariant, O(1) verified get/Index, members()-scanning try_get defending specifically against faulty index_of with documented members()/PartialEq obligations, single-pass bounded try_new, from_fn, map, zip, pointwise PartialOrd). Test with a handwritten ClosedSet (tests/closed_set.rs and tests/total_map.rs use closed_set! and port in L3-02).
+    Acceptance: verifies with 0 errors, tests duplicate/missing/faulty-index_of behavior with handwritten ClosedSet, and passes Common DoD.
+  status: completed
+  depends_on:
+  - L1-02
+  - L1-04a
+  git_branch: dkubb/add/l2-03-closed-set-error-total-map
+  git_base_revision: 14dbac0170776091ce5cda37f89ad085902fd1f2
+  git_head_revision: 1ca8f0b0e3fd2b43448808b5f43ab6c42b2f6e3f
+  evidence: 'Post-rebase head gate green on main (1ca8f0b0e3fd2b43448808b5f43ab6c42b2f6e3f): just ci + just coverage (2347 verified/0 errors default+non-hex, 2390 verified/0 errors hex+all-features, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 14913/14913 regions, 926/926 functions, 11046/11046 lines, 742/742 branches, 0 missed); self-hosted ClosedSetError (repr-transparent over LenChars<0,64> + RuleMarker) and TotalMap (type_invariant cardinality, O(1) get/Index, members()-scanning try_get, bounded try_new, pointwise PartialOrd, cargo-mutants 67 tested/0 missed).'
+- id: SPIKE-03
+  title: 'Spike: CharSet surrogate-gap, opaque BranchList recursive Schema, and SchemaRule exactness'
+  description: |-
+    IDs: VS-SELF-01, VS-SELF-02, VS-SCH-01 | ARC-L2-01, ARC-L2-02.
+    Prototype (throwaway spike proving Layer 2 architecture): verify char_succ (U+D7FF/U+E000 merge + U+10FFFF overlap rejection), CharSet exactness/confluence, opaque recursive BranchList (len>=2, sorted, flat by BranchKind), and one concrete SchemaRule::lemma_schema_exact proof over SchemaValue with named overlap, disjoint, and Schema::Empty witnesses.
+    Failure exit: if recursive BranchList or exactness proof hits a Verus restriction, revise docs/ARCHITECTURE.md before L2-01b/L2-02a start.
+    Acceptance: all named witnesses verify with 0 errors under scripts/verify.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/SPIKE-03
+  git_branch: dkubb/add/spike-03-charset-branchlist-schema
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-03
+  evidence: commit 1842cc434239297657e6af10ea604fef6a7d0ce9; just ci green (vs-core 756 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; 72/72 unit tests; minimal audited trusted_std::char_from_u32 documented in docs/verification.md); just coverage 100% 4-axis (5577/5577 regions, 435/435 functions, 4182/4182 lines, 288/288 branches).
+- id: L2-01b
+  title: Implement Layer 2 self-hosted surrogate-aware CharSet
+  description: |-
+    IDs: VS-SELF-01, VS-SELF-04, VS-VERUS-04 | ARC-L2-01.
+    Implement algebra/char_set.rs over Layer 1 Refined<Vec<CharRange>, ...> with Unicode scalar successor char_succ separation (Some(s) && s < next_lo merging U+D7FF/U+E000 and rejecting U+10FFFF overlap), proved exact/canonical/confluent union/intersection/difference, and panic-free complement_sample.
+    Acceptance: verifies with 0 errors, passes surrogate-gap and char::MAX overlap tests, and passes Common DoD.
+  status: completed
+  depends_on:
+  - SPIKE-03
+  - L1-03a
+  - L2-01a
+  git_branch: dkubb/add/l2-01b-self-hosted-charset
+  git_base_revision: db7b7b78dce50f18d80113319b6cf8c9411c3996
+  git_head_revision: b75c8b1864ac522f31a25f037d83d8ecdcfdce41
+  evidence: 'Post-rebase head gate green on main (b75c8b1864ac522f31a25f037d83d8ecdcfdce41): just ci + just coverage (2280 verified/0 errors default+non-hex, 2323 verified/0 errors hex+all-features, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 13674/13674 regions, 845/845 functions, 9779/9779 lines, 698/698 branches, 0 missed); self-hosted CharSet over Refined<Vec<CharRange>, CanonicalCharRanges> (MAX_CHAR_SET_RANGES=556_032), surrogate-aware char_succ/char_pred, exact/canonical/confluent set algebra, deterministic least-non-member complement_sample, cargo-mutants 0 missed.'
+- id: L2-02a
+  title: Implement Layer 2 sealed regime-typed canonical Schema engine, BranchList, and LabelSet
+  description: |-
+    IDs: VS-SELF-02, VS-SCH-01, VS-VERUS-02, VS-VERUS-04 | ARC-L2-02, ARC-MIG-01.
+    Implement algebra/schema.rs: sealed IntInterval/FloatInterval (I_repr = empty, using Layer 1 NonNanCanonicalF64), canonical Schema::Empty (total panic-free intersection), opaque BranchList (BranchKind, len>=2, sorted, distinct, flat), opaque LabelSet (len>=1, sorted, distinct), fallible Schema::try_interval, borrowed SchemaView, human-readable Display, sound canonical Eq/Ord, SchemaValue, SchemaRule trait, SchemaInterval, SchemaChar, and admitted_set! residual reporting. Activate SchemaRule verbatim ARCHITECTURE.md block locally in scripts/verify (the full all-7-blocks assertion runs downstream in L4-02 once L1-01, L1-04a, and L2-02a have all joined).
+    Acceptance: SchemaRule block verifies verbatim with 0 errors, human-readable Display and canonical Eq/Ord tests pass, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-06b
+  - L2-01b
+  git_branch: dkubb/add/l2-02a-schema-engine
+  git_base_revision: 180ecde4bbc74e0f75c0ff46454eb351eed6be4d
+  git_head_revision: 5a319e188730cc124e8221767313b584f64be6bc
+  evidence: "Post-rebase head gate green on main (5a319e188730cc124e8221767313b584f64be6bc): just coverage + just ci + just verify-gate (verification results:: 14 verified, 0 errors\r;verification results:: 169 verified, 0 errors\r;verification results:: 2805 verified, 0 errors\r;verification results:: 2848 verified, 0 errors\r; verify-gate 17/17 passed, coverage TOTAL 20720 0 100.00% 1240 0 100.00% 15454 0 100.00% 928 0 100.00%\r); sealed regime-typed canonical Schema engine (algebra/schema.rs), IntInterval/FloatInterval/LabelSet/BranchList/SchemaView/Display/Eq/Ord/SchemaRule/admitted_set!, all 7/7 verbatim ARCHITECTURE.md blocks active and verified, spike03_witnesses.rs retired, cargo-mutants 116 tested/0 missed."
+- id: L3-02
+  title: Implement Layer 3 dual-target record!, closed_set!, deserialize_rule!, and serialize_flat!
+  description: |-
+    IDs: VS-CORE-06, VS-VERUS-03, VS-VERUS-04, VS-PRIM-06, VS-API-03 | ARC-L3-02, ARC-MIG-01.
+    Implement crates/vs-core/src/macros/record_closed_set.rs (separate file from L3-01 for parallel work): full record! (Check+Filter+Model+StableModel, pure single-source form + split exec_rule/spec_rule/proof_equiv escape hatch, __vs_emit_* dispatch), closed_set! (enum + Model/StableModel + members()/member_at() + schema() via L2-02a LabelSet/Schema + declaration-time const _: () = assert!(...) without Gate axiom + Z3 lemma_table_wf/lemma_bijection + ClosedSetError + FromStr/TryFrom/Display + __vs_emit_* dispatch), deserialize_rule!, and verbatim serialize_flat!. Port non-serde tests/closed_set.rs and tests/total_map.rs plus dedicated record! cross-field invariant unit/downstream tests.
+    Acceptance: verifies in vs-core and tests/verus_downstream with 0 errors, checks closed_set! parse/format/schema and record! cross-field invariants, and passes Common DoD.
+  status: completed
+  depends_on:
+  - SPIKE-01
+  - L2-02a
+  - L2-03
+  - L3-00
+  git_branch: dkubb/add/l3-02-record-closed-set-macros
+  git_base_revision: 7d8043451b2143fbbcdb4747becfe9b12806e7e2
+  git_head_revision: c9477defcd7de6de392ca2f787f18603d665a6be
+  evidence: "Post-rebase head gate green on main (c9477defcd7de6de392ca2f787f18603d665a6be): just coverage + just ci + just verify-gate (verification results:: 14 verified, 0 errors\r;verification results:: 221 verified, 0 errors\r;verification results:: 2875 verified, 0 errors\r;verification results:: 2918 verified, 0 errors\r; verify-gate 17/17 passed, coverage TOTAL 21420 0 100.00% 1284 0 100.00% 15913 0 100.00% 950 0 100.00%\r); dual-target record! (pure + split exec_rule/spec_rule/proof_equiv), closed_set! (zero-Gate const assert + Z3 lemma_table_wf/lemma_bijection + schema() + ClosedSetError + TotalMap), deserialize_rule!, verbatim serialize_flat!, non-serde closed_set/total_map/record_macro tests, and downstream Verus witnesses."
+- id: SPIKE-04
+  title: 'Spike: BTreeMap owned-entry canonicalisation and VerifiedOrd proofs under vstd (alloc)'
+  description: |-
+    IDs: VS-PRIM-04, VS-VERUS-02 | ARC-L1-03.
+    Prototype (spike resolving Verus's unsupported BTreeMap::into_iter()): prove an owned-map traversal witness for AllValues that preserves the key set, canonicalises values, and returns the exact first failing sorted-order index without adding a Clone bound on K or V (either via a verified traversal or an explicitly audited minimal trusted_std bridge added to docs/verification.md).
+    Failure exit: if an additional trusted_std bridge is required, document and audit it in docs/ARCHITECTURE.md and docs/verification.md before L1-03b starts.
+    Acceptance: named owned-map canonicalisation and first-failing-index witnesses verify with 0 errors under scripts/verify.
+  status: completed
+  depends_on:
+  - L0-04
+  assignee: antigravity://worker/SPIKE-04
+  git_branch: dkubb/add/spike-04-btreemap-owned-traversal
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/SPIKE-04
+  evidence: commit 694ae280a6772ca29ef204d6bb59657047c5cffd; just ci green (vs-core 793 verified/0 errors across 9 profiles + 8 verified on 5 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; minimal 1-line audited trusted_std::btree_map_pop_first documented in docs/ARCHITECTURE.md and docs/verification.md; zero Clone bounds on K/V); just coverage 100% 4-axis (5921/5921 regions, 452/452 functions, 4404/4404 lines, 298/298 branches).
+- id: L1-03b
+  title: Implement Layer 1 BTreeMap rules, map VerifiedOrd laws, and Map*Lift heterogeneous composition aliases
+  description: |-
+    IDs: VS-PRIM-04, VS-CORE-04, VS-API-01, VS-VERUS-02, VS-VERUS-04 | ARC-L1-03, ARC-L1-05.
+    Implement primitive/map.rs (BTreeMap VerifiedEq/VerifiedOrd laws, LenEntries, AllKeys<R: PureFilter<K>>, AllValues<R> using SPIKE-04's verified owned-map traversal and VerifiedOrd) plus MapLenLift/MapKeyLift/MapValLift and AllMap alias (including Infallible identity cases).
+    Acceptance: verifies with 0 errors, AllMap<(LenEntries, AllKeys, AllValues)> compiles/verifies, sorted-order first-failing-index tests pass, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-00
+  - SPIKE-04
+  assignee: antigravity://worker/L1-03b
+  git_branch: dkubb/add/l1-03b-btreemap-rules-and-lifts
+  git_worktree_path: /Users/dkubb/workspace/dkubb/whittle-wt/L1-03b
+  evidence: commit 97446387430707d58604576a69113a14cb9e7ea7; just ci green (vs-core 1243 verified/0 errors across 9 profiles + 14 verified on 6 verbatim ARCHITECTURE.md blocks + tests/verus_downstream 85 verified/0 errors; spike04_witnesses retired; compile_fail,E0080 pinned on LenEntries<5,2>); just coverage 100% 4-axis (9909/9909 regions, 670/670 functions, 7020/7020 lines, 454/454 branches).
+- id: L1-05
+  title: Implement Layer 1 sealed Implies edges, single-sided And weakening, and cross-family composition tests
+  description: |-
+    IDs: VS-API-02, VS-VERUS-02, VS-VERUS-04 | ARC-L1-05.
+    Implement implies.rs: sealed Implies<T, W> edges for numeric range narrowings, cross-shape numeric narrowings (GreaterThan->AtLeast, LessThan->AtMost enforcing target carrier-width + const-stable match B.checked_sub(1) EdgeGate), string/collection/map length narrowings, LenChars/LenBytes -> NonEmpty, AllItems<R> -> AllItems<W>, pure And congruence, unconditional project_left (via PipelineCompatible) and project_right, plus weaken_left and weaken_right. Re-run SPIKE-02's production AllItems<Trim<_>> witness and port cross-family tests/collection_validation.rs, tests/composition_and.rs, and tests/composition_or.rs.
+    Acceptance: verifies with 0 errors, production AllItems<Trim<_>> witness verifies, full cargo build compile-fail tests reject invalid edge bounds/widths with positive controls, and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-01
+  - L1-02
+  - L1-03a
+  - L1-03b
+  git_branch: dkubb/add/l1-05-implies-and-cross-family
+  git_base_revision: f8f80faf0330c5472c31e41c00900f914a28066a
+  git_head_revision: e56af782cb4b2c2610e89444d887b59e9696fd00
+  evidence: 'Post-rebase head gate green on main (e56af782cb4b2c2610e89444d887b59e9696fd00): just ci + just coverage (2231 verified/0 errors default+non-hex, 2274 verified/0 errors hex+all-features, 14 active ARCHITECTURE.md blocks verified, 85 downstream verified, 100.00% 4-axis coverage 13009/13009 regions, 819/819 functions, 9118/9118 lines, 688/688 branches, 0 missed); implies.rs sealed Implies edges, 22 EdgeGates, project_left/project_right/weaken_left/weaken_right, production AllItems<Trim<_>> witness (retiring spike02_witnesses.rs), and cross-family integration tests verified.'
+- id: L2-02b
+  title: Prove SchemaRule::lemma_schema_exact for all Layer 1 structural rules
+  description: |-
+    IDs: VS-SCH-01, VS-VERUS-02, VS-VERUS-04 | ARC-L2-02.
+    Implement SchemaRule with proved lemma_schema_exact (denotes(val) <==> spec_carried(val)) for all Layer 1 structural rules: numeric bounds (including ported inline numeric SchemaRule tests), Not/Xor via SchemaInterval, string grammar and char predicates via SchemaChar, collection rules, pure compositions (And/Or/All/Any/LiftErr/AndLift/AllLift), and canonicalising string transformers. Document absent/frozen families (Net, IndexBelow, opaque rules).
+    Acceptance: every Layer 1 SchemaRule exactness proof passes scripts/verify with 0 errors and Common DoD passes.
+  status: completed
+  depends_on:
+  - L1-05
+  - L2-02a
+  git_branch: dkubb/add/l2-02b-schema-exactness-proofs
+  git_base_revision: 1051dc4bda49e844f30f646befcf9bd78434d9d8
+  git_head_revision: 41d9f938309c05d13ce3bb34b35f1e2c4065644e
+  evidence: "Post-rebase head gate green on main (41d9f938309c05d13ce3bb34b35f1e2c4065644e): just coverage + just ci (verification results:: 14 verified, 0 errors\r;verification results:: 221 verified, 0 errors\r;verification results:: 3126 verified, 0 errors\r;verification results:: 3180 verified, 0 errors\r; coverage TOTAL 22616 0 100.00% 1382 0 100.00% 16958 0 100.00% 960 0 100.00%\r); SchemaRule::lemma_schema_exact proved across all Layer 1 structural rules (numeric, Not/Xor, Duration, 18 CharPredicates, string grammar, collections, pure compositions, Trim/AsciiLowercase/AsciiUppercase), SchemaValue::spec_in_domain, total SchemaChar -> Option<CharSet>, synced ARC-L2-02 ARCHITECTURE.md block, absent/opaque families documented."
+- id: L3-01
+  title: Implement Layer 3 dual-target refinement! macro with flat Verus specs, dead-arm proofs, and weaken bridges
+  description: |-
+    IDs: VS-ID-03, VS-CORE-02, VS-CORE-05, VS-VERUS-03, VS-VERUS-04, VS-VERUS-05, VS-API-02, VS-API-03 | ARC-L3-01.
+    Implement crates/vs-core/src/macros/refinement.rs: simple and error-block refinement! emitting Model + StableModel, two-tier flat declarative TT-matched (handling nested >>) vs trait-projected Verus specs, pure spec-level broadcast derived lemmas, biconditional try_new, Rejected::into_err VerifiedErrorMapper with Z3-proved dead unreachable arms (rejecting _), from_refined, cross-module weaken => TargetType and try_weaken => TargetType, AsRef, concrete TryFrom, opt-in Display, optional const try_new, hygienic vstd imports, and __vs_emit_serde!/__vs_emit_proptest! dispatch. Add VS-ID-03 adoption fixture comparing refinement! LOC against a hand-written equivalent and using an external named type without naming its rule. Port non-serde flat_domain_error/transformer_newtype/smart_constructor_newtype tests.
+    Acceptance: verifies inside vs-core and tests/verus_downstream (including dead-arm negative proof test and cross-module weaken) under default and --all-features with 0 errors, and Common DoD passes.
+  status: completed
+  depends_on:
+  - SPIKE-01
+  - L1-05
+  - L3-00
+  git_branch: dkubb/add/l3-01-refinement-macro
+  git_base_revision: 55a532fb98de4abbc4b0136201a2a86905490c53
+  git_head_revision: 86aff0a5c50dcef95a09fc870029743014ff0383
+  evidence: "Post-rebase head gate green on main (86aff0a5c50dcef95a09fc870029743014ff0383): just ci + just coverage + just verify-gate (2570 verified/0 errors default+non-hex, 2613 verified/0 errors hex+all-features, 14 active ARCHITECTURE.md blocks verified, 169 downstream verified on both default and all-features, verify-gate 17/17 passed including two-stage dead-arm negative proof control, coverage TOTAL 15581 0 100.00% 975 0 100.00% 11486 0 100.00% 746 0 100.00%\r); dual-target refinement! macro, 5-phase CPS TT-matcher, dead-arm Z3 discharge, cross-module weaken/try_weaken, VS-ID-03 adoption fixture, and non-serde integration suites."
+- id: L4-01
+  title: Implement Layer 4 serde integration, verified streaming adapters, and enabled __vs_emit_serde!
+  description: |-
+    IDs: VS-CORE-06, VS-CORE-07, VS-TCB-01, VS-TCB-02 | ARC-L4-01.
+    Implement boundary/serde.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): DeserializeRule<'de, T> (including Filter<P> impl and parse_then_refine), thin SeqAccess/MapAccess adapters driven by Layer 1 StreamingSeqBound and StreamingMapBound (leading-operand streaming forwarding on And/All/AndLift/AllLift; LenEntries last-wins distinct-key count vs TotalMap hard duplicate rejection), transparent Serialize + Opaque<T> serde forwarding, and enabled __vs_emit_serde! helpers replacing L3-00 no-op. Port macro-free serde fixtures (Refined round-trip/rejection per Layer 1-2 family, LenEntries duplicate/drain/precedence, TotalMap/ClosedSet serde via handwritten ClosedSet, tests/index_below_serde.rs); macro-using serde tests run in L4-03.
+    Acceptance: passes scripts/verify --features serde, all macro-free serde round-trip/rejection/streaming fixtures, and Common DoD.
+  status: completed
+  depends_on:
+  - L1-04b
+  - L1-05
+  - L1-06b
+  - L2-03
+  - L3-00
+  git_branch: dkubb/add/l4-01-serde-boundary
+  git_base_revision: c317901450930cfe8f848893cd88701a9d29c7d6
+  git_head_revision: 7ca65da655b0525d0335203a40d807fbfca8e162
+  evidence: "Post-rebase head gate green on main (7ca65da655b0525d0335203a40d807fbfca8e162): just coverage + just ci (verification results:: 14 verified, 0 errors\r;verification results:: 169 verified, 0 errors\r;verification results:: 2590 verified, 0 errors\r;verification results:: 2633 verified, 0 errors\r; coverage TOTAL 16599 0 100.00% 1097 0 100.00% 12380 0 100.00% 760 0 100.00%\r); boundary/serde.rs covering all Layer 1-2 families with zero Refined::from_proven in Layer 4, verified StreamingSeqBound/StreamingMapBound adapters, enabled __vs_emit_serde! (including 3-arg and 4-arg error-block refinement!, record, record_fields, closed_set), cargo-mutants 72 tested/0 missed/0 timeouts, index_below_serde + serde_boundary fixtures."
+- id: L4-02
+  title: Implement Layer 4 proptest integration, ArbitraryCheck, testing oracles, and enabled __vs_emit_proptest!
+  description: |-
+    IDs: VS-SCH-02, VS-TCB-01, VS-TEST-01 | ARC-L4-01, ARC-TEST-01, ARC-MIG-01.
+    Implement boundary/proptest.rs covering every Layer 1-2 family (numeric, index, string, collection, map, duration, net, path, closed_set, total_map): ArbitraryRule for inhabited primitives, edge-biased numeric/index, profiled_refined/SizeProfile, opt-in ArbitraryCheck<T> forwarding to Filter<P>, PureFilter-gated cross-filtered conjunctions failing loudly on empty intersections, ClosedSet admissible/reject generators, TotalMap generators, enabled __vs_emit_proptest! helpers replacing L3-00 no-op, and testing.rs (prop_total, prop_image_refines, boundary matrices, schema cross-check oracles). Port macro-free proptest fixtures (tests/property_harness.rs, serde-free IndexBelow proptest fixture, TotalMap/ClosedSet proptest via handwritten ClosedSet; serde-using tests/index_below_proptest.rs ports in L4-03a). Confirm all 7 verbatim ARCHITECTURE.md blocks (already active since L2-02a) remain verified.
+    Acceptance: verifies --features proptest, all 7 ARCHITECTURE.md blocks verify with 0 errors, exercises inadmissible-generator panic, uninhabited-primitive failure, and opaque custom rule with manual strategy, and passes Common DoD.
+  status: completed
+  depends_on:
+  - L1-04b
+  - L2-02b
+  - L2-03
+  - L3-00
+  git_branch: dkubb/add/l4-02-proptest-boundary
+  git_base_revision: db9b7dcecb829bf894283689f62b5a7198e7fabf
+  git_head_revision: 27b031337b1fe2f71839ccff0678853f5e9f7eb4
+  evidence: "Post-rebase head gate green on main (27b031337b1fe2f71839ccff0678853f5e9f7eb4): just coverage + just ci + just verify-gate (13/13 parallel Verus profiles incl. standalone proptest: 3126/3180 verified, 14 arch-blocks, 221 downstream default+all-features, 0 errors; verify-gate 17/17 passed; coverage TOTAL 25874 0 100.00% 1734 0 100.00% 19227 0 100.00% 1152 0 100.00%\r); boundary/proptest.rs, boundary/testing.rs, enabled __vs_emit_proptest!, zero Refined::from_proven in Layer 4, cargo-mutants 0 missed across 772 mutants."
+- id: L4-03a
+  title: Port workspace Layer 3 macro + Layer 4 serde/proptest integration tests
+  description: |-
+    IDs: VS-ID-03, VS-CORE-06, VS-API-03, VS-SCH-02 | ARC-L3-01, ARC-L3-02, ARC-L4-01, ARC-TEST-01.
+    Verify combined end-to-end macro expansions with serde and proptest enabled in workspace integration suites: refinement! DomainType embedded inside record!, external named domain type constructed/borrowed/formatted/deserialized without naming its rule, flat record serde rejecting unknown/duplicate/missing fields, record! filtered Arbitrary, and closed_set! serde/proptest (porting tests/serde_roundtrip.rs, tests/index_below_proptest.rs, tests/closed_set_serde.rs, tests/total_map_serde.rs, tests/total_map_proptest.rs, tests/serialize_flat.rs; all-family tests/proptest_arbitrary.rs ports in GATE-01a).
+    Acceptance: all ported macro+serde/proptest integration suites pass cargo test --workspace --all-features and Common DoD passes.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-04
+  - L3-01
+  - L3-02
+  - L4-01
+  - L4-02
+  git_branch: dkubb/add/l4-03a-macro-serde-proptest-tests
+  git_base_revision: 4b0a3ecfcfefd2b54dbcb5ce498babcd9450ff65
+  git_head_revision: 1498ad02d405507ff05094d207e7f0a65153e44a
+  evidence: "Post-rebase head gate green on main (1498ad02d405507ff05094d207e7f0a65153e44a): just coverage + just ci (13/13 parallel Verus profiles, 0 errors; 545 nextest tests across 39 binaries; coverage TOTAL 26989 0 100.00% 1817 0 100.00% 19871 0 100.00% 1174 0 100.00%\r); ported 64 macro+serde/proptest integration tests across serde_roundtrip, index_below_proptest, closed_set_serde, total_map_serde, total_map_proptest, and serialize_flat."
+- id: L4-03b
+  title: Verify tests/verus_downstream with vs/serde and vs/proptest and zero mirrored features
+  description: |-
+    IDs: VS-ID-03, VS-CORE-06, VS-API-03, VS-SCH-02 | ARC-L3-01, ARC-L3-02, ARC-L4-01, ARC-STRAT-01.
+    Exercise refinement!, record!, and closed_set! inside tests/verus_downstream with vs/serde and vs/proptest enabled and ZERO mirrored Cargo features in the consumer crate, proving feature-selected __vs_emit_serde! and __vs_emit_proptest! dispatch cleanly across crate boundaries.
+    Acceptance: tests/verus_downstream passes cargo test, cargo verus verify (default and all-features), just verify-gate, and Common DoD.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-04
+  - L3-01
+  - L3-02
+  - L4-01
+  - L4-02
+  git_branch: dkubb/add/l4-03b-downstream-serde-proptest
+  git_base_revision: fe2bfcf86d7c535d61e5371486b8d0a4fcb4ab0d
+  git_head_revision: be1ebdf03e1876f4ea94b5a3b4fed3addd1ffaa6
+  evidence: 'Post-rebase head gate green on main (be1ebdf03e1876f4ea94b5a3b4fed3addd1ffaa6): just ci + just coverage + just verify-gate (13/13 parallel Verus profiles: 3126/3180 vs-core, 14 arch-blocks, 241 verus_downstream default+all-features, 0 errors; verify-gate 18/18 passed incl. mechanical zero-mirrored-features cargo metadata + runtime serde/proptest checks; 100.00% 4-axis coverage 25874/1734/19227/1152 0 missed).'
+- id: L4-04
+  title: Implement Layer 4 Float rules, schema, codecs, proptest, and float_range! end-to-end
+  description: |-
+    IDs: VS-CORE-06, VS-PRIM-02, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
+    Implement boundary/float.rs: NotNan, NotInfinite (total-order/bit round-trip docs & binary fixture), Finite (JSON round-trip with serde_json/float_roundtrip and precision-sensitive f64 fixtures), InClosedRange (reusing Layer 1 float_bits + i128 cross-mult Gate), SchemaRule + boundary cross-checks, ArbitraryRule, end-to-end float_range! tests (admit/reject/compile-fail with positive controls on both vs and vs-core paths), and dedicated Float TCB section in docs/verification.md. Port tests/float_rules.rs.
+    Acceptance: passes scripts/verify (default + serde + proptest + literals) and Common DoD.
+  status: completed
+  depends_on:
+  - L3-03
+  - L4-01
+  - L4-02
+  - BOOT-04
+  git_branch: dkubb/add/l4-04-float-boundary
+  git_base_revision: 2af9ed07aee8664dafa7a8d83db8bdb0029bfa66
+  git_head_revision: 7307fff5e159c8e187b5306748b5d54e6a44bdea
+  evidence: "Post-rebase head gate green on main (7307fff5e159c8e187b5306748b5d54e6a44bdea): just coverage + just ci + just verify-gate (13/13 parallel Verus profiles: 3291 verified on all-features, 14 arch-blocks, 243 downstream all-features, 0 errors; verify-gate 18/18 passed; 581 nextest tests across 40 binaries; coverage TOTAL 27300 0 100.00% 1867 0 100.00% 20155 0 100.00% 1198 0 100.00%\r); boundary/float.rs NotNan/NotInfinite/Finite/InClosedRange + Implies + SchemaRule + serde + constructive proptest + float_range! end-to-end, cargo-mutants 129 tested/0 missed."
+- id: L4-05
+  title: Implement Layer 4 HttpUrl carrier, request-URL policy, verified caps, codecs, and proptest
+  description: |-
+    IDs: VS-CORE-06, VS-CORE-07, VS-PRIM-05, VS-SCH-02, VS-TCB-01, VS-TCB-02 | ARC-L4-02.
+    Implement boundary/url.rs (feature url): Model/StableModel for url::Url, HttpUrl with full request-URL policy (http/https scheme, required host, no userinfo, no fragment, ParseError::EmptyHost -> MissingHost precedence), raw ingress and post-parse canonical carried length caps delegating to Layer 1 HttpUrlLenGuard across parse/try_new/serde, no SchemaRule, ArbitraryRule, and dedicated HttpUrl TCB section in docs/verification.md. Port tests/http_url*.rs.
+    Acceptance: passes scripts/verify --features url,serde,proptest, tests every policy rejection + expansion-over-cap round-trip, and passes Common DoD.
+  status: completed
+  depends_on:
+  - L4-01
+  - L4-02
+  - BOOT-04
+  git_branch: dkubb/add/l4-05-http-url-boundary
+  git_base_revision: cda6c6684afcec7939d45c52925476758efe71e9
+  git_head_revision: 8943078efc5127a6282e759c6b7d3d8d299c6be2
+  evidence: "Post-rebase head gate green on main (8943078efc5127a6282e759c6b7d3d8d299c6be2): just coverage + just ci (13/13 parallel Verus profiles: 3135 verified on url, 3189 on all-features, 14 arch-blocks, 241 verus_downstream, 0 errors; coverage TOTAL 26559 0 100.00% 1789 0 100.00% 19611 0 100.00% 1166 0 100.00%\r); boundary/url.rs HttpUrl request-URL policy, verified HttpUrlLenGuard raw+canonical caps, zero-copy serde, proptest, zero Refined::from_proven in Layer 4, cargo-mutants 14 caught/0 missed under --cap-lints=allow."
+- id: L4-06
+  title: Implement Layer 4 Pattern<P> rule, fallible compilation, TCB schema, and define_pattern! end-to-end
+  description: |-
+    IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01, VS-TCB-02 | ARC-L4-02, ARC-MIG-01.
+    Implement boundary/pattern.rs (feature regex): Pattern<P: RegexPattern> on 100% stable 1.99.1, whole-string \A(?:RE)\z semantics, keyed OnceLock cache, fallible PatternError::InvalidPattern (never panicking on malformed handwritten RegexPattern), TCB SchemaView::Regex documented as uninterpreted in dedicated Pattern TCB section of docs/verification.md, uninhabited-regex (\b\B) generation handling, and end-to-end define_pattern! tests (both vs and vs-core paths, (?x)x #tail compile-fail with positive control, plus runtime malformed handwritten RegexPattern test). Port tests/pattern_macro.rs.
+    Acceptance: passes scripts/verify --features regex,serde,proptest and Common DoD.
+  status: completed
+  depends_on:
+  - L3-03
+  - L4-01
+  - L4-02
+  - BOOT-04
+  git_branch: dkubb/add/l4-06-pattern-boundary
+  git_base_revision: b53ea27c7c1e5f7fa29c5b652abb71caadc37d0a
+  git_head_revision: d3118e676dc134f4cc312de24b0c2d8f6e419a48
+  evidence: "Post-rebase head gate green on main (d3118e676dc134f4cc312de24b0c2d8f6e419a48): just coverage + just ci (13/13 parallel Verus profiles: 3139 verified on regex,literals, 3202 on all-features, 14 arch-blocks, 241 verus_downstream, 0 errors; coverage TOTAL 26979 0 100.00% 1816 0 100.00% 19855 0 100.00% 1174 0 100.00%\r); boundary/pattern.rs Pattern<P>, dual standalone+anchored fallible compilation, keyed OnceLock cache, SchemaView::Regex TCB section, define_pattern! end-to-end, cargo-mutants 9 caught/9 type-unviable/0 missed under --cap-lints warn."
+- id: L4-07a
+  title: Implement Layer 4 Date rules, schema, codecs, proptest, and date! end-to-end
+  description: |-
+    IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
+    Implement boundary/date.rs (feature chrono): Model/StableModel for NaiveDate, DateAtLeast/AtMost/InRange delegating to Layer 1 DateDaysBound, SchemaRule + boundary cross-checks, serde/proptest impls, end-to-end date! tests (closed + open-ended on vs and vs-core paths with positive controls), and Date TCB section in docs/verification.md.
+    Acceptance: passes scripts/verify --features chrono,serde,proptest,literals and Common DoD.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-04
+  - L3-03
+  - L4-01
+  - L4-02
+  git_branch: dkubb/add/l4-07a-date-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-07a
+  git_base_revision: 1c9eee3fd8130c2205e3aa6f9041fb0876c04bc3
+  git_head_revision: dc7677b6f36df8ee299aaf460be8824baf8686f0
+- id: L4-07b
+  title: Implement Layer 4 DateTime<Utc> rules, sub-second/leap-second tick schema, codecs, and proptest
+  description: |-
+    IDs: VS-CORE-06, VS-PRIM-05, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
+    Implement boundary/datetime.rs (feature chrono): Model/StableModel for DateTime<Utc>, DateTimeAtLeast/AtMost/InRange delegating to Layer 1 DateTimeTicksBound (2_000_000_000 ticks/sec preserving sub-second and leap-second ordering against whole-second bounds), SchemaRule + sub-second/leap-second boundary cross-checks, serde/proptest impls, and DateTime TCB section in docs/verification.md.
+    Acceptance: passes scripts/verify --features chrono,serde,proptest and Common DoD.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - BOOT-04
+  - L4-01
+  - L4-02
+  git_branch: dkubb/add/l4-07b-datetime-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-07b
+  git_base_revision: 1b7a12ac9cdeca83a154582b39642942a287e81b
+  git_head_revision: 33cb21da6bcf507adc531d9150d9436b1ec6978a
+- id: L4-08
+  title: Implement Layer 4 Decimal rules, schema, codecs, proptest, and decimal! end-to-end
+  description: |-
+    IDs: VS-CORE-06, VS-PRIM-02, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02.
+    Implement boundary/decimal.rs (feature decimal): Model/StableModel for rust_decimal::Decimal, all four rules (DecimalPositive, DecimalScale, DecimalPrecision, DecimalInRange) delegating to Layer 1 DecimalRangeBound with invalid-configuration compile-time Gates, SchemaRule + boundary cross-checks, serde/proptest impls, end-to-end decimal! tests (closed range + open-ended rejection with positive controls on vs and vs-core paths), and dedicated Decimal TCB section in docs/verification.md.
+    Acceptance: passes scripts/verify --features decimal,serde,proptest,literals and Common DoD.
+  status: completed
+  depends_on:
+  - L3-03
+  - L4-01
+  - L4-02
+  - BOOT-04
+  git_branch: dkubb/add/l4-08-decimal-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-08
+  git_base_revision: c81c29bd265120b97619351d46306f3cdc5e5129
+  git_head_revision: 4229c91c99205d1d5833055ff07798e39c104d1b
+- id: L4-09
+  title: Implement Layer 4 Unicode PrintableChar rule and Layer 1 PrintableLine/Multiline re-exports
+  description: |-
+    IDs: VS-CORE-06, VS-PRIM-03, VS-SCH-01, VS-SCH-02, VS-TCB-01 | ARC-L4-02, ARC-MIG-01.
+    Implement boundary/unicode.rs (feature unicode): PrintableChar delegating category lookup to unicode-general-category inside TCB (deliberately omitting SchemaChar; cross-check its ArbitraryChar generator against executable PrintableChar::test), re-export Layer 1 PrintableLine/PrintableMultiline with SchemaChar cross-checks, and add dedicated Unicode TCB section in docs/verification.md.
+    Acceptance: passes scripts/verify --features unicode,serde,proptest and Common DoD.
+  status: completed
+  depends_on:
+  - L4-01
+  - L4-02
+  - BOOT-04
+  git_branch: dkubb/add/l4-09-unicode-boundary
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/L4-09
+  git_base_revision: 867fd2e0c8e1dfd0f88268066fe436fefc8e71b4
+  git_head_revision: 759a09233ac3c551d4b2d2a5f6f4301bc08dc2f0
+- id: GATE-01a
+  title: Complete all-family integration test corpus and foreign carrier fixtures
+  description: |-
+    IDs: VS-TEST-01, VS-PRIM-04, VS-PRIM-06 | ARC-TEST-01, ARC-MIG-01.
+    Add remaining cross-module and all-family integration suites (tests/proptest_arbitrary.rs, tests/airline_domain.rs, tests/cargo_package_name.rs, tests/domain_or.rs, tests/hello_refinement.rs, tests/parse_from_string.rs) plus non-Copy foreign newtype Distinct/Sorted fixture alongside Opaque<CopyThirdParty>.
+    Acceptance: cargo test --workspace --all-features and Common DoD pass 100% offline.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - L4-03a
+  - L4-03b
+  - L4-04
+  - L4-05
+  - L4-06
+  - L4-07a
+  - L4-07b
+  - L4-08
+  - L4-09
+  git_branch: dkubb/add/gate-01a-integration-corpus
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-01a
+  git_base_revision: e89eea12a56eda523823401cd4e0566ab8a0ca73
+  git_head_revision: 3514d1ca4166feef75ec7772b9b069620c6ca51e
+- id: GATE-01b
+  title: Complete ARC-MIG-01 public-API parity audit, admit/reject corpus, and consumer proof-bypass negative test
+  description: |-
+    IDs: VS-TEST-01, VS-GATE-01, VS-VERUS-04, VS-VERUS-05 | ARC-TEST-01, ARC-TC-01, ARC-MIG-01.
+    Complete legacy public-API audit verifying every ARC-MIG-01 disposition, per-rule admit/reject corpus and zero-production-test-switches audit, consumer proof-bypass negative test in tests/verify_gate.rs, and full scripts/verify across all Layer 4 families.
+    Acceptance: cargo test --workspace --all-features, just verify-gate, and scripts/verify pass 100% offline.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - L4-03a
+  - L4-03b
+  - L4-04
+  - L4-05
+  - L4-06
+  - L4-07a
+  - L4-07b
+  - L4-08
+  - L4-09
+  git_branch: dkubb/add/gate-01b-api-parity-audit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-01b
+  git_base_revision: d5c7e3aee6d50f37576300e2954c1debbe795e10
+  git_head_revision: ac528a27111331d8b6e43207b4b15da43758a743
+- id: GATE-02
+  title: Synchronize documentation (README, SKILL, verification.md, DESIGN, PLAN-OPERATIONS) and audit non-goals
+  description: |-
+    IDs: VS-ID-01, VS-ID-03, VS-API-05, VS-SCH-02, VS-TCB-01, VS-GATE-01, VS-NG-01, VS-NG-02, VS-NG-03, VS-NG-04, VS-NG-05, VS-NG-06, VS-NG-07 | ARC-TEST-01.
+    Rewrite README.md, root SKILL.md, docs/README.md, finalize docs/verification.md (complete proved-contracts + TCB inventory matching trusted_std/boundary/Gate::VALID), verify docs/PLAN-OPERATIONS.md stays accurate, archive/update stale whittle examples in docs/DESIGN.md, cross-check every shipped family/feature/TCB against IDEA.md and ARCHITECTURE.md (including AllItems<R> vs Vec<Refined<T, R>> guide), record explicit dispositions for all seven non-goals (VS-NG-01..07), and record evidence triggers for deferred milestones (VS-API-05 contextual rules, VS-PRIM-06 enum-subset markers, VS-SCH-02 StrategyFromSchema & SQL CHECK/schemars/sqlx/quickcheck).
+    Acceptance: mado check $(git ls-files '*.md') </dev/null and cargo doc --workspace --all-features --no-deps pass with zero warnings, and parity checklist confirms 0 drift.
+  status: completed
+  depends_on:
+  - GATE-01a
+  - GATE-01b
+  git_branch: dkubb/add/gate-02-docs-and-non-goals
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-02
+  git_base_revision: b1af43d5cf7275ec73a9d4949076bdec05d99e56
+  git_head_revision: 4cd55bf82b80eb42c47776361ace45c77db28d7d
+- id: GATE-03
+  title: Final confirmation run of complete local and CI gate matrix (offline, 100% branch coverage, mutants)
+  description: |-
+    IDs: VS-VERUS-01, VS-VERUS-04, VS-TEST-01, VS-GATE-01 | ARC-TC-01, ARC-TEST-01.
+    Execute the complete unchanged gate suite completely offline (network disabled): just ci (fmt-check, verusfmt-check, lint, verify across every feature profile + tests/verus_downstream + all 7 verbatim ARCHITECTURE.md blocks + AST hygiene audit + layer-import audit, test, test-default-build, doc-build, docs </dev/null), just coverage (100% regions/functions/lines/branches over non-proc-macro library code using SPIKE-05's qualified nightly pin), cargo deny check, and verify non-empty post-rename cargo mutants --list inventory + smoke execution matching .github/workflows/mutants.yml.
+    Acceptance: every local and CI gate exits 0 with 100% 4-axis coverage, 0 Verus errors, 0 lint/doc warnings, 0 AST hygiene violations, and non-empty mutants inventory.
+  status: completed
+  depends_on:
+  - GATE-02
+  git_branch: dkubb/add/gate-03-final-offline-gate
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/GATE-03
+  git_base_revision: 2897309c2e35fa022b39ae9a930c649f62b0c07d
+  git_head_revision: aaaaf7263577c8cadb269061fc7679d32390ca8d
+- id: DM-01
+  title: 'Apply data-modelling refinements #1 & #2: lint-capped mutation triage, macro-blind proof negative controls, and TCB ledger cardinality'
+  description: 'Update skills/data-modelling/references/verification-and-mutation.md (§4–§5) and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: require capping compiler warnings during mutation runs (cap_lints = true / --cap-lints warn) so lint errors do not misclassify real mutants as unviable, treat ''No mutants were viable'' as an incidental-failure red flag, pair syntactic mutators skipped by proof macros with formal negative-control proof suites, and require 1:1 TCB ledger cardinality reconciliation between live source sites and documentation.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: cfdad0cd46f5d4692df27db460b79ede1e3156e5
+  git_head_revision: ff52886bf35e90a9e7186bef5b78dbdf88e32fc8
+- id: DM-02
+  title: 'Apply data-modelling refinement #3: dual-mode macro consumer verification and post-monomorphisation gate testing'
+  description: 'Update skills/data-modelling/references/construction-and-evidence.md (§3.2), verification-and-mutation.md (§4.1), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exercising every code-generating macro (declarative and proc-macro) inside an external verifier-enabled consumer crate with zero mirrored features, and testing post-monomorphisation compile-time const gates with full build/codegen rather than check-only passes.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: ff52886bf35e90a9e7186bef5b78dbdf88e32fc8
+  git_head_revision: 1f8935b9442dd301f0a8d5521731d7b76e33ac66
+- id: DM-03
+  title: 'Apply data-modelling refinement #4: shadow-denotation equivalence and generator-diversity / fallback-hint mutation checks'
+  description: 'Update skills/data-modelling/references/verification-and-mutation.md (§4–§5) in /Users/dkubb/workspace/dkubb/skills-data-modelling: require exact equivalence checks between formal denotations and TCB auxiliary hints on vacuous/empty/boundary cases, interior (non-edge) value assertions on edge-biased generators, and direct assertions on fast-path hints behind fallbacks.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 1f8935b9442dd301f0a8d5521731d7b76e33ac66
+  git_head_revision: 0baad3d78ddd6f0dd235cb1df61b4af658de4b5f
+- id: DM-04
+  title: 'Apply data-modelling refinement #5: foreign-carrier bounds, quotient vs. representation models, fail-closed allowlists, and decidable-subdomain TCB splits'
+  description: 'Update skills/data-modelling/references/representation-and-collections.md (§2), construction-and-evidence.md (§3–§4), verification-and-mutation.md (§4), and stack-examples.md in /Users/dkubb/workspace/dkubb/skills-data-modelling: audit actual smart-constructor infimum/supremum with endpoint ± 1 checks instead of trusting named MIN/MAX constants, separate quotient Eq/Ord from representation-sensitive models before deriving injective order traits, prefer positive allowlists over denylists on non-exhaustive foreign enums, and split finite decidable subdomains out of TCB bridges for axiom-free algebraic closure proofs.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 0baad3d78ddd6f0dd235cb1df61b4af658de4b5f
+  git_head_revision: 666d4fa752854af418045ecc689b8f9c52429918
+- id: DM-05
+  title: Consolidate remaining vs project learnings into data-modelling (2026-12-v3), validate, and commit
+  description: Fold remaining cross-project lessons from the 47-task vs redesign into skills/data-modelling (feature-gated generic impl coverage/mutation visibility under unified features, target carrier-width well-formedness on subtyping edges, non-generic helper extraction for branch-coverage hygiene, non-coincident boundary witnesses for arithmetic mutants), bump metadata.version to 2026-12-v3, and verify mado check and just validate-skills in /Users/dkubb/workspace/dkubb/skills-data-modelling.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-01
+  - DM-02
+  - DM-03
+  - DM-04
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 666d4fa752854af418045ecc689b8f9c52429918
+  git_head_revision: bfd79112c4b89346f024b8eb916f7ce162c2050a
+- id: DM-06
+  title: Subagent re-audit of vs using updated data-modelling (2026-12-v3)
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md to re-audit /Users/dkubb/workspace/dkubb/vs at current main across contracts, state-space minimization opportunities, TCB boundaries, exclusivity, coverage, and mutation/negative-control gates.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-05
+  git_branch: dkubb/audit/dm-06-data-modelling-reaudit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-06
+  git_base_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
+  git_head_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
+- id: DM-07
+  title: Owner review of DM-06 re-audit findings and next refinement cycle decision
+  description: Present prioritized evidence-backed DM-06 audit findings to owner for review; for any agreed improvements, plan and execute vs refinements, fold new lessons back into data-modelling, and repeat from DM-06.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-06
+- id: FIX-01
+  title: 'Fix F-01 false float ratio TCB axioms (exact single-rounding) and F-05 #1/#4 float survivors'
+  description: 'Replace double-rounded (num as F)/(den as F) in crates/vs-core/src/boundary/float.rs with exact single-rounding integer i128 shift-and-divide with sticky bit (round-to-nearest-even of num/den), making InClosedRange ordering sound (and shrinking the Float TCB). Add regression tests for all 4 double-rounding witnesses (f32/f64 + float_range!, weaken(), schema(), proptest). Close F-05 #1 (distinct-hash check in primitive/float_bits.rs) and F-05 #4 (direct f32 finite-interval fast-path test in boundary/float_tests.rs). Verify 0 missed mutants on float_bits.rs and float.rs under cap_lints = true, 100% 4-axis coverage, and just ci.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+  git_branch: dkubb/fix/fix-01-float-ratio-single-rounding
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-01
+  git_base_revision: 14d7f11c19c161fedc090abfa2016ac3c801ffe8
+  git_head_revision: b4cb8e5ef210c873f5141c627458ab681ac6689a
+- id: FIX-02
+  title: Fix F-03 non-canonical uninhabited Schema::Collection and Schema::Canonicalized nodes
+  description: Normalize Schema::collection (element == Empty -> Empty if !len.contains(0) else {[]}; len == 0..=0 -> {[]} with element=None, sorted=false, unique=false), Schema::canonicalized (inner == Empty -> Empty), and spec_fuse_two_schemas (Some(el), None)|(None, Some(el)) arm in crates/vs-core/src/algebra/schema.rs. Preserve Verus proofs of SchemaRule::lemma_schema_exact and intersect associativity, 0 missed mutants on schema.rs, 100% 4-axis coverage, and just ci.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+  git_branch: dkubb/fix/fix-02-schema-canonical-empty
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-02
+  git_base_revision: 08ba8521fe3cad18f792662103e285d7e9018f02
+  git_head_revision: fe76f2c77e76e60385fe3dfebab400acb4bb02c1
+- id: FIX-03
+  title: Fix F-10 SocketAddr model quotient contradiction and F-13 datetime leap-second compile-time pins
+  description: Extend SocketAddr::model() in crates/vs-core/src/trusted_std.rs and primitive/net.rs to include IPv6 (flowinfo, scope_id) so VerifiedEq/VerifiedOrd match Rust std PartialEq/Ord (add IPv6 scope_id/flowinfo Distinct/Sorted tests). Add compile-time const leap-second supremum pins (from_timestamp(DATETIME_MAX_SECS, 1_999_999_999).is_some() and 2_000_000_000.is_none()) in boundary/datetime.rs. Verify 100% 4-axis coverage and just ci.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+  git_branch: dkubb/fix/fix-03-socketaddr-model-datetime-pins
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-03
+  git_base_revision: 2fac82d612cf683641c352965b2a45856fc2f4b5
+  git_head_revision: c79ef357618f540bb9155b8dcf5d2babf53b08c5
+- id: FIX-04
+  title: Fix F-09 refinement! error-block serde streaming, F-14 record! visit_seq trailing elements, and F-07 downstream macros
+  description: 'Preserve DeserializeRule streaming DoS guards on refinement! with error blocks (via streaming error-mapping hook in boundary/serde.rs and macros/feature_dispatch.rs), reject trailing elements in record! visit_seq via IgnoredAny, and add dual-mode Verus+runtime consumer fixtures in tests/verus_downstream/src/lib.rs (zero mirrored features) for all 5 remaining public macros: date!, decimal!, serialize_flat!, deserialize_rule!, and admitted_set!. Verify 0 missed mutants on boundary/serde.rs, 100% 4-axis coverage, just ci, and just verify-gate.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+  git_branch: dkubb/fix/fix-04-macro-serde-downstream
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-04
+  git_base_revision: a675d5aa31a6a3aadc23ba98394c2ef2573d11c2
+  git_head_revision: af5ec140f3a5203e11651a757a73139d25c80eab
+- id: FIX-05
+  title: Fix F-11 enable cargo-mutants on crates/vs-macros/src/*.rs and close all survivors
+  description: Add crates/vs-macros/src/*.rs to examine_globs in .cargo/mutants.toml, run lint-capped cargo-mutants over all 156 vs-macros mutants, triage and kill every non-equivalent survivor with targeted unit/compile-fail tests in crates/vs-macros, and verify 0 missed mutants, 100% 4-axis coverage, and just ci.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-07
+  git_branch: dkubb/fix/fix-05-vs-macros-mutants
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-05
+  git_base_revision: 2b154b4759bab7803e68760c2c3e55e369b05ce3
+  git_head_revision: 39c5dd27bc192ea7bc17647602a83692cc1e2ee7
+- id: FIX-06
+  title: Fix F-02/F-04/F-05(#2,#3,#5,#6)/F-08/F-12/F-13 proptest/testing gaps and complete proptest.rs mutation sweep
+  description: 'Fix AndCollection::schema_hint opaque drop and hi==0 short-circuit (F-02); delegate HexFixedLower/HexFixedAny schema_hint to Some(Self::schema()) and add exhaustive assert_eq!(schema_hint(), Some(schema())) across all SchemaRule types (F-04); fix EachChar<EmptyPred> constructive empty string (F-08); add UniqueByKey<IdentityKey> schema fusion and strategy_constrained_by_schema in AndLift/All/AllLift (F-12); add #[should_panic] negative controls for prop_total & prop_string_schema_cross_check, direct Sorted<IdentityKey>::schema_hint assertion, and edge_biased_i128 interior 2..=998 diversity check (F-05 #2/#3/#5/#6, F-13); sweep remaining 652 mutants in boundary/proptest.rs under cap_lints = true and close real survivors.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-02
+  git_branch: dkubb/fix/fix-06-proptest-testing-sweep
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-06
+  git_base_revision: cbb39bbbdeb15e78bbcde2b067329f29a841fafc
+  git_head_revision: 6dac5fc83ac1b734db66aad25467250badef7f3c
+- id: FIX-07
+  title: 'Fix F-06 mechanical 1:1 TCB ledger cardinality in scripts/verify, super:: layer audit, and verify-gate in CI'
+  description: 'Harden scripts/verify to ban assume/admit/axiom/assume_specification/unsafe even in TCB files, ban Refined::from_proven in boundary/*, allow #[coverage(off)] only on kernel/laws.rs::unwrap_proved_some, normalize super:: relative imports in layer-import auditing, and enforce exact 1:1 TCB ledger cardinality reconciliation synced with docs/verification.md. Add negative controls in tests/verify_gate.rs, add pinned ubuntu-24.04 verify-gate job in .github/workflows/ci.yml (zero latest tags), and sync docs/verification.md for FIX-01/FIX-03.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-01
+  - FIX-02
+  - FIX-03
+  - FIX-04
+  - FIX-05
+  - FIX-06
+  git_branch: dkubb/fix/fix-07-tcb-cardinality-and-ci
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-07
+  git_base_revision: b577d7c1d6f0502696ccdbc39e2748f83c3fd30a
+  git_head_revision: de0b0f8f8ae9f991f75c63ee52b63a2a09f62fb6
+- id: VERUS-MUT-01
+  title: Download, investigate, and test Verus-aware cargo-mutants tool
+  description: Identify the Verus-aware cargo-mutants port/tool (checking local cargo/workspace history and upstream Verus ecosystem repos), download/install it, investigate its compatibility with vs's pinned Verus 0.2026.11.02.8bf68ee and Rust 1.99.1 toolchain (including verus! { ... } block mutation and spec/proof/exec operators), run a bounded pilot against crates/vs-core, and report feasibility, signal-to-noise, and integration recommendations.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - GATE-03
+  git_branch: dkubb/exp/verus-mut-01-pilot
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/VERUS-MUT-01
+  git_base_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
+  git_head_revision: cd2073274197f6a6ab0aa559e8ace136919ff566
+- id: VERUS-MUT-02
+  title: Integrate cargo-verus-mutants (config, oracle wrapper, baseline, weekly CI) and run dead-refusal sweep
+  description: Add .verus-mutants.toml (vs-core only, excluding tests/ and *_witnesses.rs), scripts/verus-mutants-oracle (cargo verus focus + verus-partial clean + --cap-lints=warn), .verus-mutants-baseline.toml, just verus-mutants diff-scoped recipe, and weekly .github/workflows/verus-mutants.yml (pinned ubuntu-24.04, cargo-verus-mutants@0.3.2, zero latest tags). Run the 56-mutant --operator dead-refusal sweep across vs-core, triage any findings, and document in docs/verification.md.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-07
+  git_branch: dkubb/add/verus-mut-02-integration
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/VERUS-MUT-02
+  git_base_revision: 694e2d803158bd0f36cc35e0ff3b1c290d3cac02
+  git_head_revision: b18cf82431430e5a820587df8dd58f6248c15931
+- id: DM-08
+  title: Update data-modelling skill to 2026-12-v4 with DM-06 and FIX-01..07 / VERUS-MUT-02 learnings
+  description: 'Apply the 3 approved DM-06 skill refinements (double-rounding numeric TCB axiom test above 2^24/2^53, banning .is_some() as sole shadow-denotation assertion, mandatory #[should_panic] negative controls for test-oracle helpers) plus any new lessons from FIX-01..FIX-07 and VERUS-MUT-02 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v4, mado check + just validate-skills).'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-07
+  - VERUS-MUT-02
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: bfd79112c4b89346f024b8eb916f7ce162c2050a
+  git_head_revision: 84c45fa09461f6491e2bbe996b5354367d1e66d7
+- id: DM-09
+  title: Second independent data-modelling (2026-12-v4) re-audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v4) to re-audit vs after all FIX-01..FIX-07 and VERUS-MUT-02 changes land, and confirm full offline just ci, just coverage, just verify-gate, and cargo deny exit 0.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-08
+  git_branch: dkubb/audit/dm-09-second-reaudit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-09
+  git_base_revision: 61299907d3fe54e8521dc326ef0908e36fe13fa8
+  git_head_revision: 61299907d3fe54e8521dc326ef0908e36fe13fa8
+- id: DM-10
+  title: Owner review of DM-09 re-audit findings
+  description: Present DM-09 audit report and any remaining or new findings to owner for review and decision.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-09
+- id: FIX-08
+  title: Fix N-01 and N-02 str_bytes_strategy multi-byte first-char and byte-width coupling
+  description: 'Fix crates/vs-core/src/boundary/proptest.rs str_bytes_strategy to enforce first: Option<&CharSet> in the multi-byte-only branch (N-01), couple first''s minimum UTF-8 byte width into effective_lo across both ASCII-filler and multi-byte branches (skipping unreachable 1..first_min when lo==0), panic loudly on uninhabited byte bounds (lo > 0 && first_min > hi or unreachable modular multi-byte bounds), and verify 0 missed/0 timeouts under cap_lints = true, 100% 4-axis coverage, and just ci.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-08-str-bytes-strategy-multibyte
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-08
+  git_base_revision: 36ba38d5ca74a686524c7ccbe8d47bc4dcea5299
+  git_head_revision: 5c96a68eb9599636020a442fe7cb40112dcf6c13
+- id: FIX-09
+  title: Fix N-04 and N-05 canonical Schema::string, nested Canonicalized, hi<=1 Collection, and cross-domain intersect
+  description: Canonicalize Schema::string via spec_string (intersect first with alphabet, collapse empty first∩alphabet to {""} or Empty, collapse hi==0 to (0..=0, Chars, full, None), strip redundant first==alphabet) (N-04), and canonicalize remaining Schema corners (collapse same-morphism nested Canonicalized, collapse non-string Canonicalized to Empty, strip sorted/unique when hi<=1, collapse disjoint carrier-domain pairs in spec_fuse_two_schemas to Disjoint/Empty) (N-05). Preserve Verus proofs, 0 missed mutants on schema.rs, 100% 4-axis coverage, and just ci.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-09-schema-full-canonicalization
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-09
+  git_base_revision: 83016a5bc77782968d88bb7acff3d4264796dac8
+  git_head_revision: 8c277e0227fa82aa30e14115d218803a0b7a0091
+- id: FIX-10
+  title: 'Fix N-03 scripts/verify list-form #[verifier(...)] and alternate vstd::prelude Verus macro bans'
+  description: 'Extend scripts/verify FileAuditor to recognize/reject Verus list-form #[verifier(...)] attributes and ban alternate vstd::prelude Verus macros (verus_keep_ghost!, verus_erase_ghost!, verus_impl!, verus_trait_impl!, proof!, verus_proof_expr!, verus_exec_expr*!, #[verus_spec], #[verus_verify]) so only audited verus! blocks and #[verifier::...] are permitted. Add scripts/verify unit tests and tests/verify_gate.rs negative controls, and sync docs/verification.md and docs/PLAN-OPERATIONS.md.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-10-verify-grammar-alias-bans
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-10
+  git_base_revision: a091c744f436b6cfa58b552793808a8ea69aa4ed
+  git_head_revision: f83ad2e7a5fe408897fefa4432f9f983ceb54ed3
+- id: FIX-11
+  title: Fix N-06 Pattern \A/\z outer-anchor stripping and N-07 cargo-binstall pin + define_pattern! cfg forwarding
+  description: 'Strip outermost \A and unescaped \z alongside ^/$ in crates/vs-core/src/boundary/pattern.rs::strip_outer_anchors preserving escaped \\A/\\z (N-06); pin cargo-binstall@<exact-version> in .github/workflows/ci.yml and verus-mutants.yml (zero latest tags) and forward non-#[doc] attributes (e.g. #[cfg(...)]) onto define_pattern!''s hidden marker struct and impl RegexPattern in crates/vs-macros/src/pattern.rs (N-07). Verify 0 missed mutants on boundary/pattern.rs and vs-macros/src/pattern.rs, 100% 4-axis coverage, and just ci.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-11-pattern-anchors-and-ci-pins
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-11
+  git_base_revision: 38230095c304d5ac5e5fbbf41a59b6cc984b88cb
+  git_head_revision: 3ca9698a6353fccdcba83a996b44a5d107cdc8b0
+- id: DM-11
+  title: Update data-modelling skill to 2026-12-v5 with DM-09 and FIX-08..11 learnings
+  description: Apply the 2 approved DM-09 skill refinements (verifier AST-auditor grammar-alias completeness and coupled byte-width x first-element constraints in constructive generators) plus any new lessons from FIX-08..FIX-11 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v5, verify mado check and just validate-skills).
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-08
+  - FIX-09
+  - FIX-10
+  - FIX-11
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 84c45fa09461f6491e2bbe996b5354367d1e66d7
+  git_head_revision: 569a1b0307368ed134a695131097d798888acdb7
+- id: DM-12
+  title: Third independent data-modelling (2026-12-v5) re-audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v5) to re-audit vs after FIX-08..FIX-11 land and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-11
+  git_branch: dkubb/audit/dm-12-third-reaudit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-12
+  git_base_revision: 48949ac202f7cb171043e931128488ac84d883fc
+  git_head_revision: 48949ac202f7cb171043e931128488ac84d883fc
+- id: DM-13
+  title: 'Push verified main to Draft PR #1 and present DM-12 re-audit report to owner'
+  description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) and present DM-12 audit findings to owner for review.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-12
+  git_branch: dkubb/feat/vs-verus-redesign
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs
+  git_base_revision: d454ebb075049982493341f00789c6a9216c56e8
+  git_head_revision: 9671fe66d3666bdd3f6fc073ba74f30317213588
+- id: FIX-12
+  title: Harden scripts/verify against cfg_attr boolean literals and transitive alias smuggling + sync docs (T-01, T-02, T-05)
+  description: Close T-01 (fail-closed cfg_attr parser supporting Rust 1.88+ boolean predicates true/false/not/all/any), T-02 (ban UseTree::Rename under vstd/__vstd/verus_builtin, handle Item::ExternCrate aliasing/imports, and defense-in-depth forbidden leaf checks), and T-05 (update Pattern::ArbitraryRule anchor docs in docs/verification.md). Add unit tests in scripts/verify and live negative-control fixtures in tests/verify_gate.rs.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-13
+  git_branch: dkubb/fix/fix-12-verify-cfg-attr-and-alias-hardening
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-12
+  git_base_revision: 3dce0d59e5c340aa0619ca2acbb48589702c0563
+  git_head_revision: d3f3848a3748358f8878c199416bfd14b525a067
+- id: FIX-13
+  title: Fix coupled LenChars∩LenBytes bounds/SizeProfile clamping and constructive multi-byte UTF-8 generation (T-03, T-04)
+  description: Close T-03 (exact coupled byte-length bounds and reachability in strategy_from_mixed_str_intersection before SizeProfile clamping, plus collapsing cross-unit empty-string intersections in Schema::intersect) and T-04 (constructive width-partitioned UTF-8 {2,3,4}-byte decomposition in str_bytes_multibyte_strategy with 0 local rejects). Verify 100.00% 4-axis coverage, 0 missed mutants, and Verus verification.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-13
+  git_branch: dkubb/fix/fix-13-coupled-str-bounds-and-multibyte-gen
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-13
+  git_base_revision: 3dce0d59e5c340aa0619ca2acbb48589702c0563
+  git_head_revision: c23ea8e7249528753d16647c5be2404cda328000
+- id: DM-14
+  title: Update data-modelling skill to 2026-12-v6 with DM-12 and FIX-12..13 learnings
+  description: Fold the 2 approved DM-12 skill refinements (fail-closed conditional-attribute parsing & transitive module/extern-crate alias banning in static proof-hygiene auditors; coupled-unit clamping safety before SizeProfile caps) plus any new lessons from FIX-12..FIX-13 into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v6, verify mado check and just validate-skills).
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-12
+  - FIX-13
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 569a1b0307368ed134a695131097d798888acdb7
+  git_head_revision: d240e722fbc083446831723a5ed85b593853234e
+- id: DM-15
+  title: Fourth independent data-modelling (2026-12-v6) re-audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v6) to verify T-01..T-05 closure, audit vs adversarially, and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-14
+  git_branch: dkubb/audit/dm-15-fourth-reaudit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-15
+  git_base_revision: 2f9371d32d97024ffeb5a5e9e215b1cdfaeb5bc5
+  git_head_revision: 2f9371d32d97024ffeb5a5e9e215b1cdfaeb5bc5
+- id: DM-16
+  title: 'Push verified main to Draft PR #1 and present DM-15 re-audit report to owner'
+  description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) and present DM-15 audit findings to owner for review.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-15
+  git_branch: dkubb/feat/vs-verus-redesign
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs
+  git_base_revision: be0badcfba27e4ea2174ecb5f80acd2209e31ac2
+  git_head_revision: be0badcfba27e4ea2174ecb5f80acd2209e31ac2
+- id: FIX-14
+  title: Harden scripts/verify against raw identifiers, assume_, and assume_termination (Q-01..Q-03)
+  description: 'Close Q-01 (normalize/unraw every AST identifier before matching in scripts/verify), Q-02 (ban verus_builtin::assume_, assume_new_fallback, inline_air_stmt in FORBIDDEN_CALLS), and Q-03 (ban #[verifier::assume_termination] in ALWAYS_FORBIDDEN_VERIFIER_ATTRS), plus unit tests, tests/verify_gate.rs live negative controls, and docs/verification.md sync.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-16
+  git_branch: dkubb/fix/fix-14-verify-raw-ident-and-builtins
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-14
+  git_base_revision: 4ced055ecb47635ca09b708a649cd8de3d1793e2
+  git_head_revision: 77e12465f28441b4894c679f25134ac4ce6c2346
+- id: DM-17
+  title: Update data-modelling skill to 2026-12-v7 with DM-15 and FIX-14 learnings
+  description: Fold the approved DM-15 refinement (normalize raw identifiers and derive banned calls/attributes from desugared verifier builtins and modern successor attributes in static proof-hygiene gates) into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v7, verify mado check and just validate-skills).
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-14
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: d240e722fbc083446831723a5ed85b593853234e
+  git_head_revision: bda5c7481b2d6074064e1e109699138ad3469f7e
+- id: DM-18
+  title: Confirmation data-modelling (2026-12-v7) audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading data-modelling 2026-12-v7 to confirm Q-01..Q-03 closure, check scripts/verify and the workspace for any remaining bypasses, and confirm all offline gates exit 0.
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-17
+  git_branch: dkubb/audit/dm-18-confirmation-audit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-18
+  git_base_revision: 22ee3d6dae4b1ea700ecf4d85172d454cef70988
+  git_head_revision: 22ee3d6dae4b1ea700ecf4d85172d454cef70988
+- id: DM-19
+  title: 'Push verified main (post-FIX-14 / DM-18) to Draft PR #1 before starting FM-01..FM-04'
+  description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) cleanly before starting the formal-verification wave FM-01..FM-04.'
+  status: completed
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-18
+  git_branch: dkubb/feat/vs-verus-redesign
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs
+  git_base_revision: ec75e2463835c10683c2c78ea12d798d95a866be
+  git_head_revision: ec75e2463835c10683c2c78ea12d798d95a866be
+- id: FM-01
+  title: Run cargo-verus-mutants exec and spec-redundancy sweep on core verified modules
+  description: Execute cargo-verus-mutants across kernel/, algebra/{schema,char_set,total_map}.rs, and boundary/float.rs (both exec-body mutations and contract/redundancy operators), triage all survivors, and tighten any weak ensures/requires or under-constrained bodies.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-19
+- id: FM-02
+  title: Prove Schema normal-form/idempotence invariants in Verus and lift pure Layer 4 helpers into verus!
+  description: Define and prove explicit Schema is_canonical normal-form preservation and idempotence theorems in algebra/schema.rs, and lift pure Layer 4 decision procedures (UTF-8 width-reachability DP and Pattern strip_outer_anchors) into verified verus! functions.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-01
+- id: FM-03
+  title: Add and run Kani bounded model checking harnesses on external_body TCB bridges
+  description: Install kani-verifier and write symbolic Kani proof harnesses checking compiled Rust MIR and bit-exact IEEE-754 semantics for boundary/float.rs (u128 single-rounding ratio conversion, subnormals/NaN/signed-zero), date/datetime/decimal model bijections, and UTF-8 DP overflow/panic freedom.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-02
+- id: FM-04
+  title: Add and run cargo-fuzz differential harnesses for boundary/serde.rs and scripts/verify
+  description: Build and run coverage-guided differential cargo-fuzz targets comparing streaming DeserializeRule against raw parse + Refined::try_new (plus allocation caps) in boundary/serde.rs, and differential Rust/Verus AST syntax fuzzing against scripts/verify + pinned Verus.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-03

@@ -1,16 +1,10 @@
-//! Collection primitives: length, items, uniqueness, ordering.
+//! Collection and map primitives: length, items, uniqueness, ordering,
+//! cross-family composition, and weakening (`ARC-L1-03`, `ARC-L1-05`).
 //!
-//! Covers `LenItems`, `AllItems`, `Distinct`, `UniqueByKey`,
-//! `Sorted`, `NoneOf`, `AnyOf`, plus how to plug a custom
-//! `KeyOf` extractor and a custom `Predicate`. The final section
-//! shows the load-bearing pattern from the SKILL: a domain
-//! newtype that wraps a *composed* collection rule and exposes a
-//! flat domain error — the same shape used for scalar newtypes.
-//!
-//! Use this when a field is a `Vec<T>` whose admissibility depends
-//! on its shape (length, ordering, duplicate freedom) rather than
-//! the per-item content alone. `AllItems<R>` is the bridge: lift
-//! any item-level `Rule<T>` into a `Rule<Vec<T>>`.
+//! Covers `LenItems`, `AllItems`, `Distinct`, `UniqueByKey`, `Sorted`,
+//! `NoneOf`, `AnyOf`, custom `KeyFn` / `ItemPredicate`, `AndCollection`,
+//! `AllItems<Trim<_>>`, map `AllMap` / `LenEntries` / `AllKeys` / `AllValues`,
+//! and a nominal `OrderItemList` domain newtype with flat errors.
 
 #![expect(
     clippy::unwrap_used,
@@ -20,63 +14,77 @@
     reason = "integration test: unwrap keeps the focus on the API; pedagogical try_new omits doc"
 )]
 
-use whittle::primitive::{
-    AllItems, AnyOf, CollectionError, Distinct, IdentityKey, KeyOf, LenItems, NoneOf, NumericError,
-    Predicate, Sorted, UniqueByKey, Within,
+use core::cmp::Ordering;
+use core::convert::Infallible;
+use std::collections::BTreeMap;
+use vs::primitive::{
+    AllItems, AllKeys, AllMap, AllValues, AndCollection, AnyOf, AtLeast, CollectionError, Distinct,
+    IdentityKey, ItemPredicate, KeyFn, LenChars, LenEntries, LenItems, MapError, NonEmpty, NoneOf,
+    NumericError, Positive, Sorted, StringError, UniqueByKey, Within,
 };
-use whittle::{And, Refined};
+use vs::transform::Trim;
+use vs::{And, Model, Refined, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd};
 
-/// Custom `KeyOf<(i32, i32)>`: project the second tuple field.
+/// Custom `KeyFn<(i32, i32)>`: project the second tuple field.
 enum BySecond {}
-impl KeyOf<(i32, i32)> for BySecond {
+
+impl KeyFn<(i32, i32)> for BySecond {
     type Key = i32;
-    fn key_of(value: &(i32, i32)) -> i32 {
-        value.1
+
+    fn keys_eq(a: &(i32, i32), b: &(i32, i32)) -> bool {
+        a.1 == b.1
+    }
+
+    fn keys_cmp(a: &(i32, i32), b: &(i32, i32)) -> Ordering {
+        a.1.cmp(&b.1)
     }
 }
 
-/// Custom `Predicate<i32>`: detect zero.
+/// Custom `ItemPredicate<i32>`: detect zero.
 enum IsZero {}
-impl Predicate<i32> for IsZero {
-    fn test(value: &i32) -> bool {
+
+impl ItemPredicate<i32> for IsZero {
+    fn matches(value: &i32) -> bool {
         *value == 0
     }
 }
 
-/// Opaque order-line identifier.
+/// Opaque order-line identifier implementing Layer 0 verified comparison traits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ItemId(pub u32);
 
-/// Nominal domain newtype. The inner `Refined<...>` is private,
-/// so the only construction path is `try_new`. The composed
-/// collection rule is anonymous and lives inside the `Refined<T, ...>`
-/// field:
-/// - `LenItems<1, 100>` — non-empty, at most 100 items.
-/// - `Distinct<ItemId>` — no duplicate IDs.
-/// - `Sorted<ItemId, IdentityKey<ItemId>>` — strictly ascending
-///   when combined with the distinctness check.
-///
-/// The order is deliberate: length first, distinctness next,
-/// ordering last. Each step assumes the previous step's invariant.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::type_complexity,
-    reason = "the composition is intentionally inlined and anonymous; naming it would invite the leaky `pub type` anti-pattern"
-)]
-pub struct OrderItemList(
-    Refined<
-        Vec<ItemId>,
-        And<LenItems<1, 100>, And<Distinct<ItemId>, Sorted<ItemId, IdentityKey<ItemId>>>>,
-    >,
-);
+impl Model for ItemId {
+    type M = u32;
+}
 
-/// Flat domain error. Each variant names one externally observable
-/// failure mode. The rule composition's shared `CollectionError` is
-/// mapped into the domain enum inside `try_new`.
-///
-/// `thiserror` is one option for the `Display` + `Error` impls;
-/// whittle does not require any specific derive macro — hand-rolled
-/// `impl Display + impl Error` works too.
+impl StableModel for ItemId {}
+
+impl VerifiedClone for ItemId {
+    fn verified_clone(&self) -> Self {
+        *self
+    }
+}
+
+impl VerifiedEq for ItemId {
+    fn verified_eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl VerifiedOrd for ItemId {
+    fn verified_cmp(&self, other: &Self) -> Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+/// Nominal domain newtype wrapping a composed collection rule:
+/// - `LenItems<1, 100>` — non-empty, at most 100 items.
+/// - `Distinct` — no duplicate IDs.
+/// - `Sorted<IdentityKey>` — ascending (strictly ascending with `Distinct`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderItemList(Refined<Vec<ItemId>, And<LenItems<1, 100>, And<Distinct, Sorted>>>);
+
+/// Flat domain error naming each externally observable failure mode.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OrderItemListError {
     /// Length is outside the admissible range (`1..=100`).
@@ -91,21 +99,24 @@ pub enum OrderItemListError {
 }
 
 impl OrderItemList {
-    /// Validate `raw` and wrap. Every rule in the composition
-    /// produces `CollectionError`, so the match is a flat 1:1
-    /// mapping into the domain enum — no positional indirection.
+    /// Validate `raw` and wrap into `OrderItemList`.
+    #[expect(
+        clippy::unreachable,
+        clippy::rest_pattern_accessible_field,
+        reason = "pedagogical integration test matching residual CollectionError variants"
+    )]
     pub fn try_new(raw: Vec<ItemId>) -> Result<Self, OrderItemListError> {
         Refined::try_new(raw)
             .map(Self)
-            .map_err(|err: CollectionError<_>| match err {
+            .map_err(|err: CollectionError<Infallible>| match err {
                 CollectionError::LenOutOfRange { actual } => OrderItemListError::Length { actual },
                 CollectionError::DuplicateKey { index } => OrderItemListError::Duplicate { index },
-                CollectionError::NotSorted { index } => OrderItemListError::OutOfOrder { index },
+                CollectionError::Unsorted { index } => OrderItemListError::OutOfOrder { index },
                 CollectionError::BadItem { .. }
-                | CollectionError::MatchingItem { .. }
-                | CollectionError::NoMatchingItem => unreachable!(
-                    "composition emits only LenOutOfRange, DuplicateKey, and NotSorted"
-                ),
+                | CollectionError::ForbiddenItem { .. }
+                | CollectionError::NoneMatched => {
+                    unreachable!("composition emits only LenOutOfRange, DuplicateKey, and Unsorted")
+                }
             })
     }
 
@@ -118,16 +129,15 @@ impl OrderItemList {
 
 #[test]
 fn len_items_bounds_collection_length_inclusively() {
-    // `LenItems<MIN, MAX>` bounds the length inclusively.
     let bounded: Refined<Vec<i32>, LenItems<1, 3>> = Refined::try_new(vec![1, 2]).unwrap();
     assert_eq!(bounded.as_inner(), &[1, 2]);
+
+    let widened: Refined<Vec<i32>, LenItems<0, 8>> = bounded.weaken();
+    assert_eq!(widened.as_inner(), &[1, 2]);
 }
 
 #[test]
 fn all_items_lifts_item_rule_and_carries_index_with_source_error() {
-    // `AllItems<R>` lifts an item-level rule to the collection.
-    // `Within<0, 100>` is nominal, so its flat `NumericError` is
-    // what the collection's `BadItem` carries as `source`.
     let bad = Refined::<Vec<i32>, AllItems<Within<0, 100>>>::try_new(vec![0, 50, 101]).unwrap_err();
     assert_eq!(
         bad,
@@ -136,59 +146,116 @@ fn all_items_lifts_item_rule_and_carries_index_with_source_error() {
             source: NumericError::OutOfRange { value: 101 },
         },
     );
+
+    let ok: Refined<Vec<i32>, AllItems<Within<10, 20>>> = Refined::try_new(vec![10, 20]).unwrap();
+    let wide: Refined<Vec<i32>, AllItems<Within<0, 100>>> = ok.weaken();
+    assert_eq!(wide.as_inner(), &[10, 20]);
 }
 
 #[test]
-fn distinct_admits_unique_items() {
-    // `Distinct<T>` is the identity-keyed shorthand. Equivalent
-    // to `UniqueByKey<T, IdentityKey<T>>`.
-    let distinct: Refined<Vec<i32>, Distinct<i32>> = Refined::try_new(vec![1, 2, 3]).unwrap();
+fn distinct_admits_unique_items_including_borrowed_elements() {
+    let distinct: Refined<Vec<i32>, Distinct> = Refined::try_new(vec![1, 2, 3]).unwrap();
     assert_eq!(distinct.as_inner(), &[1, 2, 3]);
+
+    let borrowed: Refined<Vec<&str>, Distinct> = Refined::try_new(vec!["a", "b", "c"]).unwrap();
+    assert_eq!(borrowed.as_inner(), &["a", "b", "c"]);
 }
 
 #[test]
 fn unique_by_key_admits_unique_by_custom_projection() {
-    // `UniqueByKey<T, K>` with a custom extractor: deduplicate
-    // by the second tuple field. Use a type alias to keep the
-    // declaration readable.
-    type UniqueBySecond = Refined<Vec<(i32, i32)>, UniqueByKey<(i32, i32), BySecond>>;
+    type UniqueBySecond = Refined<Vec<(i32, i32)>, UniqueByKey<BySecond>>;
     let by_key: UniqueBySecond = Refined::try_new(vec![(1, 10), (2, 20), (3, 30)]).unwrap();
     assert_eq!(by_key.as_inner().len(), 3);
 }
 
 #[test]
 fn sorted_admits_ascending_order_non_strict() {
-    // `Sorted<T, K>` enforces ascending order (non-strict).
-    let sorted: Refined<Vec<i32>, Sorted<i32, IdentityKey<i32>>> =
+    let sorted: Refined<Vec<i32>, Sorted<IdentityKey>> =
         Refined::try_new(vec![1, 2, 2, 5]).unwrap();
     assert_eq!(sorted.as_inner(), &[1, 2, 2, 5]);
 }
 
 #[test]
-fn none_of_admits_when_no_item_matches_predicate() {
-    // `NoneOf<P>`: forbid any item matching the predicate.
+fn none_of_and_any_of_enforce_item_predicates() {
     let no_zeros: Refined<Vec<i32>, NoneOf<IsZero>> = Refined::try_new(vec![1, 2, 3]).unwrap();
     assert_eq!(no_zeros.as_inner(), &[1, 2, 3]);
-}
 
-#[test]
-fn any_of_admits_when_at_least_one_item_matches_predicate() {
-    // `AnyOf<P>`: require at least one item to match.
     let has_zero: Refined<Vec<i32>, AnyOf<IsZero>> = Refined::try_new(vec![1, 0, 2]).unwrap();
     assert_eq!(has_zero.as_inner(), &[1, 0, 2]);
 }
 
 #[test]
-fn order_item_list_newtype_flattens_composed_collection_error() {
-    // ─── Domain newtype around a composed collection rule.  ─────
-    //
-    // The pattern below is the load-bearing one: a *collection*
-    // invariant (bounded length, distinct, sorted) gets the same
-    // nominal-newtype-plus-flat-error treatment as a scalar
-    // invariant. The composed rule's shared `CollectionError` is
-    // an implementation detail; `OrderItemListError` is the public
-    // surface.
+fn cross_family_all_items_trim_and_and_collection_weakening() {
+    type BoundedTrimmed =
+        AndCollection<LenItems<1, 4>, AllItems<Trim<LenChars<2, 8>>>, StringError>;
+    type WiderLenTrimmed =
+        AndCollection<LenItems<0, 16>, AllItems<Trim<LenChars<2, 8>>>, StringError>;
+    type WiderBothTrimmed = AndCollection<LenItems<0, 16>, AllItems<Trim<NonEmpty>>, StringError>;
 
+    let refined: Refined<Vec<String>, BoundedTrimmed> =
+        Refined::try_new(vec!["  alpha ".to_string(), "\tbeta\n".to_string()]).unwrap();
+    assert_eq!(
+        refined.as_inner(),
+        &["alpha".to_string(), "beta".to_string()]
+    );
+
+    let bad_item = Refined::<Vec<String>, BoundedTrimmed>::try_new(vec![
+        "  ok  ".to_string(),
+        "   ".to_string(),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        bad_item,
+        CollectionError::BadItem {
+            index: 1,
+            source: StringError::CharCountOutOfRange { actual: 0 },
+        }
+    );
+
+    let wider_len: Refined<Vec<String>, WiderLenTrimmed> = refined.weaken_left();
+    let wider_items: Refined<Vec<String>, WiderBothTrimmed> = wider_len.weaken_right();
+    let projected: Refined<Vec<String>, AllItems<Trim<NonEmpty>>> = wider_items.project_right();
+    assert_eq!(
+        projected.as_inner(),
+        &["alpha".to_string(), "beta".to_string()]
+    );
+}
+
+#[test]
+fn cross_family_map_composition_and_weakening() {
+    type ConfigMap = AllMap<(
+        LenEntries<1, 4>,
+        AllKeys<Positive>,
+        AllValues<Trim<NonEmpty>>,
+    )>;
+
+    let mut raw = BTreeMap::new();
+    raw.insert(1_i32, "  fast  ".to_string());
+    raw.insert(2_i32, "\tsafe\n".to_string());
+    let cfg: Refined<BTreeMap<i32, String>, ConfigMap> = Refined::try_new(raw).unwrap();
+    assert_eq!(cfg.as_inner().get(&1).map(String::as_str), Some("fast"));
+    assert_eq!(cfg.as_inner().get(&2).map(String::as_str), Some("safe"));
+
+    let mut bad_key = BTreeMap::new();
+    bad_key.insert(0_i32, "ok".to_string());
+    assert_eq!(
+        Refined::<BTreeMap<i32, String>, ConfigMap>::try_new(bad_key).unwrap_err(),
+        MapError::BadKey {
+            index: 0,
+            source: NumericError::OutOfRange { value: 0 },
+        }
+    );
+
+    let mut key_map = BTreeMap::new();
+    key_map.insert(5_i32, "v");
+    let pos_keys: Refined<BTreeMap<i32, &str>, AllKeys<Positive>> =
+        Refined::try_new(key_map).unwrap();
+    let ge_one_keys: Refined<BTreeMap<i32, &str>, AllKeys<AtLeast<1>>> = pos_keys.weaken();
+    assert_eq!(ge_one_keys.as_inner().get(&5), Some(&"v"));
+}
+
+#[test]
+fn order_item_list_newtype_flattens_composed_collection_error() {
     let ok = OrderItemList::try_new(vec![ItemId(1), ItemId(2), ItemId(5)]).unwrap();
     assert_eq!(ok.as_inner(), &[ItemId(1), ItemId(2), ItemId(5)]);
 

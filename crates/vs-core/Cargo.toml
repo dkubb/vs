@@ -1,0 +1,48 @@
+[package]
+name                   = "vs-core"
+version                = "0.0.0"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+authors.workspace      = true
+repository.workspace   = true
+description            = "vs verified kernel: no_std + alloc refinement rules, self-hosted algebra, and Verus proofs."
+
+[package.metadata.verus]
+verify = true
+
+[features]
+default  = []
+chrono   = ["dep:chrono"]
+decimal  = ["dep:rust_decimal"]
+hex      = []
+literals = ["dep:vs-macros"]
+proptest = ["dep:proptest"]
+regex    = ["dep:regex", "dep:vs-macros", "vs-macros/regex"]
+serde    = ["dep:serde", "serde/alloc", "chrono?/serde", "rust_decimal?/serde", "url?/serde"]
+unicode  = ["dep:unicode-general-category"]
+url      = ["dep:url"]
+
+[dependencies]
+vstd                     = { workspace = true }
+chrono                   = { workspace = true, optional = true }
+proptest                 = { workspace = true, optional = true }
+regex                    = { workspace = true, optional = true }
+rust_decimal             = { workspace = true, optional = true }
+serde                    = { workspace = true, optional = true }
+unicode-general-category = { workspace = true, optional = true }
+url                      = { workspace = true, optional = true }
+vs-macros                = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest   = { workspace = true }
+serde      = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serde_test = { workspace = true }
+
+[lints]
+workspace = true
+
+[[test]]
+name              = "date_macro"
+required-features = ["chrono", "literals"]

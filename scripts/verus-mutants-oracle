@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Zero-compile Verus oracle wrapper for `cargo-verus-mutants`.
+#
+# Usage:
+#   scripts/verus-mutants-oracle <package> [verus-module]
+#
+# When [verus-module] is provided, verifies only that module via
+# `cargo verus focus ... -- --verify-module <verus-module>` (or `--verify-root`
+# when `<verus-module>` is the crate root). When omitted (redundancy campaigns),
+# verifies the entire package.
+set -euo pipefail
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+    echo "usage: $0 <package> [verus-module]" >&2
+    exit 2
+fi
+
+PKG="$1"
+MODULE="${2:-}"
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+case "$OS/$ARCH" in
+    Darwin/arm64)
+        VERUS_DIR="verus-arm64-macos"
+        ;;
+    Linux/x86_64)
+        VERUS_DIR="verus-x86-linux"
+        ;;
+    *)
+        echo "unsupported Verus host \`$OS/$ARCH\`: expected Darwin/arm64 or Linux/x86_64" >&2
+        exit 2
+        ;;
+esac
+
+VERUS_BIN="$REPO_ROOT/.tools/$VERUS_DIR"
+if [[ ! -x "$VERUS_BIN/cargo-verus" || ! -x "$VERUS_BIN/verus" ]]; then
+    echo "missing Verus binaries under $VERUS_BIN; run scripts/bootstrap-verus first" >&2
+    exit 2
+fi
+
+export PATH="$VERUS_BIN:$PATH"
+
+# Respect cargo-verus-mutants' per-worker CARGO_TARGET_DIR when set so parallel
+# workers never collide on Cargo artifacts or mtime freshness windows.
+TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target/verus-mutants-oracle}"
+export CARGO_TARGET_DIR="$TARGET_DIR"
+
+# Clean only the mutated package's partial artifacts so Cargo always re-runs
+# Verus even when edits and restores occur within a 1-second mtime window,
+# while preserving compiled dependencies (vstd, serde, chrono, etc.).
+if [[ -d "$TARGET_DIR/verus-partial" ]]; then
+    cargo clean --target-dir "$TARGET_DIR/verus-partial" --package "$PKG"
+fi
+
+# Cap warnings so workspace `warnings = "deny"` lints (unused variables,
+# dead code) never misclassify viable mutants as `invalid` before Z3 runs.
+MUTANT_RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cap-lints=warn"
+
+if [[ -n "$MODULE" ]]; then
+    CRATE_NAME="${PKG//-/_}"
+    if [[ "$MODULE" == "$CRATE_NAME" ]]; then
+        exec env RUSTFLAGS="$MUTANT_RUSTFLAGS" \
+            cargo verus focus --locked --offline -p "$PKG" --all-features --lib \
+            -- --verify-root
+    fi
+    exec env RUSTFLAGS="$MUTANT_RUSTFLAGS" \
+        cargo verus focus --locked --offline -p "$PKG" --all-features --lib \
+        -- --verify-module "$MODULE"
+fi
+
+exec env RUSTFLAGS="$MUTANT_RUSTFLAGS" \
+    cargo verus focus --locked --offline -p "$PKG" --all-features --lib

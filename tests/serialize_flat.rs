@@ -1,8 +1,16 @@
-//! Flat serde for generated `record!` tuple carriers.
+//! End-to-end flat object serialization (`serialize_flat!`), custom rule
+//! deserialization (`deserialize_rule!`), and generated `record!` flat serde
+//! (`VS-CORE-04`, `VS-CORE-06`, `VS-API-03`, `ARC-L3-02`, `ARC-L4-01`,
+//! `ARC-MIG-01`).
 //!
-//! The generated codec owns both egress and ingress. Deserialization
-//! accepts map-style struct input and compact sequence-form struct
-//! input, and always routes through `try_new`.
+//! Covers:
+//! 1. Hand-written wrapper over `Refined<..., CustomRule>` using
+//!    `serialize_flat!` for flat object egress and `deserialize_rule!` for
+//!    custom rule ingress (on both owned `i64` / tuple and borrowed `&'de str`
+//!    carriers).
+//! 2. Generated `record!` flat object and compact sequence-form codecs
+//!    routing through `try_new`, rejecting unknown, duplicate, and missing
+//!    fields, and propagating serializer/deserializer errors cleanly.
 
 #![expect(
     clippy::unwrap_used,
@@ -16,7 +24,177 @@ use serde::ser::{self, Impossible, SerializeStruct};
 use serde_test::{
     Token as SerdeToken, assert_de_tokens, assert_de_tokens_error, assert_ser_tokens_error,
 };
-use whittle::record;
+use vs::{Model, Refined, Rule, SpecRule, StableModel, deserialize_rule, record, serialize_flat};
+
+// ─── 1. Hand-written `serialize_flat!` + `deserialize_rule!` types ───────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NotMultiple {
+    value: i64,
+    divisor: i64,
+}
+
+impl Model for NotMultiple {
+    type M = Self;
+}
+
+impl StableModel for NotMultiple {}
+
+impl fmt::Display for NotMultiple {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "value {} is not a multiple of {}",
+            self.value, self.divisor
+        )
+    }
+}
+
+impl core::error::Error for NotMultiple {}
+
+struct MultipleOf<const N: i64>;
+
+impl<const N: i64> SpecRule<i64> for MultipleOf<N> {
+    type Error = NotMultiple;
+}
+
+impl<const N: i64> Rule<i64> for MultipleOf<N> {
+    fn refine(raw: i64) -> Result<i64, Self::Error> {
+        if N != 0 && raw.checked_rem(N) == Some(0) {
+            Ok(raw)
+        } else {
+            Err(NotMultiple {
+                value: raw,
+                divisor: N,
+            })
+        }
+    }
+}
+
+deserialize_rule! {
+    impl[const N: i64] DeserializeRule<i64> for MultipleOf<N>
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MissingPrefix;
+
+impl Model for MissingPrefix {
+    type M = Self;
+}
+
+impl StableModel for MissingPrefix {}
+
+impl fmt::Display for MissingPrefix {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("tag must start with \"vs:\"")
+    }
+}
+
+impl core::error::Error for MissingPrefix {}
+
+struct PrefixedTag;
+
+impl SpecRule<&str> for PrefixedTag {
+    type Error = MissingPrefix;
+}
+
+impl Rule<&str> for PrefixedTag {
+    fn refine(raw: &str) -> Result<&str, Self::Error> {
+        if raw.starts_with("vs:") && raw.len() > 3 {
+            Ok(raw)
+        } else {
+            Err(MissingPrefix)
+        }
+    }
+}
+
+// Non-`'static` borrowed carrier (`VS-CORE-04`) works directly with `deserialize_rule!`.
+deserialize_rule! {
+    impl[] DeserializeRule<&'de str> for PrefixedTag
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FlatTokenError;
+
+impl Model for FlatTokenError {
+    type M = Self;
+}
+
+impl StableModel for FlatTokenError {}
+
+impl fmt::Display for FlatTokenError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("flat token expires_in must be greater than zero")
+    }
+}
+
+impl core::error::Error for FlatTokenError {}
+
+struct FlatTokenRule;
+
+impl SpecRule<(u64, u64, Option<String>)> for FlatTokenRule {
+    type Error = FlatTokenError;
+}
+
+impl Rule<(u64, u64, Option<String>)> for FlatTokenRule {
+    fn refine(raw: (u64, u64, Option<String>)) -> Result<(u64, u64, Option<String>), Self::Error> {
+        if raw.1 == 0 {
+            Err(FlatTokenError)
+        } else {
+            Ok(raw)
+        }
+    }
+}
+
+deserialize_rule! {
+    impl[] DeserializeRule<(u64, u64, Option<String>)> for FlatTokenRule
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FlatToken(Refined<(u64, u64, Option<String>), FlatTokenRule>);
+
+impl FlatToken {
+    fn try_new(
+        created_at: u64,
+        expires_in: u64,
+        refresh_token: Option<String>,
+    ) -> Result<Self, FlatTokenError> {
+        Refined::try_new((created_at, expires_in, refresh_token)).map(Self)
+    }
+
+    const fn as_parts(&self) -> &(u64, u64, Option<String>) {
+        self.0.as_inner()
+    }
+}
+
+serialize_flat! {
+    impl Serialize for FlatToken as |token| {
+        "created_at" => token.as_parts().0,
+        "expires_in" => token.as_parts().1,
+        "refresh_token" => token.as_parts().2.as_ref(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFlatToken {
+    created_at: u64,
+    expires_in: u64,
+    refresh_token: Option<String>,
+}
+
+impl<'de> serde::Deserialize<'de> for FlatToken {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawFlatToken::deserialize(deserializer)?;
+        Self::try_new(raw.created_at, raw.expires_in, raw.refresh_token)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+// ─── 2. Generated `record!` flat object + sequence codec ─────────────────────
 
 record! {
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +218,8 @@ record! {
         ZeroLifetime => "expires_in must be greater than zero",
     }
 }
+
+// ─── Fault-injecting writers & serializers ───────────────────────────────────
 
 #[derive(Debug, Default)]
 struct JsonBytes {
@@ -80,7 +260,9 @@ impl io::Write for JsonBytes {
         }
 
         let written = remaining.min(buf.len());
-        self.bytes.extend_from_slice(&buf[..written]);
+        if let Some(head) = buf.get(..written) {
+            self.bytes.extend_from_slice(head);
+        }
         Ok(written)
     }
 
@@ -305,11 +487,114 @@ impl<const FAIL_FIELD: bool> ser::Serializer for FailingRecordSerializer<FAIL_FI
     }
 }
 
-fn serialize_to_json(token: &Token) -> String {
+fn serialize_to_json<T: serde::Serialize>(value: &T) -> String {
     let mut writer = JsonBytes::default();
-    serde_json::to_writer(&mut writer, token).unwrap();
+    serde_json::to_writer(&mut writer, value).unwrap();
     writer.into_string()
 }
+
+// ─── Tests for `serialize_flat!` + `deserialize_rule!` ───────────────────────
+
+#[test]
+fn deserialize_rule_handles_owned_and_borrowed_custom_rules() {
+    // Owned `i64` custom rule with const generic parameter.
+    let mult: Refined<i64, MultipleOf<5>> = serde_json::from_str("25").unwrap();
+    assert_eq!(*mult.as_inner(), 25);
+    assert_eq!(serde_json::to_string(&mult).unwrap(), "25");
+
+    let bad_mult = serde_json::from_str::<Refined<i64, MultipleOf<5>>>("26").unwrap_err();
+    assert_eq!(bad_mult.to_string(), "value 26 is not a multiple of 5");
+
+    // Borrowed `&'de str` custom rule (`VS-CORE-04`, zero-copy).
+    let wire = String::from(r#""vs:alpha""#);
+    let tag: Refined<&str, PrefixedTag> = serde_json::from_str(&wire).unwrap();
+    assert_eq!(*tag.as_inner(), "vs:alpha");
+    assert_eq!(serde_json::to_string(&tag).unwrap(), r#""vs:alpha""#);
+
+    let bad_tag =
+        serde_json::from_str::<Refined<&str, PrefixedTag>>(r#""other:alpha""#).unwrap_err();
+    assert_eq!(bad_tag.to_string(), r#"tag must start with "vs:""#);
+
+    // Direct `Refined<(u64, u64, Option<String>), FlatTokenRule>` via `deserialize_rule!`.
+    let tuple_ok: Refined<(u64, u64, Option<String>), FlatTokenRule> =
+        serde_json::from_str(r#"[1700000000,3600,"rtok"]"#).unwrap();
+    assert_eq!(tuple_ok.as_inner().1, 3_600);
+    let tuple_bad = serde_json::from_str::<Refined<(u64, u64, Option<String>), FlatTokenRule>>(
+        "[1700000000,0,null]",
+    )
+    .unwrap_err();
+    assert!(
+        tuple_bad
+            .to_string()
+            .contains("flat token expires_in must be greater than zero")
+    );
+}
+
+#[test]
+fn direct_serialize_flat_round_trips_and_propagates_errors() {
+    let token_none = FlatToken::try_new(1_700_000_000, 3_600, None).unwrap();
+    let json_none = serialize_to_json(&token_none);
+    assert_eq!(
+        json_none,
+        r#"{"created_at":1700000000,"expires_in":3600,"refresh_token":null}"#,
+    );
+    assert_eq!(
+        serde_json::from_str::<FlatToken>(&json_none).unwrap(),
+        token_none,
+    );
+
+    let token_some = FlatToken::try_new(1_700_000_000, 3_600, Some("rtok".to_string())).unwrap();
+    let json_some = serialize_to_json(&token_some);
+    assert_eq!(
+        json_some,
+        r#"{"created_at":1700000000,"expires_in":3600,"refresh_token":"rtok"}"#,
+    );
+    assert_eq!(
+        serde_json::from_str::<FlatToken>(&json_some).unwrap(),
+        token_some,
+    );
+
+    // Rejection through `try_new` on flat object ingress.
+    let bad = serde_json::from_str::<FlatToken>(
+        r#"{"created_at":1700000000,"expires_in":0,"refresh_token":null}"#,
+    )
+    .unwrap_err();
+    assert!(
+        bad.to_string()
+            .contains("flat token expires_in must be greater than zero")
+    );
+
+    // Serializer error propagation on `serialize_flat!` output.
+    let mut start_fail = JsonBytes::fail_after(0);
+    assert!(
+        serde_json::to_writer(&mut start_fail, &token_none)
+            .unwrap_err()
+            .is_io()
+    );
+    assert_eq!(
+        serde::Serialize::serialize(&token_none, FailingRecordSerializer::<true>).unwrap_err(),
+        FieldSerializeError,
+    );
+    assert_eq!(
+        serde::Serialize::serialize(&token_none, FailingRecordSerializer::<false>).unwrap_err(),
+        FieldSerializeError,
+    );
+    assert_ser_tokens_error(
+        &token_none,
+        &[
+            SerdeToken::Struct {
+                name: "FlatToken",
+                len: 3,
+            },
+            SerdeToken::Str("created_at"),
+            SerdeToken::U64(1_700_000_000),
+            SerdeToken::Str("wrong"),
+        ],
+        r#"expected Token::Str("wrong") but serialized as Str("expires_in")"#,
+    );
+}
+
+// ─── Tests for generated `record!` flat object + sequence codec ──────────────
 
 #[test]
 fn serialize_flat_writes_exact_json_for_refined_tuple_carrier() {

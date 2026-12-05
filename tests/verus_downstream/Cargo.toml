@@ -1,0 +1,52 @@
+[workspace]
+
+[package]
+name         = "verus_downstream"
+version      = "0.0.0"
+edition      = "2024"
+rust-version = "1.99.1"
+publish      = false
+description  = "Standalone downstream consumer verification fixture for vs-core."
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+vs      = { path = "../..", default-features = false }
+vs-core = { path = "../../crates/vs-core", default-features = false }
+vstd    = { version = "=0.0.0-2026-11-01-0251", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+proptest   = { version = "1", default-features = false, features = ["std"] }
+serde_json = "1"
+
+[features]
+default = []
+# Non-mirrored consumer features proving `__vs_emit_serde!` and
+# `__vs_emit_proptest!` dispatch strictly on `vs`/`vs-core`'s features without
+# declaring any `serde`, `proptest`, or other upstream feature name in this
+# consumer crate (`ARC-STRAT-01`, `L4-03b`). Combined with
+# `unexpected_cfgs = "deny"`, any `#[cfg(feature = "serde" | "proptest")]`
+# emitted at a consumer call site fails compilation immediately.
+downstream_codecs = ["vs/serde"]
+downstream_props  = ["vs/proptest"]
+downstream_all    = [
+    "downstream_codecs",
+    "downstream_props",
+    "vs/chrono",
+    "vs/decimal",
+    "vs/hex",
+    "vs/literals",
+    "vs/regex",
+    "vs/unicode",
+    "vs/url",
+]
+
+[lints.rust]
+unsafe_code     = "forbid"
+warnings        = "deny"
+missing_docs    = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = [
+    'cfg(verus_only)',
+    'cfg(verus_keep_ghost)',
+] }

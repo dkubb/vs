@@ -1,46 +1,118 @@
-# whittle development recipes.
+# vs development recipes.
 #
 # Each recipe runs one gate from the verify set used in `ci`. The
-# recipe set tracks `docs/ARCHITECTURE.md` §5 ("Toolchain and Gates")
-# — extend here when the spec gains a new gate.
+# recipe set tracks `docs/ARCHITECTURE.md` §4 ("ARC-TC-01").
 
 # Default: list recipes.
 default:
     @just --list
 
-# Run every gate in `ci` order: fmt-check, lint, test,
-# test-default-build, doc-build, docs.
-ci: fmt-check lint test test-default-build doc-build docs
+# Run every gate in `ci` order.
+ci: fmt-check verusfmt-check lint verify test test-default-build doc-build docs
 
-# Markdown lint over the committed Markdown set. `git ls-files` is
-# the single determinant: tracked files are linted, local-only
-# working files (e.g. the gitignored docs/DOGFOODING.md scratchpad)
-# are not, and newly tracked Markdown joins the gate automatically.
+# Markdown lint over the committed Markdown set. Redirect stdin from
+# /dev/null so `mado` never blocks waiting on stdin in non-interactive
+# shells.
 docs:
-    mado check $(git ls-files '*.md')
+    mado check $(git ls-files '*.md') </dev/null
 
 # Rustfmt drift check; fails if anything is unformatted.
 fmt-check:
     cargo fmt --all --check
 
+# Verusfmt drift check over `verus!` blocks (outside-macro code is owned by
+# edition-2024 `cargo fmt`).
+verusfmt-check:
+    .tools/bin/verusfmt --verus-only --check $(git ls-files 'crates/vs-core/src/*.rs')
+
 # Clippy across the full workspace, all features, all targets.
 lint:
     cargo clippy --workspace --all-features --all-targets
+
+# Verus formal verification, AST hygiene, and layer-import gate.
+verify:
+    scripts/verify
+
+# Verify-gate and downstream negative-control fixtures (parallel via nextest).
+verify-gate:
+    cargo nextest run --test verify_gate --run-ignored only
+
+# Mutation testing over the verified surface scoped by .cargo/mutants.toml.
+# Unsets CARGO_TARGET_DIR and isolates TMPDIR inside target/mutants-tmp so
+# parallel workers never share a target directory (avoiding Cargo's 1-second
+# mtime freshness false-MISSED race) even when a worktree exports CARGO_TARGET_DIR.
+[positional-arguments]
+mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MUTANTS_TMP="$PWD/target/mutants-tmp"
+    mkdir -p "$MUTANTS_TMP"
+    exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo mutants --workspace --no-shuffle -j 2 "$@"
+
+# Verus-aware mutation testing over `verus!` blocks scoped by .verus-mutants.toml.
+# Unsets CARGO_TARGET_DIR and isolates worker sandboxes inside
+# target/verus-mutants-tmp so parallel workers never collide on Cargo target
+# state. Defaults to `run --baseline .verus-mutants-baseline.toml` unless a
+# subcommand (`list`, `run`, `help`) or explicit `--baseline` flag is passed.
+[positional-arguments]
+verus-mutants *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MUTANTS_TMP="$PWD/target/verus-mutants-tmp"
+    mkdir -p "$MUTANTS_TMP"
+    subcmd=""
+    if [[ $# -eq 0 ]]; then
+        subcmd="run"
+    else
+        case "$1" in
+            list|run|help|-h|--help|-V|--version)
+                subcmd="$1"
+                shift
+                ;;
+            *)
+                subcmd="run"
+                ;;
+        esac
+    fi
+    if [[ "$subcmd" == "run" ]]; then
+        has_baseline=false
+        wants_help=false
+        for arg in "$@"; do
+            case "$arg" in
+                --baseline|--baseline=*)
+                    has_baseline=true
+                    ;;
+                -h|--help)
+                    wants_help=true
+                    ;;
+            esac
+        done
+        if [[ "$has_baseline" == false && "$wants_help" == false && -f "$PWD/.verus-mutants-baseline.toml" ]]; then
+            set -- --baseline "$PWD/.verus-mutants-baseline.toml" "$@"
+        fi
+    fi
+    exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo verus-mutants "$subcmd" "$@"
 
 # Unit, doc, and integration tests across the workspace.
 test:
     cargo test --workspace --all-features
 
-# Default-features test compile. Every other gate runs
-# --all-features, so a test that uses a feature-gated item without
-# a cfg gate breaks only here; `scripts/hooks/pre-push` enforces
-# the same threshold before a branch leaves the machine.
+# Default-features test compile for vs-core.
 test-default-build:
-    cargo test -p whittle-core --no-run
+    cargo test -p vs-core --no-run
 
-# Build the rustdoc tree without dependencies. Part of `ci`: the
-# workspace denies `rustdoc::all`, so a broken intra-doc link fails
-# this gate instead of surviving until someone runs `cargo doc` by
-# hand.
+# Build the rustdoc tree without dependencies.
 doc-build:
     cargo doc --workspace --all-features --no-deps
+
+# 100% 4-axis branch coverage gate on the qualified >=1.99.1 nightly pin
+# (SPIKE-05: nightly-2026-09-03, offline).
+coverage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
+    HOST="$(rustc -vV | sed -n 's/^host: //p')"
+    export PATH="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$HOST/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+    SYSROOT="$(rustc --print sysroot)"
+    LLVM_BIN="$SYSROOT/lib/rustlib/$HOST/bin"
+    LLVM_COV="$LLVM_BIN/llvm-cov" LLVM_PROFDATA="$LLVM_BIN/llvm-profdata" cargo coverage --offline

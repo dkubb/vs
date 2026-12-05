@@ -1,133 +1,279 @@
-//! `CargoPackageName`: bounded length, leading alnum + alnum/underscore/dash body.
+//! Cargo package-name domain refinement (`VS-PRIM-03`, `VS-CORE-05`,
+//! `VS-VERUS-05`, `VS-TEST-01`, `ARC-TEST-01`).
 //!
-//! Cargo-style identifier rules: the name is 1..=64 characters
-//! long, the first character must be `[A-Za-z0-9]`, and subsequent
-//! characters may also include `_` and `-`. The underlying
-//! composition is the flat n-ary chain
-//! `All<(LenChars<1, 64>, FirstChar<AsciiAlphanumeric>, EachChar<IdentDashChar>)>`,
-//! wrapped in a nominal newtype with a flat error — all generated
-//! from one `refinement!` error-block declaration.
-//!
-//! The length bound matters: without it,
-//! `FirstChar<...>` and `EachChar<...>` admit the empty string,
-//! because both are vacuous on empty input. Putting `LenChars<1, 64>`
-//! first closes that gap and also caps the upper bound at 64
-//! characters (Cargo's actual limit).
-//!
-//! The error block maps the rules' shared `StringError` into the
-//! domain enum once; `try_new` contains no match. `Display` and
-//! `core::error::Error` on the enum are generated from the per-arm
-//! literals — whittle needs no error-derive macro, and adding
-//! `thiserror::Error` through the attribute passthrough would
-//! conflict with the emitted impls.
-//!
-//! Use this whenever you need to validate Cargo crate names,
-//! DNS-label-style identifiers, or any "URL-slug" shape where the
-//! leading character is restricted but the body admits the dash.
+//! Demonstrates:
+//! - Pure `CargoPackageName`: `All<(LenChars<1, 64>, FirstChar<AsciiAlphanumeric>,
+//!   EachChar<IdentDashChar>)>` with flat `CargoPackageNameError` mapping and
+//!   explicit `unreachable` residual variants.
+//! - Canonicalising `NormalizedPackageName`: `Trim<AsciiLowercase<...>>`
+//!   normalizing untrusted CLI/config input before validation.
+//! - `admitted_set!` schema inspection and optional `serde` + `proptest`
+//!   verification.
 
 #![expect(
     clippy::unwrap_used,
     clippy::disallowed_methods,
-    reason = "integration test: unwrap keeps the focus on the API"
+    reason = "integration test: unwrap keeps the focus on the domain refinement API"
 )]
 
 use core::error::Error;
-
-use whittle::primitive::{
-    AsciiAlphanumeric, EachChar, FirstChar, IdentDashChar, LenChars, StringError,
-};
-use whittle::{All, refinement};
+use vs::primitive::{AsciiAlphanumeric, EachChar, FirstChar, IdentDashChar, LenChars, StringError};
+use vs::transform::{AsciiLowercase, Trim};
+use vs::{All, admitted_set, refinement};
 
 refinement! {
-    /// Nominal Cargo-package-name newtype.
-    ///
-    /// The inner `Refined<...>` is private so callers cannot bypass
-    /// `try_new`. The inner rule composition is anonymous: `LenChars`
-    /// runs first so empty input is rejected before the head/body
-    /// predicates would vacuously accept it.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    /// Strict Cargo package name: 1..=64 characters, leading `[A-Za-z0-9]`,
+    /// body `[A-Za-z0-9_-]`.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub CargoPackageName: String,
         All<(LenChars<1, 64>, FirstChar<AsciiAlphanumeric>, EachChar<IdentDashChar>)>;
+    impl Display;
+    impl TryFrom<&str>;
+    impl AsRef<str>;
+    verified(Clone, Eq, Ord);
 
-    /// Flat domain error. One variant per externally distinguishable
-    /// failure mode; the underlying composition and `StringError` enum
-    /// are implementation details.
+    /// Flat domain error for [`CargoPackageName`].
+    #[derive(Clone, Copy)]
     error StringError => pub CargoPackageNameError {
-        /// Length (in characters) is outside `1..=64`. Carries the
-        /// actual character count so callers can produce precise
-        /// diagnostics.
+        /// Length in characters is outside `1..=64`.
         StringError::CharCountOutOfRange { actual } => Length {
             /// Observed character count of the offending string.
             actual: usize,
         }: "cargo package name length {actual} not in 1..=64",
-        /// First character is not `[A-Za-z0-9]` (e.g. leading `-` or
-        /// `_`).
+        /// First character is not `[A-Za-z0-9]`.
         StringError::BadFirstChar => BadFirstChar:
             "cargo package name must start with an ASCII alphanumeric character",
-        /// A non-head character is not `[A-Za-z0-9_-]`. Carries the
-        /// UTF-8 byte offset of the offending character.
+        /// A character in the name is outside `[A-Za-z0-9_-]`.
         StringError::BadChar { offset } => BadChar {
             /// UTF-8 byte offset of the offending character.
             offset: usize,
         }: "cargo package name contains a character outside [A-Za-z0-9_-] at byte offset {offset}",
-        // The composition emits only the three variants above.
         unreachable StringError::ByteLenOutOfRange { .. }
             | StringError::Empty
             | StringError::BadHexLength { .. },
     }
 }
 
-#[test]
-fn cargo_package_name_admits_typical_crate_names() {
-    // Admit: a typical Cargo crate name.
-    let ok = CargoPackageName::try_new("my-crate_42".to_string()).unwrap();
-    assert_eq!(ok.as_inner(), "my-crate_42");
+type LowercasePackageRule = AsciiLowercase<
+    All<(
+        LenChars<1, 64>,
+        FirstChar<AsciiAlphanumeric>,
+        EachChar<IdentDashChar>,
+    )>,
+>;
 
-    // Admit: leading digit is fine — `AsciiAlphanumeric` covers it.
-    let digit_head = CargoPackageName::try_new("2fa-helper".to_string()).unwrap();
+type TrimmedPackageRule = Trim<LowercasePackageRule>;
+
+refinement! {
+    /// Canonicalising Cargo package name: folds ASCII uppercase letters to
+    /// lowercase before enforcing the Cargo name grammar (supports `Arbitrary`).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub NormalizedPackageName: String, LowercasePackageRule;
+    impl Display;
+    impl TryFrom<&str>;
+    impl AsRef<str>;
+
+    /// Flat domain error for [`NormalizedPackageName`].
+    #[derive(Clone, Copy)]
+    error StringError => pub NormalizedPackageNameError {
+        /// Length in characters is outside `1..=64`.
+        StringError::CharCountOutOfRange { actual } => Length {
+            /// Observed character count.
+            actual: usize,
+        }: "normalized package name length {actual} not in 1..=64",
+        /// First character is not `[a-z0-9]`.
+        StringError::BadFirstChar => BadFirstChar:
+            "normalized package name must start with an ASCII alphanumeric character",
+        /// A character is outside `[a-z0-9_-]`.
+        StringError::BadChar { offset } => BadChar {
+            /// UTF-8 byte offset of the offending character.
+            offset: usize,
+        }: "normalized package name has invalid character at byte offset {offset}",
+        unreachable StringError::ByteLenOutOfRange { .. }
+            | StringError::Empty
+            | StringError::BadHexLength { .. },
+    }
+}
+
+refinement! {
+    /// Trimming + lowercasing Cargo package name for untrusted CLI/config input.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub TrimmedPackageName: String, TrimmedPackageRule;
+    impl Display;
+    impl TryFrom<&str>;
+    impl AsRef<str>;
+    no_proptest;
+}
+
+#[test]
+fn cargo_package_name_admits_valid_names_and_boundaries() {
+    let typical = CargoPackageName::try_from("my-crate_42").unwrap();
+    assert_eq!(typical.as_inner(), "my-crate_42");
+    assert_eq!(
+        <CargoPackageName as AsRef<str>>::as_ref(&typical),
+        "my-crate_42"
+    );
+    assert_eq!(typical.to_string(), "my-crate_42");
+
+    let digit_head = CargoPackageName::try_from("2fa-helper").unwrap();
     assert_eq!(digit_head.as_inner(), "2fa-helper");
+
+    let single_char = CargoPackageName::try_from("x").unwrap();
+    assert_eq!(single_char.as_inner(), "x");
+
+    let max_len = CargoPackageName::try_new("a".repeat(64)).unwrap();
+    assert_eq!(max_len.as_inner().len(), 64);
 }
 
 #[test]
-fn cargo_package_name_rejects_empty_and_too_long_with_length_variant() {
-    // Reject: empty string. The length bound fires first; without
-    // it, `FirstChar` and `EachChar` would both vacuously accept
-    // and the empty string would slip through.
-    let empty = CargoPackageName::try_new(String::new()).unwrap_err();
-    assert_eq!(empty, CargoPackageNameError::Length { actual: 0 });
-
-    // Reject: 65 characters — one over the upper bound.
-    let too_long_input = "a".repeat(65);
-    let too_long = CargoPackageName::try_new(too_long_input).unwrap_err();
-    assert_eq!(too_long, CargoPackageNameError::Length { actual: 65 });
+fn cargo_package_name_rejects_each_invalid_shape_in_short_circuit_order() {
+    assert_eq!(
+        CargoPackageName::try_new(String::new()),
+        Err(CargoPackageNameError::Length { actual: 0 }),
+    );
+    assert_eq!(
+        CargoPackageName::try_new("a".repeat(65)),
+        Err(CargoPackageNameError::Length { actual: 65 }),
+    );
+    assert_eq!(
+        CargoPackageName::try_from("-leading-dash"),
+        Err(CargoPackageNameError::BadFirstChar),
+    );
+    assert_eq!(
+        CargoPackageName::try_from("_leading_underscore"),
+        Err(CargoPackageNameError::BadFirstChar),
+    );
+    assert_eq!(
+        CargoPackageName::try_from("my.crate"),
+        Err(CargoPackageNameError::BadChar { offset: 2 }),
+    );
+    // Length check precedes head/body predicates on overlong bad input.
+    assert_eq!(
+        CargoPackageName::try_new(format!("-{}", "!".repeat(64))),
+        Err(CargoPackageNameError::Length { actual: 65 }),
+    );
 }
 
 #[test]
-fn cargo_package_name_rejects_leading_dash_and_underscore_with_bad_first_char() {
-    // Reject: leading `-` is not `AsciiAlphanumeric`.
-    let bad_head = CargoPackageName::try_new("-leading-dash".to_string()).unwrap_err();
-    assert_eq!(bad_head, CargoPackageNameError::BadFirstChar);
+fn cargo_package_name_error_and_normalized_variant_behave_deterministically() {
+    let err = CargoPackageNameError::Length { actual: 0 };
+    let _: &dyn Error = &err;
+    assert_eq!(err.to_string(), "cargo package name length 0 not in 1..=64");
+    assert_eq!(
+        CargoPackageNameError::BadFirstChar.to_string(),
+        "cargo package name must start with an ASCII alphanumeric character",
+    );
+    assert_eq!(
+        CargoPackageNameError::BadChar { offset: 2 }.to_string(),
+        "cargo package name contains a character outside [A-Za-z0-9_-] at byte offset 2",
+    );
 
-    // Reject: leading `_` is also not `AsciiAlphanumeric` (the head
-    // predicate is tighter than the body predicate on purpose).
-    let bad_head_under = CargoPackageName::try_new("_under".to_string()).unwrap_err();
-    assert_eq!(bad_head_under, CargoPackageNameError::BadFirstChar);
+    let normalized = NormalizedPackageName::try_from("My-Crate_42").unwrap();
+    assert_eq!(normalized.as_inner(), "my-crate_42");
+    assert_eq!(
+        NormalizedPackageName::try_new(normalized.as_inner().clone()).unwrap(),
+        normalized,
+    );
+    assert_eq!(
+        NormalizedPackageName::try_from(""),
+        Err(NormalizedPackageNameError::Length { actual: 0 }),
+    );
+    assert_eq!(
+        NormalizedPackageName::try_from("_bad"),
+        Err(NormalizedPackageNameError::BadFirstChar),
+    );
+    assert_eq!(
+        NormalizedPackageName::try_from("my.crate"),
+        Err(NormalizedPackageNameError::BadChar { offset: 2 }),
+    );
+
+    let trimmed = TrimmedPackageName::try_from("  My-Crate_42 \n").unwrap();
+    assert_eq!(trimmed.as_inner(), "my-crate_42");
+    assert_eq!(
+        TrimmedPackageName::try_from("   "),
+        Err(StringError::CharCountOutOfRange { actual: 0 }),
+    );
+    assert_eq!(
+        TrimmedPackageName::try_from("  _bad  "),
+        Err(StringError::BadFirstChar),
+    );
+    assert_eq!(
+        TrimmedPackageName::try_from("  my.crate  "),
+        Err(StringError::BadChar { offset: 2 }),
+    );
 }
 
 #[test]
-fn cargo_package_name_rejects_dot_in_body_with_bad_char_offset() {
-    // Reject: `.` is not in the body alphabet.
-    let bad_body = CargoPackageName::try_new("my.crate".to_string()).unwrap_err();
-    assert_eq!(bad_body, CargoPackageNameError::BadChar { offset: 2 });
+fn admitted_set_reflects_package_name_schema() {
+    let desc = admitted_set!(
+        String,
+        All<(
+            LenChars<1, 64>,
+            FirstChar<AsciiAlphanumeric>,
+            EachChar<IdentDashChar>
+        )>
+    );
+    assert_eq!(
+        desc,
+        "string(len 1..=64 chars, chars ['-', '0'-'9', 'A'-'Z', '_', 'a'-'z'], first ['0'-'9', 'A'-'Z', 'a'-'z'])",
+    );
 }
 
+#[cfg(feature = "serde")]
 #[test]
-fn cargo_package_name_error_implements_display_and_error() {
-    // The flat error implements `Display` and `Error`, so it works
-    // with `?`, `anyhow`, and the stdlib error machinery — both
-    // impls generated from the declaration's per-arm literals, no
-    // derive macro involved.
-    let _: &dyn Error = &CargoPackageNameError::BadFirstChar;
-    let rendered = CargoPackageNameError::Length { actual: 0 }.to_string();
-    assert_eq!(rendered, "cargo package name length 0 not in 1..=64");
+fn cargo_package_name_serde_round_trips_and_gates_invalid_wire_data() {
+    let name = CargoPackageName::try_from("vs-core").unwrap();
+    let json = serde_json::to_string(&name).unwrap();
+    assert_eq!(json, r#""vs-core""#);
+    assert_eq!(
+        serde_json::from_str::<CargoPackageName>(&json).unwrap(),
+        name
+    );
+
+    let err = serde_json::from_str::<CargoPackageName>(r#""-bad""#).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("must start with an ASCII alphanumeric character"),
+        "unexpected serde error: {err}",
+    );
+
+    let norm: NormalizedPackageName = serde_json::from_str(r#""VS-Core_1""#).unwrap();
+    assert_eq!(norm.as_inner(), "vs-core_1");
+    assert_eq!(serde_json::to_string(&norm).unwrap(), r#""vs-core_1""#);
+    assert_eq!(
+        serde_json::from_str::<NormalizedPackageName>(&serde_json::to_string(&norm).unwrap())
+            .unwrap(),
+        norm,
+    );
+
+    let trimmed: TrimmedPackageName = serde_json::from_str(r#""  VS-Core_1  ""#).unwrap();
+    assert_eq!(trimmed.as_inner(), "vs-core_1");
+    assert_eq!(serde_json::to_string(&trimmed).unwrap(), r#""vs-core_1""#);
+}
+
+#[cfg(feature = "proptest")]
+proptest::proptest! {
+    #[test]
+    fn cargo_package_name_arbitrary_and_profiled_strategies_stay_admissible(
+        name in proptest::arbitrary::any::<CargoPackageName>(),
+        norm in proptest::arbitrary::any::<NormalizedPackageName>(),
+        short in vs::profiled_refined::<
+            String,
+            All<(LenChars<1, 64>, FirstChar<AsciiAlphanumeric>, EachChar<IdentDashChar>)>,
+        >(vs::SizeProfile::small_valid(8)),
+    ) {
+        let len = name.as_inner().chars().count();
+        proptest::prop_assert!((1..=64).contains(&len));
+        proptest::prop_assert!(name.as_inner().chars().next().unwrap().is_ascii_alphanumeric());
+        proptest::prop_assert!(
+            name.as_inner()
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        );
+
+        proptest::prop_assert_eq!(norm.as_inner(), norm.as_inner().trim());
+        proptest::prop_assert_eq!(norm.as_inner(), &norm.as_inner().to_ascii_lowercase());
+
+        proptest::prop_assert!((1..=8).contains(&short.as_inner().chars().count()));
+    }
 }

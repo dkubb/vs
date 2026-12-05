@@ -1,113 +1,227 @@
-//! The `f: A → B` property harness (`whittle::testing`).
-//!
-//! DOGFOODING §2.5 obligation 2 as a one-liner per function:
-//! generate valid inputs via `Arbitrary<Refined<T, R>>`, assert `f`
-//! is total ([`prop_total`]) and — only when the return type does
-//! not already carry the invariant — that the image satisfies a
-//! stated output rule ([`prop_image_refines`]).
+//! Macro-free Layer 4 property-testing harness, oracle, and failure-mode
+//! integration fixtures (`ARC-L4-01`, `ARC-TEST-01`, `VS-SCH-02`, `VS-TEST-01`).
 
 #![expect(
     clippy::unwrap_used,
     clippy::disallowed_methods,
-    reason = "integration test: unwrap keeps the focus on the API"
+    reason = "integration test: unwrap keeps the focus on the facade API"
 )]
 
-use whittle::primitive::{LenChars, NumericError, Within};
-use whittle::schema::{Scalar, ScalarKind};
-use whittle::testing::{assert_schema_boundary_matrix, prop_image_refines, prop_total};
-use whittle::{Refined, Rule};
+use core::fmt::{self, Display, Formatter};
+use proptest::arbitrary::{Arbitrary, any};
+use proptest::prelude::*;
+use vs::primitive::{
+    AllItems, AndCollection, AsciiAlphanumeric, AsciiDigit, BoundedLine, CharExcept, EachChar,
+    EqualTo, GreaterThan, IdentityKey, ItemPredicate, LenChars, LenItems, Not, NumericError,
+    Sorted, Within,
+};
+use vs::testing::{
+    SchemaProbe, assert_collection_boundary_matrix, assert_int_boundary_matrix,
+    assert_string_boundary_matrix, prop_image_refines, prop_rule_schema_cross_check,
+    prop_schema_cross_check, prop_string_schema_cross_check, prop_total,
+};
+use vs::transform::AsciiLowercase;
+use vs::{
+    And, ArbitraryChar, ArbitraryCheck, ArbitraryPredicate, ArbitraryRule, Check, Filter, Model,
+    Refined, Rule, SizeProfile, SpecRule, StableModel, profiled_refined,
+};
 
-/// A booked-seat count for a 100-seat cabin.
-type BookedSeats = Refined<u8, Within<0, 100>>;
+// ─── Opt-in `ArbitraryCheck` forwarding to `Filter<P>` ──────────────────────
 
-/// `f: BookedSeats → u8` with a raw output type. The signature does
-/// not carry the output invariant (`0..=100`), so obligation 2 has
-/// both halves: totality AND image-validity against a stated rule.
-fn seats_remaining(booked: BookedSeats) -> u8 {
-    100 - booked.as_inner()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OddErr;
+
+impl Model for OddErr {
+    type M = Self;
+}
+
+impl StableModel for OddErr {}
+
+impl Display for OddErr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("expected even integer")
+    }
+}
+
+struct EvenCheck;
+
+impl Check<i32> for EvenCheck {
+    type Error = OddErr;
+
+    fn check(v: &i32) -> Result<(), OddErr> {
+        if (*v & 1) == 0 { Ok(()) } else { Err(OddErr) }
+    }
+}
+
+impl ArbitraryCheck<i32> for EvenCheck {
+    type Strategy = BoxedStrategy<i32>;
+
+    fn arbitrary_strategy() -> Self::Strategy {
+        (-500_i32..=500_i32)
+            .prop_map(|n| n.checked_mul(2).unwrap())
+            .boxed()
+    }
+}
+
+// ─── Opaque custom rule with manual user `Arbitrary` strategy (unblocked) ───
+
+struct MultipleOfThree;
+
+impl SpecRule<i32> for MultipleOfThree {
+    type Error = OddErr;
+}
+
+impl Rule<i32> for MultipleOfThree {
+    fn refine(raw: i32) -> Result<i32, OddErr> {
+        if raw.checked_rem(3) == Some(0) {
+            Ok(raw)
+        } else {
+            Err(OddErr)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TripletValue(Refined<i32, MultipleOfThree>);
+
+impl Arbitrary for TripletValue {
+    type Parameters = ();
+    type Strategy = BoxedStrategy<Self>;
+
+    fn arbitrary_with((): Self::Parameters) -> Self::Strategy {
+        (-300_i32..=300_i32)
+            .prop_map(|n| Self(Refined::try_new(n.checked_mul(3).unwrap()).unwrap()))
+            .boxed()
+    }
+}
+
+// ─── Deliberately broken generator proving `Refined::try_new` catches bugs ──
+
+struct AlwaysPosRule;
+
+impl SpecRule<i32> for AlwaysPosRule {
+    type Error = OddErr;
+}
+
+impl Rule<i32> for AlwaysPosRule {
+    fn refine(raw: i32) -> Result<i32, OddErr> {
+        if raw > 0 { Ok(raw) } else { Err(OddErr) }
+    }
+}
+
+impl ArbitraryRule<i32> for AlwaysPosRule {
+    type Strategy = BoxedStrategy<i32>;
+
+    fn arbitrary_strategy() -> Self::Strategy {
+        // Buggy strategy emitting inadmissible `0`.
+        Just(0_i32).boxed()
+    }
+}
+
+// ─── Unsatisfiable `ItemPredicate` for `AnyOf` loud failure ─────────────────
+
+struct NeverMatches;
+
+impl ItemPredicate<u8> for NeverMatches {
+    fn matches(_item: &u8) -> bool {
+        false
+    }
+}
+
+impl ArbitraryPredicate<u8> for NeverMatches {
+    fn try_matching_strategy() -> Option<BoxedStrategy<u8>> {
+        None
+    }
 }
 
 #[test]
-fn seats_remaining_is_total() {
-    // ─── Totality: no admissible booking count panics. ──────────
-    //
-    // `100 - booked` cannot underflow because the domain rule
-    // bounds `booked` at 100 — the property documents exactly that
-    // reliance on the input rule.
-    prop_total(seats_remaining);
-}
+fn testing_oracles_validate_totality_image_boundaries_and_schema_agreement() {
+    prop_total(any::<Refined<i32, Within<-100, 100>>>(), |r| {
+        i64::from(*r.as_inner()).checked_add(1).unwrap()
+    });
 
-#[test]
-fn seats_remaining_image_refines_seat_range() {
-    // ─── Image-validity: every output lies in `0..=100`. ────────
-    //
-    // The output is a raw `u8`, so the type proves only `0..=255`;
-    // the residual `0..=100` claim is the harness's job. On failure
-    // the panic names the rule, shows the exact rejection error,
-    // and proptest reports the minimal offending input.
-    prop_image_refines::<Within<0, 100>, _, _, _>(seats_remaining);
-}
+    prop_image_refines::<_, i32, GreaterThan<0>, _>(any::<Refined<i32, Within<0, 100>>>(), |r| {
+        r.into_inner().checked_add(1).unwrap()
+    });
 
-/// A passenger display name: 1..=8 chars.
-type DisplayName = Refined<String, LenChars<1, 8>>;
-
-/// `f: DisplayName → DisplayName` returns a *refined* `B`: the
-/// output invariant is carried by the type, so image-validity is
-/// discharged by construction ("delete the test the type proves").
-fn initial(name: DisplayName) -> DisplayName {
-    let head: String = name.into_inner().chars().take(1).collect();
-    Refined::try_new(head).expect("one char of a non-empty name is within 1..=8 chars")
-}
-
-#[test]
-fn initial_is_total() {
-    // ─── Refined return type: totality is the ONLY residual. ────
-    //
-    // No `prop_image_refines` companion: `DisplayName` cannot exist
-    // without `LenChars<1, 8>` having accepted it, so an image test
-    // would re-prove what the type already carries. The interesting
-    // residual is the `expect` inside `initial` — totality covers
-    // it across the whole admitted input set.
-    prop_total(initial);
-}
-
-#[test]
-fn rule_membership_check_matches_harness_semantics() {
-    // ─── R-D8: membership via `refine` — the harness's image check
-    //     is exactly this predicate. Pin the semantics with one
-    //     accept and one reject witness (exact variants).
-    assert_eq!(<Within<0, 100> as Rule<u8>>::refine(100_u8).unwrap(), 100);
-    assert_eq!(
-        <Within<0, 100> as Rule<u8>>::refine(101_u8).unwrap_err(),
-        NumericError::OutOfRange { value: 101 },
+    assert_int_boundary_matrix::<i32, Within<-16, 16>>();
+    assert_int_boundary_matrix::<i32, Not<EqualTo<0>>>();
+    assert_string_boundary_matrix::<BoundedLine<64>>();
+    assert_collection_boundary_matrix::<
+        i32,
+        AndCollection<LenItems<1, 6>, AllItems<Within<1, 100>>, NumericError>,
+        _,
+        _,
+    >(
+        |i| i32::try_from(i).unwrap().checked_add(1).unwrap(),
+        |v| SchemaProbe::int(i128::from(*v)),
     );
+    assert_collection_boundary_matrix::<i32, Sorted<IdentityKey>, _, _>(
+        |i| i32::try_from(i).unwrap(),
+        |v| SchemaProbe::int(i128::from(*v)),
+    );
+
+    prop_schema_cross_check::<i32, Within<-50, 50>, _, _>(any::<i32>(), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+    prop_rule_schema_cross_check::<i32, Within<1, 25>, _, _>(any::<i32>(), |v| {
+        SchemaProbe::int(i128::from(*v))
+    });
+    prop_string_schema_cross_check::<
+        AsciiLowercase<And<LenChars<1, 16>, EachChar<AsciiAlphanumeric>>>,
+    >();
+}
+
+proptest! {
+    #[test]
+    fn arbitrary_check_generates_valid_filter_values(val in any::<Refined<i32, Filter<EvenCheck>>>()) {
+        prop_assert_eq!(*val.as_inner() & 1, 0);
+    }
+
+    #[test]
+    fn opaque_custom_rule_allows_manual_arbitrary_strategy(val in any::<TripletValue>()) {
+        prop_assert_eq!(val.0.as_inner().checked_rem(3), Some(0));
+    }
+
+    #[test]
+    fn profiled_refined_clamps_string_lengths_without_invalid_samples(
+        s in profiled_refined::<String, BoundedLine<128>>(SizeProfile::small_valid(12)),
+    ) {
+        prop_assert!(s.as_inner().chars().count() <= 12);
+    }
 }
 
 #[test]
-fn booked_seats_boundary_matrix_is_schema_derived() {
-    // ─── R-T1, schema-derived: obligation 1 (constructor
-    //     faithfulness) without restating a single bound. The
-    //     matrix (−1, 0, 1, 99, 100, 101 — with −1 skipped because
-    //     u8 cannot represent it) and every expected verdict are
-    //     read off `Within<0, 100>`'s schema; `refine` must agree
-    //     at each point. The exact reject VARIANT stays pinned by
-    //     `rule_membership_check_matches_harness_semantics` above —
-    //     the matrix asserts placement only.
-    assert_schema_boundary_matrix::<u8, Within<0, 100>>(
-        |seats| (ScalarKind::Integer, Scalar::Int(i128::from(*seats))),
-        extract_u8,
-    );
+#[should_panic(expected = "ArbitraryRule strategy emitted an inadmissible value")]
+fn inadmissible_generator_panics_loudly() {
+    let mut runner = proptest::test_runner::TestRunner::default();
+    let _inadmissible: Refined<i32, AlwaysPosRule> = any::<Refined<i32, AlwaysPosRule>>()
+        .new_tree(&mut runner)
+        .unwrap()
+        .current();
 }
 
-/// Partial inverse of the embedding: `None` for boundary points u8
-/// cannot represent (the matrix skips them).
-#[expect(
-    clippy::return_and_then,
-    reason = "the branch-free and_then chain keeps this fn fully covered: a `?` \
-              would add a None arm no boundary candidate reaches"
-)]
-fn extract_u8(_kind: ScalarKind, scalar: Scalar) -> Option<u8> {
-    scalar
-        .as_int()
-        .and_then(|widened| u8::try_from(widened).ok())
+#[test]
+#[should_panic(expected = "uninhabited Not<R> numeric domain")]
+fn uninhabited_not_primitive_fails_loudly() {
+    drop(<Not<Within<-128, 127>> as ArbitraryRule<i8>>::arbitrary_strategy());
+}
+
+#[test]
+#[should_panic(expected = "empty CharSet")]
+fn uninhabited_char_predicate_fails_loudly() {
+    type EmptyChars = CharExcept<AsciiDigit, AsciiDigit>;
+    drop(EmptyChars::char_strategy());
+}
+
+#[test]
+#[should_panic(expected = "uninhabited And conjunction: empty schema intersection")]
+fn uninhabited_conjunction_fails_loudly() {
+    drop(<And<EqualTo<0>, EqualTo<1>> as ArbitraryRule<i32>>::arbitrary_strategy());
+}
+
+#[test]
+#[should_panic(expected = "ArbitraryPredicate is unsatisfiable")]
+fn unsatisfiable_any_of_fails_loudly() {
+    drop(vs::primitive::AnyOf::<NeverMatches>::arbitrary_strategy());
 }

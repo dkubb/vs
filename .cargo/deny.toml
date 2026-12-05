@@ -3,7 +3,11 @@ all-features = false
 no-default-features = false
 
 [advisories]
-ignore = []
+ignore = [
+  # `chrono` is required by the normative `VS-PRIM-04` / `ARC-L4-02` feature
+  # surface until a future `jiff`/`time` migration replaces it.
+  { id = "RUSTSEC-2026-0543", reason = "chrono is required by VS-PRIM-04 / ARC-L4-02 until a future jiff/time migration" },
+]
 
 [licenses]
 allow = [

@@ -1,71 +1,46 @@
-//! Canonicalised domain newtype with a flat error.
+//! Canonicalised domain newtype with a flat error via `refinement!`
+//! (`VS-CORE-05`, `VS-API-02`, `ARC-L3-01`).
 //!
-//! Transformers (`AsciiLowercase<R>`, `AsciiUppercase<R>`,
-//! `Trim<R>`) rewrite the input *before* the inner rule runs, so
-//! the stored carrier is always the canonical form. Two inputs
-//! that differ only in case land in the same equivalence class:
-//! `Sha1HashHex::try_new("ABC...")` and `Sha1HashHex::try_new(
-//! "abc...")` produce equal newtypes.
-//!
-//! This is the standard pattern for case-insensitive identifiers:
-//! hex hashes, hostnames, IANA tokens, base16 IDs. The newtype
-//! exposes only the canonical form; the flat error names each
-//! externally distinguishable failure mode (`Length`, `NonHex`)
-//! without leaking the underlying `StringError` shape.
+//! `AsciiLowercase<HexFixedAny<40>>` folds case before validation so inputs
+//! differing only in case canonicalise into the same equivalence class, while
+//! the error block projects `StringError` into a flat domain error enum.
 
 #![expect(
     clippy::unwrap_used,
     clippy::disallowed_methods,
-    clippy::missing_errors_doc,
-    missing_docs,
-    reason = "integration test: unwrap keeps the focus on the API; pedagogical try_new omits doc"
+    reason = "integration test: unwrap keeps the focus on canonicalisation behaviour"
 )]
 
-use whittle::Refined;
-use whittle::primitive::{HexFixedAny, StringError};
-use whittle::transform::AsciiLowercase;
+use core::error::Error;
 
-/// 40-char lowercase hex string (SHA-1 shape). Input may be in
-/// any case; storage is canonical lowercase. The inner
-/// `Refined<...>` is private so callers cannot bypass `try_new`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Sha1HashHex(Refined<String, AsciiLowercase<HexFixedAny<40>>>);
+use vs::primitive::{HexFixedAny, StringError};
+use vs::refinement;
+use vs::transform::AsciiLowercase;
 
-/// Flat domain error.
-///
-/// `HexFixedAny<40>` distinguishes the fixed-length failure
-/// (`BadHexLength`) from the bad-character failure (`BadChar`);
-/// the flat enum mirrors that distinction with named variants the
-/// public API can match on.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Sha1HashHexError {
-    /// Input did not have exactly 40 characters.
-    #[error("sha1 hash length {actual} is not 40")]
-    Length { actual: usize },
-    /// Character at the given UTF-8 byte offset is not a hex digit.
-    #[error("sha1 hash has a non-hex character at byte offset {offset}")]
-    NonHex { offset: usize },
-}
+refinement! {
+    /// 40-character lowercase hex string (SHA-1 shape).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub Sha1HashHex: String, AsciiLowercase<HexFixedAny<40>>;
+    impl Display;
+    impl TryFrom<&str>;
+    impl AsRef<str>;
 
-impl Sha1HashHex {
-    pub fn try_new(raw: String) -> Result<Self, Sha1HashHexError> {
-        Refined::try_new(raw)
-            .map(Self)
-            .map_err(|err: StringError| match err {
-                StringError::BadHexLength { actual } => Sha1HashHexError::Length { actual },
-                StringError::BadChar { offset } => Sha1HashHexError::NonHex { offset },
-                StringError::CharCountOutOfRange { .. }
-                | StringError::ByteLenOutOfRange { .. }
-                | StringError::Empty
-                | StringError::BadFirstChar => {
-                    unreachable!("composition emits only BadHexLength and BadChar")
-                }
-            })
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.0.as_inner()
+    /// Flat domain error for [`Sha1HashHex`].
+    error StringError => pub Sha1HashHexError {
+        /// Input did not have exactly 40 bytes/characters.
+        StringError::BadHexLength { actual } => Length {
+            /// Observed UTF-8 byte length of the input.
+            actual: usize,
+        }: "sha1 hash length {actual} is not 40",
+        /// Character at the given UTF-8 byte offset is not a hex digit.
+        StringError::BadChar { offset } => NonHex {
+            /// UTF-8 byte offset of the first non-hex character.
+            offset: usize,
+        }: "sha1 hash has a non-hex character at byte offset {offset}",
+        unreachable StringError::CharCountOutOfRange { .. }
+            | StringError::ByteLenOutOfRange { .. }
+            | StringError::Empty
+            | StringError::BadFirstChar,
     }
 }
 
@@ -75,28 +50,18 @@ const LOWER: &str = "5baa61e4c9b93f3f0682250b6cf8331b7ee68fd8";
 #[test]
 fn sha1_hash_hex_canonicalises_mixed_case_input_to_lowercase() {
     let hash = Sha1HashHex::try_new(MIXED.to_string()).unwrap();
-    assert_eq!(hash.as_str(), LOWER);
+    assert_eq!(<Sha1HashHex as AsRef<str>>::as_ref(&hash), LOWER);
+    assert_eq!(hash.to_string(), LOWER);
 }
 
 #[test]
 fn sha1_hash_hex_stores_already_lowercase_input_unchanged() {
-    let hash = Sha1HashHex::try_new(LOWER.to_string()).unwrap();
-    assert_eq!(hash.as_str(), LOWER);
-}
-
-#[test]
-fn sha1_hash_hex_canonicalises_fully_uppercase_input_to_lowercase() {
-    let upper = MIXED.to_ascii_uppercase();
-    let hash = Sha1HashHex::try_new(upper).unwrap();
-    assert_eq!(hash.as_str(), LOWER);
+    let hash = Sha1HashHex::try_from(LOWER).unwrap();
+    assert_eq!(hash.as_inner(), LOWER);
 }
 
 #[test]
 fn sha1_hash_hex_inputs_differing_only_in_case_are_equal() {
-    // The load-bearing property of a canonicalised newtype: case
-    // is folded away before storage, so equivalent inputs produce
-    // equal values. Downstream code can use `==` and `Hash`
-    // without re-canonicalising.
     let upper = Sha1HashHex::try_new(MIXED.to_ascii_uppercase()).unwrap();
     let lower = Sha1HashHex::try_new(MIXED.to_ascii_lowercase()).unwrap();
     assert_eq!(upper, lower);
@@ -105,15 +70,19 @@ fn sha1_hash_hex_inputs_differing_only_in_case_are_equal() {
 #[test]
 fn sha1_hash_hex_rejects_short_input_with_length_variant() {
     let err = Sha1HashHex::try_new("abc123".to_string()).unwrap_err();
+    let _: &dyn Error = &err;
     assert_eq!(err, Sha1HashHexError::Length { actual: 6 });
+    assert_eq!(err.to_string(), "sha1 hash length 6 is not 40");
 }
 
 #[test]
 fn sha1_hash_hex_rejects_non_hex_character_with_offset() {
-    // Replace the 3rd char with `g` — not a hex digit. Length is
-    // still 40, so the per-char check is the rejection path.
     let mut bad = String::from(LOWER);
     bad.replace_range(2..3, "g");
     let err = Sha1HashHex::try_new(bad).unwrap_err();
     assert_eq!(err, Sha1HashHexError::NonHex { offset: 2 });
+    assert_eq!(
+        err.to_string(),
+        "sha1 hash has a non-hex character at byte offset 2",
+    );
 }
