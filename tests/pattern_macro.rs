@@ -33,7 +33,31 @@ define_pattern!(
     pub LowerSlug = r"[a-z0-9-]+"
 );
 define_pattern!(UpperCode = r"[A-Z0-9]+");
+define_pattern!(
+    /// Lowercase ASCII word anchored explicitly with `\A...\z`.
+    pub Exact = r"\A[a-z]+\z"
+);
 define_pattern!(EscapedDollar = r"[0-9]+\$");
+define_pattern!(EscapedZ = r"foo\\z");
+define_pattern!(EscapedBackslashZAnchor = r"foo\\\z");
+define_pattern!(
+    #[cfg(any())]
+    DisabledPattern = r"[a-z]+"
+);
+define_pattern!(
+    #[cfg(test)]
+    TestOnlyPattern = r"\A[a-z]+\z"
+);
+define_pattern!(
+    /// Disabled cfg variant proving marker and impl share `#[cfg(...)]`.
+    #[cfg(any())]
+    pub PlatformCode = r"[0-9]+"
+);
+define_pattern!(
+    /// Active cfg variant proving marker and impl share `#[cfg(...)]`.
+    #[cfg(all())]
+    pub PlatformCode = r"\A[a-z]+\z"
+);
 define_pattern!(UninhabitedWordBoundary = r"\b\B");
 define_pattern!(UninhabitedEmptyClass = r"[^\s\S]");
 
@@ -118,6 +142,18 @@ fn whole_string_anchoring_alternation_multiline_and_extended_positive_control() 
         Refined::<&str, ExtendedCommentOk>::try_new("xx"),
         Err(PatternError::NoMatch),
     );
+
+    // Explicit `\A...\z` anchoring, escaped `\\z` vs `\\\z`, and forwarded `#[cfg(...)]`.
+    assert!(Exact::accepts("abc"));
+    assert!(!Exact::accepts("ABC"));
+    assert!(EscapedZ::accepts(r"foo\z"));
+    assert!(!EscapedZ::accepts(r"foo\"));
+    assert!(EscapedBackslashZAnchor::accepts(r"foo\"));
+    assert!(!EscapedBackslashZAnchor::accepts(r"foo\z"));
+    assert!(TestOnlyPattern::accepts("hello"));
+    assert!(!TestOnlyPattern::accepts("123"));
+    assert!(PlatformCode::accepts("alpha"));
+    assert!(!PlatformCode::accepts("123"));
 }
 
 #[test]
@@ -246,12 +282,20 @@ proptest::proptest! {
         name in proptest::arbitrary::any::<Refined<String, Name>>(),
         slug in proptest::arbitrary::any::<DomainSlug>(),
         dollar in proptest::arbitrary::any::<Refined<String, EscapedDollar>>(),
+        exact in <Exact as vs::ArbitraryRule<String>>::arbitrary_strategy(),
+        escaped_z in proptest::arbitrary::any::<Refined<String, EscapedZ>>(),
+        escaped_bs_z in proptest::arbitrary::any::<Refined<String, EscapedBackslashZAnchor>>(),
+        test_only in proptest::arbitrary::any::<Refined<String, TestOnlyPattern>>(),
         conj in proptest::arbitrary::any::<Refined<String, And<Scheme, LowerSlug>>>(),
     ) {
         proptest::prop_assert!(Name::accepts(name.as_inner().as_str()));
         proptest::prop_assert!(LowerSlug::accepts(slug.as_inner().as_str()));
         proptest::prop_assert!(dollar.as_inner().ends_with('$'));
         proptest::prop_assert!(EscapedDollar::accepts(dollar.as_inner().as_str()));
+        proptest::prop_assert!(Exact::accepts(exact.as_str()));
+        proptest::prop_assert_eq!(escaped_z.as_inner(), r"foo\z");
+        proptest::prop_assert_eq!(escaped_bs_z.as_inner(), r"foo\");
+        proptest::prop_assert!(TestOnlyPattern::accepts(test_only.as_inner().as_str()));
         proptest::prop_assert!(
             conj.as_inner() == "http" || conj.as_inner() == "https",
         );

@@ -24,7 +24,7 @@ jobs:
       - name: Install pinned CI CLI tools
         uses: taiki-e/install-action@v2
         with:
-          tool: just@1.58.0,cargo-binstall,cargo-deny@0.20.2
+          tool: just@1.58.0,cargo-binstall@1.29.0,cargo-deny@0.20.2
       - name: Install pinned mado and rust-script
         run: cargo binstall --no-confirm mado@0.3.1 rust-script@0.36.0
       - name: Cache Verus and verusfmt tools
@@ -56,7 +56,7 @@ jobs:
       - name: Install pinned verify-gate CLI tools
         uses: taiki-e/install-action@v2
         with:
-          tool: just@1.58.0,cargo-binstall,cargo-nextest@0.9.122
+          tool: just@1.58.0,cargo-binstall@1.29.0,cargo-nextest@0.9.122
       - name: Install pinned rust-script
         run: cargo binstall --no-confirm rust-script@0.36.0
       - name: Cache Verus and verusfmt tools

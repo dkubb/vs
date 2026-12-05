@@ -29,7 +29,7 @@ jobs:
       - name: Install pinned CI CLI tools
         uses: taiki-e/install-action@v2
         with:
-          tool: just@1.58.0,cargo-binstall
+          tool: just@1.58.0,cargo-binstall@1.29.0
       - name: Install pinned rust-script
         run: cargo binstall --no-confirm rust-script@0.36.0
       - name: Install pinned cargo-verus-mutants
@@ -67,7 +67,7 @@ jobs:
       - name: Install pinned CI CLI tools
         uses: taiki-e/install-action@v2
         with:
-          tool: just@1.58.0,cargo-binstall
+          tool: just@1.58.0,cargo-binstall@1.29.0
       - name: Install pinned rust-script
         run: cargo binstall --no-confirm rust-script@0.36.0
       - name: Install pinned cargo-verus-mutants

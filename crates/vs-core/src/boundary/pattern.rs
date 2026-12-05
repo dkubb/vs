@@ -361,17 +361,27 @@ where
 
 // ─── Proptest `ArbitraryRule` (Layer 4 TCB, `VS-SCH-02`) ─────────────────────
 
-/// Strip the outermost `^` and real unescaped `$` anchors from `re`.
+/// Strip the outermost `^`/`\A` and real unescaped `$`/`\z` anchors from `re`.
 ///
-/// A leading `^` is always a start anchor (an escaped literal `\^` begins with
-/// `\`). A trailing `$` is an end anchor only when preceded by an even run of
-/// backslashes: `[0-9]+\$` ends with an escaped literal `$` and stays intact,
-/// whereas `a\\$` ends with an escaped backslash followed by a real `$` anchor
-/// and strips to `a\\`.
+/// A leading `^` or `\A` is always a start anchor (escaped literals `\^` and
+/// `\\A` begin with `\^` / `\\`). A trailing `$` or `\z` is an end anchor only
+/// when the prefix immediately before that anchor token ends with an even run
+/// of backslashes: `[0-9]+\$` and `foo\\z` end with escaped literals (`$` and
+/// `\z`'s backslash, respectively) and stay intact, whereas `a\\$` and
+/// `foo\\\z` end with an escaped backslash followed by a real end anchor and
+/// strip to `a\\` and `foo\\`.
+///
+/// Only literal boundary anchors are stripped; inline flag-prefixed anchors
+/// such as `(?m)^abc$` remain interior and are rejected loudly by
+/// `proptest::string::string_regex`.
 #[cfg(feature = "proptest")]
 fn strip_outer_anchors(re: &str) -> &str {
-    let re = re.strip_prefix('^').unwrap_or(re);
-    match re.strip_suffix('$') {
+    let re = re
+        .strip_prefix('^')
+        .or_else(|| re.strip_prefix(r"\A"))
+        .unwrap_or(re);
+    let candidate = re.strip_suffix('$').or_else(|| re.strip_suffix(r"\z"));
+    match candidate {
         Some(stripped)
             if stripped
                 .chars()
@@ -402,9 +412,12 @@ where
     /// Panics loudly when:
     /// - a handwritten [`RegexPattern`] supplies a malformed regex;
     /// - the pattern is uninhabited (such as `\b\B` or `[^\s\S]`); or
-    /// - the pattern retains interior zero-width anchors (such as `^a$|^b$`)
-    ///   that `proptest::string::string_regex` cannot generate (rewrite as one
-    ///   outer anchor pair over a group, e.g. `^(?:a|b)$`).
+    /// - the pattern retains interior zero-width anchors (such as `^a$|^b$` or
+    ///   inline flag-prefixed anchors like `(?m)^abc$`, which are not stripped
+    ///   because `(?m)` precedes `^`) that `proptest::string::string_regex`
+    ///   cannot generate (rewrite as one outer anchor pair over a group, e.g.
+    ///   `^(?:a|b)$`, or omit redundant anchors since [`Pattern`] always matches
+    ///   whole-string as `\A(?:RE)\z`).
     #[inline]
     fn arbitrary_strategy() -> Self::Strategy {
         use proptest::strategy::Strategy as _;
@@ -460,7 +473,10 @@ mod tests {
     define_pattern!(EmptyOnly = "");
     define_pattern!(LowerLetters = r"[a-z]+");
     define_pattern!(UpperLetters = r"[A-Z]+");
+    define_pattern!(pub Exact = r"\A[a-z]+\z");
     define_pattern!(EscapedDollar = r"[0-9]+\$");
+    define_pattern!(EscapedZ = r"foo\\z");
+    define_pattern!(EscapedBackslashZAnchor = r"foo\\\z");
     define_pattern!(UninhabitedWordBoundary = r"\b\B");
     define_pattern!(UninhabitedEmptyClass = r"[^\s\S]");
     define_pattern!(InteriorAnchors = r"^a$|^b$");
@@ -557,6 +573,14 @@ mod tests {
             Refined::<&str, ExtendedCommentOk>::try_new("y"),
             Err(PatternError::NoMatch),
         );
+
+        // Explicit `\A...\z` and escaped trailing `\\z` vs `\\\z` patterns.
+        assert!(Exact::accepts("abc"));
+        assert!(!Exact::accepts("ABC"));
+        assert!(EscapedZ::accepts(r"foo\z"));
+        assert!(!EscapedZ::accepts(r"foo\"));
+        assert!(EscapedBackslashZAnchor::accepts(r"foo\"));
+        assert!(!EscapedBackslashZAnchor::accepts(r"foo\z"));
 
         // Uninhabited regexes compile cleanly and reject every input with NoMatch.
         assert_eq!(
@@ -717,11 +741,28 @@ mod tests {
         use super::strip_outer_anchors;
 
         assert_eq!(strip_outer_anchors(r"^abc$"), "abc");
+        assert_eq!(strip_outer_anchors(r"\A[a-z]+\z"), "[a-z]+");
+        assert_eq!(strip_outer_anchors(r"\Aabc"), "abc");
+        assert_eq!(strip_outer_anchors(r"abc\z"), "abc");
+        assert_eq!(strip_outer_anchors(r"\A\z"), "");
+        assert_eq!(strip_outer_anchors(r"\\Aabc"), r"\\Aabc");
         assert_eq!(strip_outer_anchors(r"[0-9]+\$"), r"[0-9]+\$");
         assert_eq!(strip_outer_anchors(r"a\\$"), r"a\\");
         assert_eq!(strip_outer_anchors(r"a\\\$"), r"a\\\$");
+        assert_eq!(strip_outer_anchors(r"foo\\z"), r"foo\\z");
+        assert_eq!(strip_outer_anchors(r"foo\\\z"), r"foo\\");
+        assert_eq!(strip_outer_anchors(r"foo\\\\z"), r"foo\\\\z");
         assert_eq!(strip_outer_anchors(r"\^a"), r"\^a");
+        assert_eq!(strip_outer_anchors(r"(?m)^abc$"), "(?m)^abc");
         assert_eq!(strip_outer_anchors(r"abc"), "abc");
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    #[should_panic(expected = "pattern must be inhabited and generatable")]
+    fn arbitrary_inline_flag_prefixed_anchor_fails_loudly() {
+        let _strat =
+            <Multiline as crate::boundary::proptest::ArbitraryRule<String>>::arbitrary_strategy();
     }
 
     #[cfg(feature = "proptest")]
@@ -770,6 +811,9 @@ mod tests {
             owned in proptest::arbitrary::any::<Refined<String, Name>>(),
             boxed in proptest::arbitrary::any::<Refined<Box<str>, Digits>>(),
             cow in proptest::arbitrary::any::<Refined<Cow<'static, str>, EscapedDollar>>(),
+            exact in <Exact as crate::boundary::proptest::ArbitraryRule<String>>::arbitrary_strategy(),
+            escaped_z in proptest::arbitrary::any::<Refined<String, EscapedZ>>(),
+            escaped_bs_z in proptest::arbitrary::any::<Refined<String, EscapedBackslashZAnchor>>(),
         ) {
             let again_owned = Refined::<String, Name>::try_new(owned.as_inner().clone())
                 .expect("generated Name must round-trip");
@@ -784,6 +828,13 @@ mod tests {
                 Refined::<Cow<'static, str>, EscapedDollar>::try_new(cow.as_inner().clone())
                     .expect("generated EscapedDollar must round-trip");
             proptest::prop_assert_eq!(again_cow.as_inner(), cow.as_inner());
+
+            let refined_exact = Refined::<String, Exact>::try_new(exact.clone())
+                .expect("generated Exact must satisfy \\A[a-z]+\\z");
+            proptest::prop_assert_eq!(refined_exact.as_inner(), &exact);
+
+            proptest::prop_assert_eq!(escaped_z.as_inner(), r"foo\z");
+            proptest::prop_assert_eq!(escaped_bs_z.as_inner(), r"foo\");
         }
     }
 }
