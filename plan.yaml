@@ -1045,7 +1045,7 @@ tasks:
 - id: DM-18
   title: Confirmation data-modelling (2026-12-v7) audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading data-modelling 2026-12-v7 to confirm Q-01..Q-03 closure, check scripts/verify and the workspace for any remaining bypasses, and confirm all offline gates exit 0.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-17
