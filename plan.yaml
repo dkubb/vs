@@ -789,12 +789,14 @@ tasks:
 - id: FIX-05
   title: Fix F-11 enable cargo-mutants on crates/vs-macros/src/*.rs and close all survivors
   description: Add crates/vs-macros/src/*.rs to examine_globs in .cargo/mutants.toml, run lint-capped cargo-mutants over all 156 vs-macros mutants, triage and kill every non-equivalent survivor with targeted unit/compile-fail tests in crates/vs-macros, and verify 0 missed mutants, 100% 4-axis coverage, and just ci.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
   git_branch: dkubb/fix/fix-05-vs-macros-mutants
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-05
+  git_base_revision: 2b154b4759bab7803e68760c2c3e55e369b05ce3
+  git_head_revision: 39c5dd27bc192ea7bc17647602a83692cc1e2ee7
 - id: FIX-06
   title: Fix F-02/F-04/F-05(#2,#3,#5,#6)/F-08/F-12/F-13 proptest/testing gaps and complete proptest.rs mutation sweep
   description: 'Fix AndCollection::schema_hint opaque drop and hi==0 short-circuit (F-02); delegate HexFixedLower/HexFixedAny schema_hint to Some(Self::schema()) and add exhaustive assert_eq!(schema_hint(), Some(schema())) across all SchemaRule types (F-04); fix EachChar<EmptyPred> constructive empty string (F-08); add UniqueByKey<IdentityKey> schema fusion and strategy_constrained_by_schema in AndLift/All/AllLift (F-12); add #[should_panic] negative controls for prop_total & prop_string_schema_cross_check, direct Sorted<IdentityKey>::schema_hint assertion, and edge_biased_i128 interior 2..=998 diversity check (F-05 #2/#3/#5/#6, F-13); sweep remaining 652 mutants in boundary/proptest.rs under cap_lints = true and close real survivors.'
