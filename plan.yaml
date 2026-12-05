@@ -880,7 +880,67 @@ tasks:
 - id: DM-10
   title: Owner review of DM-09 re-audit findings
   description: Present DM-09 audit report and any remaining or new findings to owner for review and decision.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-09
+- id: FIX-08
+  title: Fix N-01 and N-02 str_bytes_strategy multi-byte first-char and byte-width coupling
+  description: 'Fix crates/vs-core/src/boundary/proptest.rs str_bytes_strategy to enforce first: Option<&CharSet> in the multi-byte-only branch (N-01), couple first''s minimum UTF-8 byte width into effective_lo across both ASCII-filler and multi-byte branches (skipping unreachable 1..first_min when lo==0), panic loudly on uninhabited byte bounds (lo > 0 && first_min > hi or unreachable modular multi-byte bounds), and verify 0 missed/0 timeouts under cap_lints = true, 100% 4-axis coverage, and just ci.'
+  status: active
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-08-str-bytes-strategy-multibyte
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-08
+- id: FIX-09
+  title: Fix N-04 and N-05 canonical Schema::string, nested Canonicalized, hi<=1 Collection, and cross-domain intersect
+  description: Canonicalize Schema::string via spec_string (intersect first with alphabet, collapse empty first∩alphabet to {""} or Empty, collapse hi==0 to (0..=0, Chars, full, None), strip redundant first==alphabet) (N-04), and canonicalize remaining Schema corners (collapse same-morphism nested Canonicalized, collapse non-string Canonicalized to Empty, strip sorted/unique when hi<=1, collapse disjoint carrier-domain pairs in spec_fuse_two_schemas to Disjoint/Empty) (N-05). Preserve Verus proofs, 0 missed mutants on schema.rs, 100% 4-axis coverage, and just ci.
+  status: active
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-09-schema-full-canonicalization
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-09
+- id: FIX-10
+  title: 'Fix N-03 scripts/verify list-form #[verifier(...)] and alternate vstd::prelude Verus macro bans'
+  description: 'Extend scripts/verify FileAuditor to recognize/reject Verus list-form #[verifier(...)] attributes and ban alternate vstd::prelude Verus macros (verus_keep_ghost!, verus_erase_ghost!, verus_impl!, verus_trait_impl!, proof!, verus_proof_expr!, verus_exec_expr*!, #[verus_spec], #[verus_verify]) so only audited verus! blocks and #[verifier::...] are permitted. Add scripts/verify unit tests and tests/verify_gate.rs negative controls, and sync docs/verification.md and docs/PLAN-OPERATIONS.md.'
+  status: active
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-10-verify-grammar-alias-bans
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-10
+- id: FIX-11
+  title: Fix N-06 Pattern \A/\z outer-anchor stripping and N-07 cargo-binstall pin + define_pattern! cfg forwarding
+  description: 'Strip outermost \A and unescaped \z alongside ^/$ in crates/vs-core/src/boundary/pattern.rs::strip_outer_anchors preserving escaped \\A/\\z (N-06); pin cargo-binstall@<exact-version> in .github/workflows/ci.yml and verus-mutants.yml (zero latest tags) and forward non-#[doc] attributes (e.g. #[cfg(...)]) onto define_pattern!''s hidden marker struct and impl RegexPattern in crates/vs-macros/src/pattern.rs (N-07). Verify 0 missed mutants on boundary/pattern.rs and vs-macros/src/pattern.rs, 100% 4-axis coverage, and just ci.'
+  status: active
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-10
+  git_branch: dkubb/fix/fix-11-pattern-anchors-and-ci-pins
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-11
+- id: DM-11
+  title: Update data-modelling skill to 2026-12-v5 with DM-09 and FIX-08..11 learnings
+  description: Apply the 2 approved DM-09 skill refinements (verifier AST-auditor grammar-alias completeness and coupled byte-width x first-element constraints in constructive generators) plus any new lessons from FIX-08..FIX-11 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v5, verify mado check and just validate-skills).
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-08
+  - FIX-09
+  - FIX-10
+  - FIX-11
+- id: DM-12
+  title: Third independent data-modelling (2026-12-v5) re-audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v5) to re-audit vs after FIX-08..FIX-11 land and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-11
+- id: DM-13
+  title: 'Push verified main to Draft PR #1 and present DM-12 re-audit report to owner'
+  description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) and present DM-12 audit findings to owner for review.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-12
