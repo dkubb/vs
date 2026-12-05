@@ -912,6 +912,187 @@ fn pack_utf8_bytes(
     out
 }
 
+fn utf8_width_mask(set: &CharSet) -> u8 {
+    let mut mask = 0_u8;
+    for range in set.as_ranges() {
+        for width in range.lo().len_utf8()..=range.hi().len_utf8() {
+            let bit = 1_u8
+                .checked_shl(u32::try_from(width).expect("UTF-8 width fits in u32"))
+                .expect("UTF-8 width <= 4");
+            mask |= bit;
+        }
+    }
+    mask
+}
+
+fn has_reachable_nonempty_byte_len(lo: usize, hi: usize, head_mask: u8, tail_mask: u8) -> bool {
+    // Every non-empty subset of UTF-8 widths {1, 2, 3, 4} has Frobenius number
+    // <= 5 and period dividing lcm(1, 2, 3, 4) = 12. Starting from a first char
+    // of width in 1..=4, reachability stabilizes by byte length 10, so every
+    // n >= 10 has the same reachability as 10 + (n - 10) % 12 in 10..=21.
+    let mut dp = u32::from(head_mask);
+    for s in 1_u32..21_u32 {
+        let bit = 1_u32.checked_shl(s).expect("s < 21");
+        if (dp & bit) != 0 {
+            let shifted = u32::from(tail_mask).checked_shl(s).expect("s < 21");
+            dp |= shifted;
+        }
+    }
+    let start = lo.max(1);
+    let end = start.checked_add(3).map_or(hi, |cap| hi.min(cap));
+    (start..=end).any(|n| {
+        let reduced = n.checked_sub(10).map_or(n, |d| {
+            let rem = d.checked_rem(12).expect("12 != 0");
+            rem.checked_add(10).expect("rem < 12")
+        });
+        let bit = 1_u32
+            .checked_shl(u32::try_from(reduced).expect("reduced <= 21"))
+            .expect("reduced <= 21");
+        (dp & bit) != 0
+    })
+}
+
+fn cap_char_set_by_utf8_bytes(set: &CharSet, max_bytes: usize) -> CharSet {
+    let hi_ch = match max_bytes {
+        1 => '\x7f',
+        2 => '\u{7ff}',
+        3 => '\u{ffff}',
+        _ => return set.clone(),
+    };
+    let cap = CharSet::from_range(CharRange::try_new('\0', hi_ch).expect("valid UTF-8 cap"));
+    set.intersection(&cap)
+        .expect("reachable byte bound guarantees at least one fitting scalar")
+}
+
+fn str_bytes_ascii_fill_strategy(
+    lo: usize,
+    hi: usize,
+    alphabet: &CharSet,
+    fill_cs: &CharSet,
+    first: Option<&CharSet>,
+) -> BoxedStrategy<String> {
+    let body = strategy_from_char_set(alphabet);
+    let fill = strategy_from_char_set(fill_cs);
+    if let Some(f) = first {
+        let first_min = f.first_range().lo().len_utf8();
+        let target_strat = if lo > 0 {
+            assert!(
+                first_min <= hi,
+                "uninhabited LenBytes string schema: minimum first-char width {first_min} exceeds max bytes {hi}",
+            );
+            edge_biased_usize(lo.max(first_min), hi)
+        } else if hi < first_min {
+            return Just(String::new()).boxed();
+        } else {
+            prop_oneof![
+                1 => Just(0),
+                3 => edge_biased_usize(first_min, hi),
+            ]
+            .boxed()
+        };
+        let first_set = f.clone();
+        return target_strat
+            .prop_flat_map(move |target| {
+                if target == 0 {
+                    Just(String::new()).boxed()
+                } else {
+                    let bounded_head = cap_char_set_by_utf8_bytes(&first_set, target);
+                    (
+                        strategy_from_char_set(&bounded_head),
+                        proptest::collection::vec(body.clone(), 0..=target),
+                        proptest::collection::vec(fill.clone(), target),
+                    )
+                        .prop_map(move |(h, cands, fills)| {
+                            pack_utf8_bytes(target, Some(h), &cands, &fills)
+                        })
+                        .boxed()
+                }
+            })
+            .boxed();
+    }
+    edge_biased_usize(lo, hi)
+        .prop_flat_map(move |target| {
+            if target == 0 {
+                Just(String::new()).boxed()
+            } else {
+                (
+                    proptest::collection::vec(body.clone(), 0..=target),
+                    proptest::collection::vec(fill.clone(), target),
+                )
+                    .prop_map(move |(cands, fills)| pack_utf8_bytes(target, None, &cands, &fills))
+                    .boxed()
+            }
+        })
+        .boxed()
+}
+
+fn str_bytes_multibyte_strategy(
+    lo: usize,
+    hi: usize,
+    alphabet: &CharSet,
+    first: Option<&CharSet>,
+) -> BoxedStrategy<String> {
+    let tail_mask = utf8_width_mask(alphabet);
+    let head_mask = first.map_or(tail_mask, utf8_width_mask);
+    if lo == 0 {
+        if !has_reachable_nonempty_byte_len(1, hi, head_mask, tail_mask) {
+            return Just(String::new()).boxed();
+        }
+    } else {
+        assert!(
+            has_reachable_nonempty_byte_len(lo, hi, head_mask, tail_mask),
+            "uninhabited LenBytes string schema: no UTF-8 byte length in {lo}..={hi} is reachable",
+        );
+    }
+
+    let min_unit = alphabet.first_range().lo().len_utf8();
+    let max_unit = alphabet.last_range().hi().len_utf8();
+    let body = strategy_from_char_set(alphabet);
+    let eff_lo = lo.max(1);
+    let candidate = if let Some(f) = first {
+        let head_set = cap_char_set_by_utf8_bytes(f, hi);
+        let first_min = head_set.first_range().lo().len_utf8();
+        let first_max = head_set.last_range().hi().len_utf8();
+        let head = strategy_from_char_set(&head_set);
+        let min_tail = eff_lo
+            .checked_sub(first_max)
+            .map_or(0, |rem| rem.div_ceil(max_unit));
+        let max_tail = hi
+            .checked_sub(first_min)
+            .expect("reachable non-empty byte bound guarantees hi >= first_min")
+            .checked_div(min_unit)
+            .expect("UTF-8 char width >= 1");
+        (head, proptest::collection::vec(body, min_tail..=max_tail))
+            .prop_map(|(h, tail)| {
+                let mut s = String::new();
+                s.push(h);
+                s.extend(tail);
+                s
+            })
+            .boxed()
+    } else {
+        let min_chars = eff_lo.div_ceil(max_unit);
+        let max_chars = hi.checked_div(min_unit).expect("UTF-8 char width >= 1");
+        proptest::collection::vec(body, min_chars..=max_chars)
+            .prop_map(|cs| cs.into_iter().collect::<String>())
+            .boxed()
+    };
+    let nonempty = candidate
+        .prop_filter("multi-byte UTF-8 byte range", move |s| {
+            s.len() >= eff_lo && s.len() <= hi
+        })
+        .boxed();
+    if lo == 0 {
+        prop_oneof![
+            1 => Just(String::new()),
+            3 => nonempty,
+        ]
+        .boxed()
+    } else {
+        nonempty
+    }
+}
+
 fn str_bytes_strategy(
     lo: usize,
     hi: usize,
@@ -925,55 +1106,9 @@ fn str_bytes_strategy(
     }
     let ascii = ascii_char_set();
     if let Some(fill_cs) = alphabet.intersection(&ascii) {
-        let body = strategy_from_char_set(alphabet);
-        let fill = strategy_from_char_set(&fill_cs);
-        let head_strat = first.map(|f| {
-            let head_set = f.intersection(&ascii).unwrap_or_else(|| f.clone());
-            strategy_from_char_set(&head_set)
-        });
-        return edge_biased_usize(lo, hi)
-            .prop_flat_map(move |target| {
-                if target == 0 {
-                    Just(String::new()).boxed()
-                } else if let Some(head) = head_strat.as_ref() {
-                    (
-                        head.clone(),
-                        proptest::collection::vec(body.clone(), 0..=target),
-                        proptest::collection::vec(fill.clone(), target),
-                    )
-                        .prop_filter_map("packed UTF-8 byte length", move |(h, cands, fills)| {
-                            (h.len_utf8() <= target)
-                                .then(|| pack_utf8_bytes(target, Some(h), &cands, &fills))
-                        })
-                        .boxed()
-                } else {
-                    (
-                        proptest::collection::vec(body.clone(), 0..=target),
-                        proptest::collection::vec(fill.clone(), target),
-                    )
-                        .prop_map(move |(cands, fills)| {
-                            pack_utf8_bytes(target, None, &cands, &fills)
-                        })
-                        .boxed()
-                }
-            })
-            .boxed();
+        return str_bytes_ascii_fill_strategy(lo, hi, alphabet, &fill_cs, first);
     }
-
-    // Multi-byte-only alphabet (no 1-byte ASCII scalar admitted).
-    let min_unit = alphabet.first_range().lo().len_utf8();
-    assert!(
-        lo == 0 || hi >= min_unit,
-        "uninhabited LenBytes string schema: minimum scalar width {min_unit} exceeds max bytes {hi}",
-    );
-    let body = strategy_from_char_set(alphabet);
-    let max_chars = hi.checked_div(min_unit).expect("UTF-8 char width >= 1");
-    proptest::collection::vec(body, 0..=max_chars)
-        .prop_filter_map("multi-byte UTF-8 byte range", move |cs| {
-            let s: String = cs.into_iter().collect();
-            (s.len() >= lo && s.len() <= hi).then_some(s)
-        })
-        .boxed()
+    str_bytes_multibyte_strategy(lo, hi, alphabet, first)
 }
 
 fn strategy_from_mixed_str_intersection(
