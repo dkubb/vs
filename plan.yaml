@@ -869,10 +869,12 @@ tasks:
 - id: DM-09
   title: Second independent data-modelling (2026-12-v4) re-audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v4) to re-audit vs after all FIX-01..FIX-07 and VERUS-MUT-02 changes land, and confirm full offline just ci, just coverage, just verify-gate, and cargo deny exit 0.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-08
+  git_branch: dkubb/audit/dm-09-second-reaudit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-09
 - id: DM-10
   title: Owner review of DM-09 re-audit findings
   description: Present DM-09 audit report and any remaining or new findings to owner for review and decision.
