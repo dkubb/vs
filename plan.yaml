@@ -806,10 +806,12 @@ tasks:
 - id: FIX-06
   title: Fix F-02/F-04/F-05(#2,#3,#5,#6)/F-08/F-12/F-13 proptest/testing gaps and complete proptest.rs mutation sweep
   description: 'Fix AndCollection::schema_hint opaque drop and hi==0 short-circuit (F-02); delegate HexFixedLower/HexFixedAny schema_hint to Some(Self::schema()) and add exhaustive assert_eq!(schema_hint(), Some(schema())) across all SchemaRule types (F-04); fix EachChar<EmptyPred> constructive empty string (F-08); add UniqueByKey<IdentityKey> schema fusion and strategy_constrained_by_schema in AndLift/All/AllLift (F-12); add #[should_panic] negative controls for prop_total & prop_string_schema_cross_check, direct Sorted<IdentityKey>::schema_hint assertion, and edge_biased_i128 interior 2..=998 diversity check (F-05 #2/#3/#5/#6, F-13); sweep remaining 652 mutants in boundary/proptest.rs under cap_lints = true and close real survivors.'
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-02
+  git_branch: dkubb/fix/fix-06-proptest-testing-sweep
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-06
 - id: FIX-07
   title: 'Fix F-06 mechanical 1:1 TCB ledger cardinality in scripts/verify, super:: layer audit, and verify-gate in CI'
   description: 'Harden scripts/verify to ban assume/admit/axiom/assume_specification/unsafe even in TCB files, ban Refined::from_proven in boundary/*, allow #[coverage(off)] only on kernel/laws.rs::unwrap_proved_some, normalize super:: relative imports in layer-import auditing, and enforce exact 1:1 TCB ledger cardinality reconciliation synced with docs/verification.md. Add negative controls in tests/verify_gate.rs, add pinned ubuntu-24.04 verify-gate job in .github/workflows/ci.yml (zero latest tags), and sync docs/verification.md for FIX-01/FIX-03.'
