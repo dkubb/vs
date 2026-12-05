@@ -47,7 +47,11 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `#[verifier::axiom]`, `#[verifier::exec_allows_no_decreases_clause]`,
   `assume_specification`, and `unsafe` are strictly banned everywhere. To
   keep `verus! { ... }` plus canonical `#[verifier::...]` as the single
-  audited Verus syntax (`FIX-10`), `scripts/verify` also rejects list-form
+  audited Verus syntax (`FIX-10`, `FIX-12`), `scripts/verify` parses
+  `#[cfg_attr(...)]` fail-closed (supporting Rust 1.88+ `cfg_boolean_literals`
+  such as `true`, `not(false)`, `all(...)`, and `any(...)`, recursively
+  descending into nested `cfg_attr(...)`, and emitting an explicit hygiene
+  violation on any unparseable `cfg_attr(...)` form), rejects list-form
   `#[verifier(...)]` attributes outright (including inside `#[cfg_attr(...)]`,
   while still extracting inner names so forbidden/TCB directives are doubly
   caught), `#[verus::...]` tool attributes, alternate Verus attribute
@@ -59,8 +63,13 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `verus_*_macro_exprs!`, `proof!`, `proof_decl!`, `proof_with!`,
   `struct_with_invariants!`, `vstd::contrib::*!`,
   `verus_builtin_macros::*!`) across all macro AST positions (while descending
-  into `verus!` in statement/item positions), and Verus macro/attribute
-  alias-smuggling `use` imports (including renaming `verus`). Every live
+  into `verus!` in statement/item positions), transitive Verus module/item
+  renaming under `vstd` / `__vstd` / `verus_builtin` (except the single
+  audited top-level `crates/vs-core/src/lib.rs` `pub use vstd as __vstd;`),
+  `extern crate verus_builtin_macros`, aliasing `extern crate` on `vstd` /
+  `__vstd` / `verus_builtin`, and defense-in-depth renaming of `verus` or any
+  forbidden Verus macro/attribute/call identifier even outside a Verus path.
+  Every live
   `#[verifier::external_body]`, `#[verifier::external_type_specification]`,
   `#[verifier::external_trait_specification]`,
   `#[verifier::external_fn_specification]`, `#[verifier::external]`, `uninterp`,
@@ -69,18 +78,21 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   (zero duplicates, zero unlisted sites, zero stale manifest entries) against
   `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned in
   `docs/verification.md`.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **30/30**
+- **Verify-gate negative controls (`just verify-gate`):** runs all **33/33**
   control tests in `tests/verify_gate.rs` via `cargo nextest` (and runs on
   every push/PR in the pinned `ubuntu-24.04` `verify-gate` job in
   `.github/workflows/ci.yml` alongside `rust-script --test scripts/verify`),
   covering AST hygiene rejections (including `assume(false)` inside TCB files,
   unlisted `#[verifier::external_body]` inside TCB files, list-form
-  `#[verifier(external_body)]`, alternate Verus macro entrypoints such as
-  `verus_keep_ghost!`, `Refined::from_proven` inside `boundary/`, and
-  unauthorized `#[coverage(off)]`), layer-import violation rejections (both
-  `crate::` and relative `super::` imports), zero-body count detection, Verus
-  negative fail-to-verify fixtures (including dead-arm unsoundness), and
-  downstream proof-bypass controls.
+  `#[verifier(external_body)]`, `#[cfg_attr(true, verifier::external_body)]`
+  and `#[cfg_attr(not(false), verifier::external_body)]` boolean-literal
+  bypasses, alternate Verus macro entrypoints such as `verus_keep_ghost!`,
+  two-step `vstd::prelude` alias smuggling, `extern crate vstd as v`,
+  `Refined::from_proven` inside `boundary/`, and unauthorized
+  `#[coverage(off)]`), layer-import violation rejections (both `crate::` and
+  relative `super::` imports), zero-body count detection, Verus negative
+  fail-to-verify fixtures (including dead-arm unsoundness), and downstream
+  proof-bypass controls.
 - **Isolated mutation testing (`just mutants`):** runs
   `cargo mutants --workspace --no-shuffle -j 2` (accepting extra CLI flags via
   positional arguments) with `env -u CARGO_TARGET_DIR` and
@@ -1038,7 +1050,8 @@ execution in Layer 4:
   feature) delegates to `parse_then_refine` -> `Refined::try_new` across owned
   and borrowed `StrCarrier`s (zero `Refined::from_proven`). `ArbitraryRule`
   (`proptest` feature) checks `cached_regex(P::PATTERN)` up front, strips only
-  outermost `^` and unescaped `$` anchors (preserving escaped `\$`), maps
+  outermost `^`, `\A`, and unescaped `$` / `\z` anchors (with even
+  trailing-backslash parity, preserving escaped `\$` and `\\z`), maps
   through `Refined::try_new` (zero `Refined::from_proven`), and fails loudly on
   malformed handwritten patterns, interior anchors (`^a$|^b$`), and uninhabited
   patterns (`\b\B`, `[^\s\S]`) rather than hanging or forging invalid values.

@@ -421,7 +421,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (13 tests)
+// VerifyGate controls (16 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -613,6 +613,57 @@ fn verify_gate_rejects_alternate_verus_macro_entrypoint() {
     result.assert_failure("scripts/verify on alternate Verus macro verus_keep_ghost!");
     result.assert_stderr_contains(
         "forbidden alternate Verus macro `verus_keep_ghost!` (only `verus! { ... }` is permitted)",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_cfg_attr_boolean_literal_external_body_bypass() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nverus! {{\n    #[cfg_attr(true, verifier::external_body)]\n    pub fn forged_cfg_true_external_body()\n        ensures\n            false,\n    {{}}\n\n    #[cfg_attr(not(false), verifier::external_body)]\n    pub fn forged_cfg_not_false_external_body()\n        ensures\n            false,\n    {{}}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on cfg_attr(true/not(false), verifier::external_body)");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden verifier attribute `#[verifier::external_body]`",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_transitive_alias_smuggling_bypass() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nuse vstd::prelude as p;\nuse p::verus as v;\nuse p::admit as ok;\n\nv! {{\n    pub proof fn forged_aliased_admit()\n        ensures\n            false,\n    {{\n        ok();\n    }}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on two-step vstd::prelude alias smuggling");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden renaming of Verus import `vstd::prelude` (`prelude as p`)",
+    );
+    result.assert_stderr_contains(
+        "lib.rs: forbidden renaming of `verus` macro import (`verus as v`)",
+    );
+    result.assert_stderr_contains(
+        "lib.rs: forbidden renaming of Verus directive import `p::admit` (`admit as ok`)",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_extern_crate_vstd_alias() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nextern crate vstd as v;\n\nv::prelude::verus! {{\n    pub proof fn aliased_extern_crate_vstd() {{}}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on extern crate vstd as v aliasing");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden aliasing of Verus crate (`extern crate vstd as v`)",
     );
 }
 
