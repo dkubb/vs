@@ -989,11 +989,15 @@ tasks:
 - id: DM-14
   title: Update data-modelling skill to 2026-12-v6 with DM-12 and FIX-12..13 learnings
   description: Fold the 2 approved DM-12 skill refinements (fail-closed conditional-attribute parsing & transitive module/extern-crate alias banning in static proof-hygiene auditors; coupled-unit clamping safety before SizeProfile caps) plus any new lessons from FIX-12..FIX-13 into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v6, verify mado check and just validate-skills).
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-12
   - FIX-13
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: 569a1b0307368ed134a695131097d798888acdb7
+  git_head_revision: d240e722fbc083446831723a5ed85b593853234e
 - id: DM-15
   title: Fourth independent data-modelling (2026-12-v6) re-audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v6) to verify T-01..T-05 closure, audit vs adversarially, and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
