@@ -1045,10 +1045,14 @@ tasks:
 - id: DM-18
   title: Confirmation data-modelling (2026-12-v7) audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading data-modelling 2026-12-v7 to confirm Q-01..Q-03 closure, check scripts/verify and the workspace for any remaining bypasses, and confirm all offline gates exit 0.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-17
+  git_branch: dkubb/audit/dm-18-confirmation-audit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-18
+  git_base_revision: 22ee3d6dae4b1ea700ecf4d85172d454cef70988
+  git_head_revision: 22ee3d6dae4b1ea700ecf4d85172d454cef70988
 - id: DM-19
   title: 'Push verified main (post-FIX-14 / DM-18) to Draft PR #1 before starting FM-01..FM-04'
   description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) cleanly before starting the formal-verification wave FM-01..FM-04.'
