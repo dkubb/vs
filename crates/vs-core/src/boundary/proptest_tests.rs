@@ -50,9 +50,10 @@ fn sample_many<S: Strategy>(strategy: &S, count: usize) -> Vec<S::Value>
 where
     S::Value: fmt::Debug,
 {
-    let mut runner = TestRunner::new(Config::with_cases(
-        u32::try_from(count).expect("sample count fits u32"),
-    ));
+    let mut cfg = Config::with_cases(u32::try_from(count).expect("sample count fits u32"));
+    cfg.max_local_rejects = 512;
+    cfg.max_global_rejects = 2048;
+    let mut runner = TestRunner::new(cfg);
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let val = strategy
@@ -108,12 +109,14 @@ fn numeric_and_index_generators_are_edge_biased_and_admissible() {
     assert_all_refine::<i32, Xor<Within<10, 15>, Within<0, 5>>>(32);
     assert_all_refine::<i32, Xor<AtLeast<0>, AtMost<10>>>(32);
 
-    // Edge-bias witness: Within<0, 1000> hits boundary anchors 0, 1, 999, 1000.
+    // Edge-bias witness: Within<0, 1000> hits boundary anchors 0, 1, 999, 1000
+    // AND strictly interior values (preventing broken uniform-range branches).
     let samples = sample_many(&Within::<0, 1000>::arbitrary_strategy(), 400);
     assert!(samples.contains(&0));
     assert!(samples.contains(&1));
     assert!(samples.contains(&999));
     assert!(samples.contains(&1000));
+    assert!(samples.iter().any(|&v| (2..=998).contains(&v)));
     let neg_pos = sample_many(&Within::<-1000, 1000>::arbitrary_strategy(), 400);
     assert!(neg_pos.contains(&0));
 
@@ -123,6 +126,7 @@ fn numeric_and_index_generators_are_edge_biased_and_admissible() {
     assert!(idx_samples.iter().all(|&i| i < 500));
     assert!(idx_samples.contains(&0));
     assert!(idx_samples.contains(&499));
+    assert!(idx_samples.iter().any(|&i| (2..=498).contains(&i)));
     // Default strategy_with_profile delegates to arbitrary_strategy.
     let via_profile = sample_many(
         &IndexBelow::<4>::strategy_with_profile(SizeProfile::small_valid(2)),
@@ -222,6 +226,8 @@ fn char_predicates_and_string_rules() {
     assert_eq!(each_empty_hint, Some(empty_str_schema.clone()));
     let first_empty_hint = <FirstChar<EmptyPred> as ArbitraryRule<String>>::schema_hint();
     assert_eq!(first_empty_hint, Some(empty_str_schema));
+    assert_all_refine::<String, EachChar<EmptyPred>>(8);
+    assert_all_refine::<String, And<LenChars<0, 4>, EachChar<EmptyPred>>>(8);
     assert_all_refine::<String, FirstChar<EmptyPred>>(8);
     assert_all_refine::<String, And<LenChars<0, 0>, FirstChar<IdentStart>>>(8);
     let zero_first = sample_many(
@@ -251,10 +257,18 @@ fn string_transformers_hex_relative_path_and_size_profile() {
         assert_all_refine::<String, HexFixedLower<8>>(24);
         assert_all_refine::<String, HexFixedAny<8>>(24);
         assert_all_refine::<String, HexFixedNormalized<8>>(24);
-        assert!(<HexFixedLower<8> as ArbitraryRule<String>>::schema_hint().is_some());
-        assert!(<HexFixedAny<8> as ArbitraryRule<String>>::schema_hint().is_some());
+        assert_eq!(
+            <HexFixedLower<8> as ArbitraryRule<String>>::schema_hint(),
+            Some(<HexFixedLower<8> as SchemaRule<String>>::schema()),
+        );
+        assert_eq!(
+            <HexFixedAny<8> as ArbitraryRule<String>>::schema_hint(),
+            Some(<HexFixedAny<8> as SchemaRule<String>>::schema()),
+        );
         assert_all_refine::<String, And<LenChars<8, 8>, HexFixedLower<8>>>(16);
         assert_all_refine::<String, And<LenChars<8, 8>, HexFixedAny<8>>>(16);
+        assert_all_refine::<String, And<HexFixedLower<8>, LenBytes<8, 8>>>(16);
+        assert_all_refine::<String, And<HexFixedAny<8>, LenBytes<8, 8>>>(16);
     };
 
     // RelativePath (both String and Cow<'static, str>).
@@ -534,7 +548,10 @@ fn arbitrary_check_opaque_lift_map_closed_set_and_total_map() {
     assert_all_refine::<i32, LiftedNum>(24);
     assert_all_refine::<i32, And<LiftedNum, Within<5, 20>>>(24);
     assert_all_refine::<i32, MappedNum>(24);
-    assert!(<MappedNum as ArbitraryRule<i32>>::schema_hint().is_some());
+    assert_eq!(
+        <MappedNum as ArbitraryRule<i32>>::schema_hint(),
+        Some(<MappedNum as SchemaRule<i32>>::schema()),
+    );
     assert!(
         <MappedNum as ArbitraryRule<i32>>::strategy_from_fused_schema(
             &<Within<1, 10> as SchemaRule<i32>>::schema(),
@@ -1285,8 +1302,14 @@ fn collection_fused_hooks_and_overflow_boundaries() {
     type StrOrLift = AndLift<StrOr, IdLift, StrOr, IdLift, [StringError; 2]>;
 
     // Collection AllItems + AndCollection schema_hint / fused-schema + dedup duplicate branch.
-    assert!(<AllItems<Within<1, 5>> as ArbitraryRule<Vec<i32>>>::schema_hint().is_some());
-    assert!(<BoundedPosItems as ArbitraryRule<Vec<i32>>>::schema_hint().is_some());
+    assert_eq!(
+        <AllItems<Within<1, 5>> as ArbitraryRule<Vec<i32>>>::schema_hint(),
+        Some(<AllItems<Within<1, 5>> as SchemaRule<Vec<i32>>>::schema()),
+    );
+    assert_eq!(
+        <BoundedPosItems as ArbitraryRule<Vec<i32>>>::schema_hint(),
+        Some(<BoundedPosItems as SchemaRule<Vec<i32>>>::schema()),
+    );
     let coll_schema = Schema::collection(
         LenBound::try_new(1, 4).expect("valid"),
         Some(<Within<3, 5> as SchemaRule<i32>>::schema()),
@@ -1359,7 +1382,10 @@ fn any_arities_three_through_eight_schema_hooks() {
     )>;
 
     let int_s = <Within<1, 10> as SchemaRule<i32>>::schema();
-    assert!(<Any3 as ArbitraryRule<i32>>::schema_hint().is_some());
+    assert_eq!(
+        <Any3 as ArbitraryRule<i32>>::schema_hint(),
+        Some(<Any3 as SchemaRule<i32>>::schema()),
+    );
     assert!(
         <Any3 as ArbitraryRule<i32>>::strategy_from_fused_schema(
             &int_s,
@@ -1367,7 +1393,10 @@ fn any_arities_three_through_eight_schema_hooks() {
         )
         .is_some()
     );
-    assert!(<Any4 as ArbitraryRule<i32>>::schema_hint().is_some());
+    assert_eq!(
+        <Any4 as ArbitraryRule<i32>>::schema_hint(),
+        Some(<Any4 as SchemaRule<i32>>::schema()),
+    );
     assert!(
         <Any4 as ArbitraryRule<i32>>::strategy_from_fused_schema(
             &int_s,
@@ -1375,7 +1404,10 @@ fn any_arities_three_through_eight_schema_hooks() {
         )
         .is_some()
     );
-    assert!(<Any5 as ArbitraryRule<i32>>::schema_hint().is_some());
+    assert_eq!(
+        <Any5 as ArbitraryRule<i32>>::schema_hint(),
+        Some(<Any5 as SchemaRule<i32>>::schema()),
+    );
     assert!(
         <Any5 as ArbitraryRule<i32>>::strategy_from_fused_schema(
             &int_s,
@@ -1383,7 +1415,10 @@ fn any_arities_three_through_eight_schema_hooks() {
         )
         .is_some()
     );
-    assert!(<Any6 as ArbitraryRule<i32>>::schema_hint().is_some());
+    assert_eq!(
+        <Any6 as ArbitraryRule<i32>>::schema_hint(),
+        Some(<Any6 as SchemaRule<i32>>::schema()),
+    );
     assert!(
         <Any6 as ArbitraryRule<i32>>::strategy_from_fused_schema(
             &int_s,
@@ -1391,7 +1426,10 @@ fn any_arities_three_through_eight_schema_hooks() {
         )
         .is_some()
     );
-    assert!(<Any7 as ArbitraryRule<i32>>::schema_hint().is_some());
+    assert_eq!(
+        <Any7 as ArbitraryRule<i32>>::schema_hint(),
+        Some(<Any7 as SchemaRule<i32>>::schema()),
+    );
     assert!(
         <Any7 as ArbitraryRule<i32>>::strategy_from_fused_schema(
             &int_s,
@@ -1399,7 +1437,10 @@ fn any_arities_three_through_eight_schema_hooks() {
         )
         .is_some()
     );
-    assert!(<Any8 as ArbitraryRule<i32>>::schema_hint().is_some());
+    assert_eq!(
+        <Any8 as ArbitraryRule<i32>>::schema_hint(),
+        Some(<Any8 as SchemaRule<i32>>::schema()),
+    );
     assert!(
         <Any8 as ArbitraryRule<i32>>::strategy_from_fused_schema(
             &int_s,
@@ -1813,4 +1854,513 @@ fn char_either_and_except_preserve_schema_char_set_hints() {
         String,
         And<LenChars<1, 6>, EachChar<CharEither<AsciiLowerChar, AsciiDigit>>>,
     >(32);
+}
+
+struct OpaqueEmptyCheck;
+
+impl Check<i32> for OpaqueEmptyCheck {
+    type Error = OddErr;
+
+    fn check(_v: &i32) -> Result<(), OddErr> {
+        Err(OddErr)
+    }
+}
+
+impl ArbitraryCheck<i32> for OpaqueEmptyCheck {
+    type Strategy = BoxedStrategy<i32>;
+
+    #[expect(
+        clippy::panic,
+        reason = "sentinel strategy proves empty collections never construct R's strategy"
+    )]
+    fn arbitrary_strategy() -> Self::Strategy {
+        panic!(
+            "opaque uninhabited element strategy must never be constructed for empty collections"
+        )
+    }
+}
+
+#[test]
+fn and_collection_opaque_distinct_and_empty_collection_over_uninhabited_element() {
+    type BoundedEven = AndCollection<LenItems<1, 4>, AllItems<Filter<EvenCheck>>, OddErr>;
+    type BoundedEvenDistinct =
+        AndLift<BoundedEven, IdLift, Distinct, CollectionLenLift, CollectionError<OddErr>>;
+    type EmptyInt = And<EqualTo<0>, EqualTo<1>>;
+    type ZeroOfEmptyInt = AndCollection<LenItems<0, 0>, AllItems<EmptyInt>, NumericError>;
+    type UpToFourOfEmptyInt = AndCollection<LenItems<0, 4>, AllItems<EmptyInt>, NumericError>;
+    type ZeroOfOpaqueEmpty =
+        AndCollection<LenItems<0, 0>, AllItems<Filter<OpaqueEmptyCheck>>, OddErr>;
+
+    // F-02: Opaque R inside AndCollection must propagate None from schema_hint()
+    // rather than dropping R and producing a bogus element: None schema.
+    assert!(<BoundedEven as ArbitraryRule<Vec<i32>>>::schema_hint().is_none());
+    assert!(<BoundedEvenDistinct as ArbitraryRule<Vec<i32>>>::schema_hint().is_none());
+    assert_all_refine::<Vec<i32>, BoundedEvenDistinct>(24);
+
+    // F-02: {[]} collections over uninhabited R (both schema-empty and opaque-empty)
+    // must generate vec![] cleanly without invoking R's uninhabited strategy.
+    assert_all_refine::<Vec<i32>, ZeroOfEmptyInt>(8);
+    assert_all_refine::<Vec<i32>, UpToFourOfEmptyInt>(8);
+    assert_all_refine::<Vec<i32>, AllItems<EmptyInt>>(8);
+    assert_all_refine::<Vec<i32>, ZeroOfOpaqueEmpty>(8);
+    let zero_profile_opaque = sample_many(
+        &profiled_refined::<Vec<i32>, AllItems<Filter<OpaqueEmptyCheck>>>(
+            SizeProfile::small_valid(0),
+        ),
+        8,
+    );
+    assert!(zero_profile_opaque.iter().all(|v| v.as_inner().is_empty()));
+}
+
+#[test]
+#[should_panic(expected = "uninhabited collection rule")]
+fn and_collection_nonzero_min_with_empty_element_panics() {
+    type EmptyInt = And<EqualTo<0>, EqualTo<1>>;
+    type NonEmptyOfEmptyInt = AndCollection<LenItems<1, 4>, AllItems<EmptyInt>, NumericError>;
+    drop(<NonEmptyOfEmptyInt as ArbitraryRule<Vec<i32>>>::arbitrary_strategy());
+}
+
+struct OpaqueEmptyChar;
+
+impl CharPredicate for OpaqueEmptyChar {
+    fn test(_c: char) -> bool {
+        false
+    }
+}
+
+impl ArbitraryChar for OpaqueEmptyChar {
+    fn try_char_strategy() -> Option<BoxedStrategy<char>> {
+        None
+    }
+}
+
+#[test]
+fn each_char_opaque_empty_allows_zero_min_and_panics_on_nonzero_min() {
+    assert_all_refine::<String, EachChar<OpaqueEmptyChar>>(8);
+    assert_all_refine::<String, And<LenChars<0, 4>, EachChar<OpaqueEmptyChar>>>(8);
+}
+
+#[test]
+#[should_panic(expected = "uninhabited EachChar rule")]
+fn each_char_opaque_empty_nonzero_min_panics() {
+    drop(
+        <And<LenChars<1, 4>, EachChar<OpaqueEmptyChar>> as ArbitraryRule<String>>::arbitrary_strategy(
+        ),
+    );
+}
+
+#[test]
+fn unique_by_key_identity_fusion_and_custom_key_fallback() {
+    type BoundedUniqueId = AndCollection<LenItems<2, 5>, UniqueByKey<IdentityKey>, Infallible>;
+    type BoundedSortedUniqueId = AllLift<
+        (
+            (LenItems<2, 5>, CollectionLenLift),
+            (Sorted<IdentityKey>, CollectionLenLift),
+            (UniqueByKey<IdentityKey>, CollectionLenLift),
+        ),
+        CollectionError<Infallible>,
+    >;
+
+    assert_eq!(
+        <UniqueByKey<IdentityKey> as ArbitraryRule<Vec<i32>>>::schema_hint(),
+        Some(<UniqueByKey<IdentityKey> as SchemaRule<Vec<i32>>>::schema()),
+    );
+    assert!(<UniqueByKey<ModFourKey> as ArbitraryRule<Vec<u16>>>::schema_hint().is_none());
+
+    let distinct_schema =
+        Schema::collection(LenBound::try_new(2, 4).expect("valid"), None, false, true);
+    assert!(
+        <UniqueByKey<ModFourKey> as ArbitraryRule<Vec<u16>>>::strategy_from_fused_schema(
+            &distinct_schema,
+            SizeProfile::FULL_BOUNDARY,
+        )
+        .is_none()
+    );
+    assert!(
+        <UniqueByKey<IdentityKey> as ArbitraryRule<Vec<i32>>>::strategy_from_fused_schema(
+            &Schema::empty(),
+            SizeProfile::FULL_BOUNDARY,
+        )
+        .is_none()
+    );
+
+    assert_all_refine::<Vec<i32>, UniqueByKey<IdentityKey>>(24);
+    assert_all_refine::<Vec<u8>, BoundedUniqueId>(24);
+    assert_all_refine::<Vec<u8>, BoundedSortedUniqueId>(24);
+}
+
+#[test]
+fn constrained_by_schema_forwarding_across_and_lift_all_and_all_lift() {
+    struct OpaqueVowel;
+    impl CharPredicate for OpaqueVowel {
+        fn test(c: char) -> bool {
+            matches!(c, 'a' | 'e' | 'i' | 'o' | 'u')
+        }
+    }
+    impl ArbitraryChar for OpaqueVowel {
+        fn try_char_strategy() -> Option<BoxedStrategy<char>> {
+            Some(proptest::sample::select(&['a', 'e', 'i', 'o', 'u'][..]).boxed())
+        }
+    }
+
+    assert_all_refine::<
+        String,
+        AndLift<LenChars<2, 6>, IdLift, EachChar<OpaqueVowel>, IdLift, StringError>,
+    >(24);
+    assert_all_refine::<
+        String,
+        AndLift<EachChar<OpaqueVowel>, IdLift, LenChars<2, 6>, IdLift, StringError>,
+    >(24);
+    assert_all_refine::<i32, AndLift<Filter<EvenCheck>, IdLift, Filter<EvenCheck>, IdLift, OddErr>>(
+        16,
+    );
+    assert_all_refine::<String, All<(LenChars<2, 6>, EachChar<OpaqueVowel>)>>(24);
+    assert_all_refine::<String, All<(EachChar<OpaqueVowel>, LenChars<2, 6>)>>(24);
+    assert_all_refine::<String, All<(LenChars<0, 6>, NonEmpty, EachChar<OpaqueVowel>)>>(24);
+    assert_all_refine::<
+        String,
+        AllLift<((LenChars<2, 6>, IdLift), (EachChar<OpaqueVowel>, IdLift)), StringError>,
+    >(24);
+    assert_all_refine::<
+        String,
+        AllLift<
+            (
+                (LenChars<0, 6>, IdLift),
+                (NonEmpty, IdLift),
+                (EachChar<OpaqueVowel>, IdLift),
+            ),
+            StringError,
+        >,
+    >(24);
+
+    #[cfg(feature = "unicode")]
+    {
+        use crate::boundary::unicode::PrintableChar;
+        assert_all_refine::<String, All<(LenChars<2, 6>, EachChar<PrintableChar>)>>(24);
+        assert_all_refine::<
+            String,
+            AndLift<LenChars<2, 6>, IdLift, EachChar<PrintableChar>, IdLift, StringError>,
+        >(24);
+        assert_all_refine::<
+            String,
+            AllLift<((LenChars<2, 6>, IdLift), (EachChar<PrintableChar>, IdLift)), StringError>,
+        >(24);
+    }
+}
+
+fn assert_schema_hint_exact<T, R>()
+where
+    T: SchemaValue + fmt::Debug + 'static,
+    R: ArbitraryRule<T> + SchemaRule<T> + 'static,
+{
+    assert_eq!(
+        <R as ArbitraryRule<T>>::schema_hint(),
+        Some(<R as SchemaRule<T>>::schema()),
+    );
+}
+
+#[test]
+fn schema_hint_equals_schema_across_scalar_and_string_families() {
+    type EmptyPred = CharExcept<AsciiDigit, AsciiDigit>;
+    type EmptyInt = And<EqualTo<0>, EqualTo<1>>;
+
+    // Numeric (normal, singleton, vacuous/empty, combinators).
+    assert_schema_hint_exact::<i32, Within<-10, 10>>();
+    assert_schema_hint_exact::<i32, Within<0, 0>>();
+    assert_schema_hint_exact::<i32, AtLeast<0>>();
+    assert_schema_hint_exact::<i32, AtMost<10>>();
+    assert_schema_hint_exact::<i32, GreaterThan<0>>();
+    assert_schema_hint_exact::<i32, LessThan<10>>();
+    assert_schema_hint_exact::<i32, EqualTo<7>>();
+    assert_schema_hint_exact::<i32, Not<EqualTo<0>>>();
+    assert_schema_hint_exact::<i32, Xor<Within<0, 4>, Within<2, 6>>>();
+    assert_schema_hint_exact::<i32, EmptyInt>();
+    assert_schema_hint_exact::<i32, Or<EqualTo<1>, EqualTo<2>>>();
+    assert_schema_hint_exact::<i32, LiftErr<Within<1, 5>, IdLift, NumericError>>();
+    assert_schema_hint_exact::<i32, MapErr<Within<1, 10>, IdentityNumericMapper>>();
+    assert_schema_hint_exact::<i32, AndLift<AtLeast<0>, IdLift, AtMost<10>, IdLift, NumericError>>(
+    );
+    assert_schema_hint_exact::<i32, All<(AtLeast<0>, AtMost<10>)>>();
+    assert_schema_hint_exact::<
+        i32,
+        AllLift<((AtLeast<0>, IdLift), (AtMost<10>, IdLift)), NumericError>,
+    >();
+    assert_schema_hint_exact::<i32, Any<(EqualTo<1>, EqualTo<2>)>>();
+
+    // Duration (normal, singleton).
+    assert_schema_hint_exact::<Duration, DurationAtLeast<100>>();
+    assert_schema_hint_exact::<Duration, DurationAtMost<5_000>>();
+    assert_schema_hint_exact::<Duration, DurationInRange<10, 20>>();
+    assert_schema_hint_exact::<Duration, DurationInRange<0, 0>>();
+
+    // String (vacuous/empty/singleton/boundary/transformers).
+    assert_schema_hint_exact::<String, LenChars<0, 0>>();
+    assert_schema_hint_exact::<String, LenChars<1, 8>>();
+    assert_schema_hint_exact::<String, LenChars<1, { usize::MAX }>>();
+    assert_schema_hint_exact::<String, LenBytes<0, 0>>();
+    assert_schema_hint_exact::<String, LenBytes<2, 16>>();
+    assert_schema_hint_exact::<String, NonEmpty>();
+    assert_schema_hint_exact::<String, EachChar<AsciiAlphanumeric>>();
+    assert_schema_hint_exact::<String, EachChar<EmptyPred>>();
+    assert_schema_hint_exact::<String, FirstChar<IdentStart>>();
+    assert_schema_hint_exact::<String, FirstChar<EmptyPred>>();
+    assert_schema_hint_exact::<String, And<LenChars<0, 4>, EachChar<EmptyPred>>>();
+    assert_schema_hint_exact::<String, And<LenChars<1, 4>, EachChar<EmptyPred>>>();
+    assert_schema_hint_exact::<String, Trim<EachChar<AsciiLowerChar>>>();
+    assert_schema_hint_exact::<String, AsciiLowercase<EachChar<AsciiAlphanumeric>>>();
+    assert_schema_hint_exact::<String, AsciiUppercase<EachChar<AsciiAlphanumeric>>>();
+    assert!(<Trim<EachChar<OpaqueEmptyChar>> as ArbitraryRule<String>>::schema_hint().is_none());
+
+    // Hex (F-04 regression including LenUnit::Bytes fusion and canonicalized empty Trim).
+    #[cfg(feature = "hex")]
+    {
+        assert_schema_hint_exact::<String, HexFixedLower<0>>();
+        assert_schema_hint_exact::<String, HexFixedLower<8>>();
+        assert_schema_hint_exact::<String, HexFixedAny<0>>();
+        assert_schema_hint_exact::<String, HexFixedAny<8>>();
+        assert_schema_hint_exact::<String, HexFixedNormalized<8>>();
+        assert_schema_hint_exact::<String, Trim<And<HexFixedLower<2>, HexFixedLower<4>>>>();
+        assert_schema_hint_exact::<String, And<HexFixedLower<8>, LenBytes<8, 8>>>();
+        assert_schema_hint_exact::<String, And<HexFixedAny<8>, LenBytes<8, 8>>>();
+        assert_schema_hint_exact::<String, And<HexFixedLower<8>, LenChars<8, 8>>>();
+    };
+}
+
+#[test]
+fn schema_hint_equals_schema_across_collection_and_boundary_families() {
+    use crate::boundary::float::{Finite, NotNan};
+    type EmptyInt = And<EqualTo<0>, EqualTo<1>>;
+
+    // Collection (vacuous/empty/singleton/IdentityKey dispatch).
+    assert_schema_hint_exact::<Vec<i32>, LenItems<0, 0>>();
+    assert_schema_hint_exact::<Vec<i32>, LenItems<1, 4>>();
+    assert_schema_hint_exact::<Vec<i32>, AllItems<Within<1, 5>>>();
+    assert_schema_hint_exact::<Vec<i32>, AllItems<EmptyInt>>();
+    assert_schema_hint_exact::<
+        Vec<i32>,
+        AndCollection<LenItems<0, 0>, AllItems<Within<1, 5>>, NumericError>,
+    >();
+    assert_schema_hint_exact::<
+        Vec<i32>,
+        AndCollection<LenItems<0, 4>, AllItems<EmptyInt>, NumericError>,
+    >();
+    assert_schema_hint_exact::<
+        Vec<i32>,
+        AndCollection<LenItems<1, 4>, AllItems<EmptyInt>, NumericError>,
+    >();
+    assert_schema_hint_exact::<
+        Vec<i32>,
+        AndCollection<LenItems<1, 4>, AllItems<Within<1, 5>>, NumericError>,
+    >();
+    assert_schema_hint_exact::<Vec<i32>, Distinct>();
+    assert_schema_hint_exact::<Vec<i32>, UniqueByKey<IdentityKey>>();
+    assert_schema_hint_exact::<Vec<i32>, Sorted<IdentityKey>>();
+    assert_schema_hint_exact::<Vec<i32>, And<LenItems<2, 4>, UniqueByKey<IdentityKey>>>();
+    assert_schema_hint_exact::<Vec<i32>, And<LenItems<2, 4>, Sorted<IdentityKey>>>();
+
+    // Boundary families (always-on float + feature-gated chrono/decimal).
+    assert_schema_hint_exact::<f32, NotNan>();
+    assert_schema_hint_exact::<f64, NotNan>();
+    assert_schema_hint_exact::<f32, Finite>();
+    assert_schema_hint_exact::<f64, Finite>();
+    #[cfg(feature = "chrono")]
+    {
+        use crate::boundary::date::{DateAtLeast, DateAtMost, DateInRange};
+        use crate::boundary::datetime::{DateTimeAtLeast, DateTimeAtMost, DateTimeInRange};
+        use chrono::{DateTime, NaiveDate, Utc};
+        assert_schema_hint_exact::<NaiveDate, DateAtLeast<719_163>>();
+        assert_schema_hint_exact::<NaiveDate, DateAtMost<730_120>>();
+        assert_schema_hint_exact::<NaiveDate, DateInRange<719_163, 730_120>>();
+        assert_schema_hint_exact::<DateTime<Utc>, DateTimeAtLeast<0>>();
+        assert_schema_hint_exact::<DateTime<Utc>, DateTimeAtMost<1_000_000>>();
+        assert_schema_hint_exact::<DateTime<Utc>, DateTimeInRange<0, 1_000_000>>();
+    };
+    #[cfg(feature = "decimal")]
+    {
+        use crate::boundary::decimal::{DecimalInRange, DecimalPositive};
+        use rust_decimal::Decimal;
+        assert_schema_hint_exact::<Decimal, DecimalPositive>();
+        assert_schema_hint_exact::<Decimal, DecimalInRange<0, 100, 2>>();
+    };
+}
+
+fn assert_fused_schema_samples<T, R>(
+    schema: &Schema,
+    profile: SizeProfile,
+    count: usize,
+    predicate: impl Fn(&T) -> bool,
+) where
+    T: StableModel + fmt::Debug + 'static,
+    R: ArbitraryRule<T> + 'static,
+{
+    let strat = <R as ArbitraryRule<T>>::strategy_from_fused_schema(schema, profile)
+        .expect("strategy_from_fused_schema must return Some for matching schema");
+    let samples = sample_many(&strat, count);
+    assert_eq!(samples.len(), count);
+    assert!(
+        samples.iter().all(&predicate),
+        "fused strategy produced out-of-schema sample: {samples:?}",
+    );
+}
+
+#[test]
+fn strategy_from_fused_schema_honors_narrowed_scalar_and_string_bounds() {
+    let profile = SizeProfile::FULL_BOUNDARY;
+
+    // Numeric & combinator fused-schema hooks.
+    let int_3_5 = <Within<3, 5> as SchemaRule<i32>>::schema();
+    let within_3_5 = |v: &i32| (3..=5).contains(v);
+    assert_fused_schema_samples::<i32, Within<1, 10>>(&int_3_5, profile, 12, within_3_5);
+    assert_fused_schema_samples::<i32, AtLeast<0>>(&int_3_5, profile, 12, within_3_5);
+    assert_fused_schema_samples::<i32, AtMost<10>>(&int_3_5, profile, 12, within_3_5);
+    assert_fused_schema_samples::<i32, GreaterThan<0>>(&int_3_5, profile, 12, within_3_5);
+    assert_fused_schema_samples::<i32, LessThan<10>>(&int_3_5, profile, 12, within_3_5);
+    assert_fused_schema_samples::<i32, EqualTo<4>>(&int_3_5, profile, 12, within_3_5);
+    assert_fused_schema_samples::<i32, Not<EqualTo<0>>>(&int_3_5, profile, 12, within_3_5);
+    assert_fused_schema_samples::<i32, Xor<Within<0, 4>, Within<2, 6>>>(
+        &int_3_5, profile, 12, within_3_5,
+    );
+    assert_fused_schema_samples::<i32, And<AtLeast<0>, AtMost<10>>>(
+        &int_3_5, profile, 12, within_3_5,
+    );
+    assert_fused_schema_samples::<i32, LiftErr<Within<1, 10>, IdLift, NumericError>>(
+        &int_3_5, profile, 12, within_3_5,
+    );
+    assert_fused_schema_samples::<i32, AndLift<AtLeast<0>, IdLift, AtMost<10>, IdLift, NumericError>>(
+        &int_3_5, profile, 12, within_3_5,
+    );
+    assert_fused_schema_samples::<i32, Or<Within<1, 4>, Within<4, 10>>>(
+        &int_3_5, profile, 12, within_3_5,
+    );
+
+    // String & hex fused-schema hooks.
+    let str_2_4_lower = Schema::string(
+        LenBound::try_new(2, 4).expect("valid"),
+        LenUnit::Chars,
+        AsciiLowerChar::char_set().expect("non-empty"),
+        None,
+    );
+    let is_lower_2_4 = |s: &String| {
+        let len = s.chars().count();
+        (2..=4).contains(&len) && s.chars().all(AsciiLowerChar::test)
+    };
+    assert_fused_schema_samples::<String, LenChars<1, 8>>(
+        &str_2_4_lower,
+        profile,
+        12,
+        is_lower_2_4,
+    );
+    assert_fused_schema_samples::<String, LenBytes<1, 8>>(
+        &str_2_4_lower,
+        profile,
+        12,
+        is_lower_2_4,
+    );
+    assert_fused_schema_samples::<String, NonEmpty>(&str_2_4_lower, profile, 12, is_lower_2_4);
+    assert_fused_schema_samples::<String, EachChar<AsciiAlphanumeric>>(
+        &str_2_4_lower,
+        profile,
+        12,
+        is_lower_2_4,
+    );
+    assert_fused_schema_samples::<String, FirstChar<IdentStart>>(
+        &str_2_4_lower,
+        profile,
+        12,
+        is_lower_2_4,
+    );
+    #[cfg(feature = "hex")]
+    {
+        let hex_4_lower = <HexFixedLower<4> as SchemaRule<String>>::schema();
+        let is_hex_4_lower = |s: &String| s.len() == 4 && s.chars().all(HexLowerChar::test);
+        assert_fused_schema_samples::<String, HexFixedLower<4>>(
+            &hex_4_lower,
+            profile,
+            12,
+            is_hex_4_lower,
+        );
+        assert_fused_schema_samples::<String, HexFixedAny<4>>(
+            &hex_4_lower,
+            profile,
+            12,
+            is_hex_4_lower,
+        );
+    };
+}
+
+#[test]
+fn strategy_from_fused_schema_honors_narrowed_collection_and_duration_bounds() {
+    let profile = SizeProfile::FULL_BOUNDARY;
+
+    // Collection fused-schema hooks (plain, distinct, unique-by-key, sorted, sorted+distinct).
+    let coll_plain_2_4 =
+        Schema::collection(LenBound::try_new(2, 4).expect("valid"), None, false, false);
+    assert_fused_schema_samples::<Vec<i32>, LenItems<1, 8>>(&coll_plain_2_4, profile, 12, |v| {
+        (2..=4).contains(&v.len())
+    });
+
+    let coll_distinct_2_4 =
+        Schema::collection(LenBound::try_new(2, 4).expect("valid"), None, false, true);
+    let is_distinct_2_4 = |v: &Vec<u8>| {
+        (2..=4).contains(&v.len()) && Refined::<Vec<u8>, Distinct>::try_new(v.clone()).is_ok()
+    };
+    assert_fused_schema_samples::<Vec<u8>, Distinct>(
+        &coll_distinct_2_4,
+        profile,
+        12,
+        is_distinct_2_4,
+    );
+    assert_fused_schema_samples::<Vec<u8>, UniqueByKey<IdentityKey>>(
+        &coll_distinct_2_4,
+        profile,
+        12,
+        is_distinct_2_4,
+    );
+
+    let coll_sorted_2_4 =
+        Schema::collection(LenBound::try_new(2, 4).expect("valid"), None, true, false);
+    assert_fused_schema_samples::<Vec<u8>, Sorted<IdentityKey>>(
+        &coll_sorted_2_4,
+        profile,
+        12,
+        |v| {
+            (2..=4).contains(&v.len())
+                && Refined::<Vec<u8>, Sorted<IdentityKey>>::try_new(v.clone()).is_ok()
+        },
+    );
+
+    let coll_sorted_distinct_2_4 =
+        Schema::collection(LenBound::try_new(2, 4).expect("valid"), None, true, true);
+    assert_fused_schema_samples::<Vec<u8>, Sorted<IdentityKey>>(
+        &coll_sorted_distinct_2_4,
+        profile,
+        12,
+        |v| {
+            (2..=4).contains(&v.len())
+                && Refined::<Vec<u8>, Sorted<IdentityKey>>::try_new(v.clone()).is_ok()
+                && Refined::<Vec<u8>, Distinct>::try_new(v.clone()).is_ok()
+        },
+    );
+
+    // Duration fused-schema hooks.
+    let dur_500_1000 = <DurationInRange<500, 1_000> as SchemaRule<Duration>>::schema();
+    let in_500_1000 = |d: &Duration| (500..=1_000).contains(&d.as_nanos());
+    assert_fused_schema_samples::<Duration, DurationAtLeast<100>>(
+        &dur_500_1000,
+        profile,
+        12,
+        in_500_1000,
+    );
+    assert_fused_schema_samples::<Duration, DurationAtMost<5_000>>(
+        &dur_500_1000,
+        profile,
+        12,
+        in_500_1000,
+    );
+    assert_fused_schema_samples::<Duration, DurationInRange<100, 5_000>>(
+        &dur_500_1000,
+        profile,
+        12,
+        in_500_1000,
+    );
 }

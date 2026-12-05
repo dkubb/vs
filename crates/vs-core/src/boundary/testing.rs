@@ -470,10 +470,11 @@ fn build_str_of_len(target: usize, unit: LenUnit, good_head: char, good_body: ch
             if good_head.len_utf8() <= target {
                 buf.push(good_head);
             }
-            let step = good_body.len_utf8();
-            while buf.len().checked_add(step).expect("bounded probe length") <= target {
-                buf.push(good_body);
-            }
+            let rem = target.checked_sub(buf.len()).expect("buf.len() <= target");
+            let count = rem
+                .checked_div(good_body.len_utf8())
+                .expect("UTF-8 char width >= 1");
+            buf.extend(core::iter::repeat_n(good_body, count));
             buf
         }
     }

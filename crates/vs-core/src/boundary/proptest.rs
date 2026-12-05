@@ -23,8 +23,8 @@ use crate::algebra::char_set::CharSet;
 use crate::algebra::closed_set_error::parse_closed_set;
 use crate::algebra::len_bound::LenBound;
 use crate::algebra::schema::{
-    IntScalarKind, LenUnit, ScalarInterval, Schema, SchemaChar, SchemaInterval, SchemaRule,
-    SchemaValue, SchemaView,
+    IntScalarKind, LenUnit, Morphism, ScalarInterval, Schema, SchemaChar, SchemaInterval,
+    SchemaRule, SchemaValue, SchemaView,
 };
 use crate::algebra::size_profile::SizeProfile;
 use crate::algebra::total_map::TotalMap;
@@ -1211,18 +1211,35 @@ where
     }
 }
 
+fn each_char_string_strategy(
+    ch: Option<BoxedStrategy<char>>,
+    min: usize,
+    max: usize,
+    profile: SizeProfile,
+) -> BoxedStrategy<String> {
+    let (lo, hi) = effective_len_range(min, max, profile, DEFAULT_STR_LEN_CAP, EXACT_STR_LEN_CAP);
+    let Some(ch) = ch else {
+        assert!(
+            lo == 0,
+            "uninhabited EachChar rule: non-zero minimum length {lo} with empty character alphabet",
+        );
+        return Just(String::new()).boxed();
+    };
+    edge_biased_usize(lo, hi)
+        .prop_flat_map(move |n| {
+            proptest::collection::vec(ch.clone(), n)
+                .prop_map(|cs| cs.into_iter().collect::<String>())
+        })
+        .boxed()
+}
+
 fn each_char_len_strategy<S, P>(min: usize, max: usize, profile: SizeProfile) -> BoxedStrategy<S>
 where
     S: StrCarrier + From<String> + fmt::Debug + 'static,
     P: ArbitraryChar,
 {
-    let ch = P::char_strategy();
-    let (lo, hi) = effective_len_range(min, max, profile, DEFAULT_STR_LEN_CAP, EXACT_STR_LEN_CAP);
-    edge_biased_usize(lo, hi)
-        .prop_flat_map(move |n| {
-            proptest::collection::vec(ch.clone(), n)
-                .prop_map(|cs| S::from(cs.into_iter().collect::<String>()))
-        })
+    each_char_string_strategy(P::try_char_strategy(), min, max, profile)
+        .prop_map(S::from)
         .boxed()
 }
 
@@ -1363,7 +1380,8 @@ where
 #[cfg(feature = "hex")]
 impl<S, const LEN: usize> ArbitraryRule<S> for HexFixedLower<LEN>
 where
-    S: StrCarrier + From<String> + fmt::Debug + 'static,
+    S: StrCarrier + From<String> + SchemaValue + fmt::Debug + 'static,
+    Self: SchemaRule<S>,
 {
     type Strategy = BoxedStrategy<S>;
 
@@ -1374,8 +1392,7 @@ where
     }
 
     fn schema_hint() -> Option<Schema> {
-        HexLowerChar::char_set()
-            .map(|alphabet| Schema::string(LenBound::exact(LEN), LenUnit::Chars, alphabet, None))
+        Some(<Self as SchemaRule<S>>::schema())
     }
 
     fn strategy_from_fused_schema(
@@ -1389,7 +1406,8 @@ where
 #[cfg(feature = "hex")]
 impl<S, const LEN: usize> ArbitraryRule<S> for HexFixedAny<LEN>
 where
-    S: StrCarrier + From<String> + fmt::Debug + 'static,
+    S: StrCarrier + From<String> + SchemaValue + fmt::Debug + 'static,
+    Self: SchemaRule<S>,
 {
     type Strategy = BoxedStrategy<S>;
 
@@ -1400,8 +1418,7 @@ where
     }
 
     fn schema_hint() -> Option<Schema> {
-        HexChar::char_set()
-            .map(|alphabet| Schema::string(LenBound::exact(LEN), LenUnit::Chars, alphabet, None))
+        Some(<Self as SchemaRule<S>>::schema())
     }
 
     fn strategy_from_fused_schema(
@@ -1433,6 +1450,10 @@ where
             })
             .boxed()
     }
+
+    fn schema_hint() -> Option<Schema> {
+        R::schema_hint().map(|inner| Schema::canonicalized(Morphism::Trim, inner))
+    }
 }
 
 impl<S, R> ArbitraryRule<S> for AsciiLowercase<R>
@@ -1457,6 +1478,10 @@ where
             })
             .boxed()
     }
+
+    fn schema_hint() -> Option<Schema> {
+        R::schema_hint().map(|inner| Schema::canonicalized(Morphism::AsciiLowercase, inner))
+    }
 }
 
 impl<S, R> ArbitraryRule<S> for AsciiUppercase<R>
@@ -1480,6 +1505,10 @@ where
                 )
             })
             .boxed()
+    }
+
+    fn schema_hint() -> Option<Schema> {
+        R::schema_hint().map(|inner| Schema::canonicalized(Morphism::AsciiUppercase, inner))
     }
 }
 
@@ -1636,6 +1665,42 @@ fn fused_distinct_collection_len_range(
     ))
 }
 
+fn collection_non_empty_len_range(
+    min: usize,
+    max: usize,
+    profile: SizeProfile,
+    elem_hint: Option<&Schema>,
+) -> Option<(usize, usize)> {
+    let (lo, hi) = effective_len_range(min, max, profile, DEFAULT_COLL_LEN_CAP, EXACT_COLL_LEN_CAP);
+    if hi == 0 {
+        return None;
+    }
+    if elem_hint.is_some_and(Schema::is_empty) {
+        assert!(
+            lo == 0,
+            "uninhabited collection rule: non-zero minimum length {lo} with empty element schema",
+        );
+        return None;
+    }
+    Some((lo, hi))
+}
+
+fn unique_by_key_schema_hint(key_id: TypeId) -> Option<Schema> {
+    (key_id == TypeId::of::<IdentityKey>())
+        .then(|| Schema::collection(LenBound::unbounded(), None, false, true))
+}
+
+fn fused_unique_by_key_collection_len_range(
+    key_id: TypeId,
+    schema: &Schema,
+    profile: SizeProfile,
+) -> Option<(usize, usize)> {
+    if key_id != TypeId::of::<IdentityKey>() {
+        return None;
+    }
+    fused_distinct_collection_len_range(schema, profile)
+}
+
 fn sorted_schema_hint(key_id: TypeId) -> Option<Schema> {
     (key_id == TypeId::of::<IdentityKey>())
         .then(|| Schema::collection(LenBound::unbounded(), None, true, false))
@@ -1720,17 +1785,16 @@ where
     }
 
     fn strategy_with_profile(profile: SizeProfile) -> BoxedStrategy<Vec<T>> {
-        let (lo, hi) = effective_len_range(
-            0,
-            usize::MAX,
-            profile,
-            DEFAULT_COLL_LEN_CAP,
-            EXACT_COLL_LEN_CAP,
-        );
-        let elem = R::strategy_with_profile(profile);
-        edge_biased_usize(lo, hi)
-            .prop_flat_map(move |n| proptest::collection::vec(elem.clone(), n))
-            .boxed()
+        let elem_hint = R::schema_hint();
+        collection_non_empty_len_range(0, usize::MAX, profile, elem_hint.as_ref()).map_or_else(
+            || Just(()).prop_map(|()| Vec::new()).boxed(),
+            |(lo, hi)| {
+                let elem = R::strategy_with_profile(profile);
+                edge_biased_usize(lo, hi)
+                    .prop_flat_map(move |n| proptest::collection::vec(elem.clone(), n))
+                    .boxed()
+            },
+        )
     }
 
     fn schema_hint() -> Option<Schema> {
@@ -1778,17 +1842,21 @@ where
     }
 
     fn strategy_with_profile(profile: SizeProfile) -> BoxedStrategy<Vec<T>> {
-        let (lo, hi) =
-            effective_len_range(MIN, MAX, profile, DEFAULT_COLL_LEN_CAP, EXACT_COLL_LEN_CAP);
-        let elem = R::strategy_with_profile(profile);
-        edge_biased_usize(lo, hi)
-            .prop_flat_map(move |n| proptest::collection::vec(elem.clone(), n))
-            .boxed()
+        let elem_hint = R::schema_hint();
+        collection_non_empty_len_range(MIN, MAX, profile, elem_hint.as_ref()).map_or_else(
+            || Just(()).prop_map(|()| Vec::new()).boxed(),
+            |(lo, hi)| {
+                let elem = R::strategy_with_profile(profile);
+                edge_biased_usize(lo, hi)
+                    .prop_flat_map(move |n| proptest::collection::vec(elem.clone(), n))
+                    .boxed()
+            },
+        )
     }
 
     fn schema_hint() -> Option<Schema> {
         let len = LenBound::try_new(MIN, MAX).expect("LenItems bounds must satisfy MIN <= MAX");
-        Some(Schema::collection(len, R::schema_hint(), false, false))
+        R::schema_hint().map(|el| Schema::collection(len, Some(el), false, false))
     }
 }
 
@@ -1868,6 +1936,33 @@ where
             .prop_flat_map(|n| proptest::collection::vec(any::<T>(), n))
             .prop_map(dedup_by_key::<T, K>)
             .boxed()
+    }
+
+    fn schema_hint() -> Option<Schema> {
+        unique_by_key_schema_hint(TypeId::of::<K>())
+    }
+
+    fn strategy_from_fused_schema(
+        schema: &Schema,
+        profile: SizeProfile,
+    ) -> Option<BoxedStrategy<Vec<T>>> {
+        fused_unique_by_key_collection_len_range(TypeId::of::<K>(), schema, profile).map(
+            |(lo, hi)| {
+                edge_biased_usize(lo, hi)
+                    .prop_flat_map(move |target| {
+                        let oversample = target.checked_mul(2).unwrap_or(target);
+                        proptest::collection::vec(any::<T>(), target..=oversample).prop_filter_map(
+                            "unique-by-key length bound",
+                            move |raw| {
+                                let mut uniq = dedup_by_key::<T, K>(raw);
+                                uniq.truncate(hi);
+                                (uniq.len() >= lo).then_some(uniq)
+                            },
+                        )
+                    })
+                    .boxed()
+            },
+        )
     }
 }
 
@@ -2351,6 +2446,32 @@ fn intersect_hints(first: Option<Schema>, rest: &[Option<Schema>]) -> Option<Sch
     Some(acc)
 }
 
+fn intersect_available_hints(hints: &[Option<Schema>]) -> Option<Schema> {
+    let mut acc: Option<Schema> = None;
+    for hint in hints.iter().flatten() {
+        acc = Some(acc.map_or_else(
+            || hint.clone(),
+            |prev| Schema::intersect(prev, hint.clone()),
+        ));
+    }
+    acc
+}
+
+fn refine_ok<T: StableModel, R: Rule<T>>(raw: T) -> Option<T> {
+    R::refine(raw).ok()
+}
+
+fn filter_by_rule<T, R>(strat: BoxedStrategy<T>) -> BoxedStrategy<T>
+where
+    T: StableModel + fmt::Debug + 'static,
+    R: Rule<T>,
+{
+    let check: fn(T) -> Option<T> = refine_ok::<T, R>;
+    strat
+        .prop_filter_map("conjunction rejected by operand", check)
+        .boxed()
+}
+
 fn union_hints(first: Option<Schema>, rest: &[Option<Schema>]) -> Option<Schema> {
     let mut acc = first?;
     for hint in rest {
@@ -2461,7 +2582,7 @@ impl<T, E, A, LA, B, LB> ArbitraryRule<T> for AndLift<A, LA, B, LB, E>
 where
     T: StableModel + fmt::Debug + 'static,
     E: Model,
-    A: PureFilter<T> + ArbitraryRule<T> + PipelineCompatible<T, B> + 'static,
+    A: ArbitraryRule<T> + PipelineCompatible<T, B> + 'static,
     LA: ErrorLift<A::Error, E>,
     B: PureFilter<T> + ArbitraryRule<T> + 'static,
     LB: ErrorLift<B::Error, E>,
@@ -2478,6 +2599,14 @@ where
             "uninhabited AndLift conjunction: empty schema intersection",
         )
         .and_then(|fused| Self::strategy_from_fused_schema(&fused, profile))
+        .or_else(|| {
+            intersect_available_hints(&[A::schema_hint(), B::schema_hint()])
+                .and_then(|schema| {
+                    B::strategy_constrained_by_schema(&schema, profile)
+                        .or_else(|| A::strategy_constrained_by_schema(&schema, profile))
+                })
+                .map(filter_by_rule::<T, Self>)
+        })
         .unwrap_or_else(|| {
             A::strategy_with_profile(profile)
                 .prop_filter_map("AndLift conjunction rejected by right-hand rule", |raw| {
@@ -2594,6 +2723,19 @@ macro_rules! impl_all_arbitrary {
                     "uninhabited All conjunction: empty schema intersection",
                 )
                 .and_then(|fused| Self::strategy_from_fused_schema(&fused, profile))
+                .or_else(|| {
+                    intersect_available_hints(&[
+                        $First::schema_hint(),
+                        $($Rest::schema_hint()),+
+                    ])
+                    .and_then(|schema| {
+                        first_some_strategy([
+                            $($Rest::strategy_constrained_by_schema(&schema, profile),)+
+                            $First::strategy_constrained_by_schema(&schema, profile),
+                        ])
+                    })
+                    .map(filter_by_rule::<T, Self>)
+                })
                 .unwrap_or_else(|| {
                     let mut strat = $First::strategy_with_profile(profile);
                     $(
@@ -2716,6 +2858,19 @@ macro_rules! impl_all_lift_arbitrary {
                     "uninhabited AllLift conjunction: empty schema intersection",
                 )
                 .and_then(|fused| Self::strategy_from_fused_schema(&fused, profile))
+                .or_else(|| {
+                    intersect_available_hints(&[
+                        $First::schema_hint(),
+                        $($Rest::schema_hint()),+
+                    ])
+                    .and_then(|schema| {
+                        first_some_strategy([
+                            $($Rest::strategy_constrained_by_schema(&schema, profile),)+
+                            $First::strategy_constrained_by_schema(&schema, profile),
+                        ])
+                    })
+                    .map(filter_by_rule::<T, Self>)
+                })
                 .unwrap_or_else(|| {
                     let mut strat = $First::strategy_with_profile(profile);
                     $(

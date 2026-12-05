@@ -38,6 +38,18 @@ fn prop_total_and_prop_image_refines_accept_sound_functions() {
 }
 
 #[test]
+#[should_panic(expected = "prop_total failed")]
+#[expect(
+    clippy::panic,
+    reason = "negative-control test deliberately panics inside prop_total"
+)]
+fn prop_total_catches_panicking_function() {
+    prop_total(Just(0_i32), |_| -> i32 {
+        panic!("intentional partial function panic");
+    });
+}
+
+#[test]
 #[should_panic(expected = "prop_image_refines failed")]
 fn prop_image_refines_catches_invalid_image() {
     prop_image_refines::<_, i32, Within<0, 10>, _>(Just(42_i32), |x| x);
@@ -713,6 +725,14 @@ impl SchemaRule<String> for DisagreeingStrRule {
     }
 }
 
+impl ArbitraryRule<String> for DisagreeingStrRule {
+    type Strategy = BoxedStrategy<String>;
+
+    fn arbitrary_strategy() -> Self::Strategy {
+        Just(String::from("a")).boxed()
+    }
+}
+
 struct VacuousRegexCollRule;
 
 impl SpecRule<Vec<i32>> for VacuousRegexCollRule {
@@ -759,6 +779,12 @@ fn string_boundary_matrix_rejects_vacuous_schema() {
 #[should_panic(expected = "string boundary mismatch")]
 fn string_boundary_matrix_catches_runtime_vs_schema_disagreement() {
     assert_string_boundary_matrix::<DisagreeingStrRule>();
+}
+
+#[test]
+#[should_panic(expected = "string boundary mismatch")]
+fn prop_string_schema_cross_check_catches_failing_rule() {
+    prop_string_schema_cross_check::<DisagreeingStrRule>();
 }
 
 #[test]
