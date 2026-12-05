@@ -1023,14 +1023,14 @@ tasks:
 - id: FIX-14
   title: Harden scripts/verify against raw identifiers, assume_, and assume_termination (Q-01..Q-03)
   description: 'Close Q-01 (normalize/unraw every AST identifier before matching in scripts/verify), Q-02 (ban verus_builtin::assume_, assume_new_fallback, inline_air_stmt in FORBIDDEN_CALLS), and Q-03 (ban #[verifier::assume_termination] in ALWAYS_FORBIDDEN_VERIFIER_ATTRS), plus unit tests, tests/verify_gate.rs live negative controls, and docs/verification.md sync.'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-16
   git_branch: dkubb/fix/fix-14-verify-raw-ident-and-builtins
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-14
   git_base_revision: 4ced055ecb47635ca09b708a649cd8de3d1793e2
-  git_head_revision: 4ced055ecb47635ca09b708a649cd8de3d1793e2
+  git_head_revision: 77e12465f28441b4894c679f25134ac4ce6c2346
 - id: DM-17
   title: Update data-modelling skill to 2026-12-v7 with DM-15 and FIX-14 learnings
   description: Fold the approved DM-15 refinement (normalize raw identifiers and derive banned calls/attributes from desugared verifier builtins and modern successor attributes in static proof-hygiene gates) into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v7, verify mado check and just validate-skills).
