@@ -1078,14 +1078,14 @@ tasks:
 - id: FM-02
   title: Prove Schema normal-form/idempotence invariants in Verus and lift pure Layer 4 helpers into verus!
   description: Define and prove explicit Schema is_canonical normal-form preservation and idempotence theorems in algebra/schema.rs, and lift pure Layer 4 decision procedures (UTF-8 width-reachability DP and Pattern strip_outer_anchors) into verified verus! functions.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FM-01
   git_branch: dkubb/formal/fm-02-schema-canonical-and-layer4-verus-lift
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FM-02
-  git_base_revision: 806df65f640fdc84c9d089ee1de10b77159e1800
-  git_head_revision: 806df65f640fdc84c9d089ee1de10b77159e1800
+  git_base_revision: 806df657e44e296827c9d50e0bc3d841c05b22b3
+  git_head_revision: 113a36358f2540eecf9998fcc821eb96fa28a6fb
 - id: FM-03
   title: Add and run Kani bounded model checking harnesses on external_body TCB bridges
   description: Install kani-verifier and write symbolic Kani proof harnesses checking compiled Rust MIR and bit-exact IEEE-754 semantics for boundary/float.rs (u128 single-rounding ratio conversion, subnormals/NaN/signed-zero), date/datetime/decimal model bijections, and UTF-8 DP overflow/panic freedom.
