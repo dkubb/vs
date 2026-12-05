@@ -914,12 +914,14 @@ tasks:
 - id: FIX-11
   title: Fix N-06 Pattern \A/\z outer-anchor stripping and N-07 cargo-binstall pin + define_pattern! cfg forwarding
   description: 'Strip outermost \A and unescaped \z alongside ^/$ in crates/vs-core/src/boundary/pattern.rs::strip_outer_anchors preserving escaped \\A/\\z (N-06); pin cargo-binstall@<exact-version> in .github/workflows/ci.yml and verus-mutants.yml (zero latest tags) and forward non-#[doc] attributes (e.g. #[cfg(...)]) onto define_pattern!''s hidden marker struct and impl RegexPattern in crates/vs-macros/src/pattern.rs (N-07). Verify 0 missed mutants on boundary/pattern.rs and vs-macros/src/pattern.rs, 100% 4-axis coverage, and just ci.'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-10
   git_branch: dkubb/fix/fix-11-pattern-anchors-and-ci-pins
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-11
+  git_base_revision: 38230095c304d5ac5e5fbbf41a59b6cc984b88cb
+  git_head_revision: 3ca9698a6353fccdcba83a996b44a5d107cdc8b0
 - id: DM-11
   title: Update data-modelling skill to 2026-12-v5 with DM-09 and FIX-08..11 learnings
   description: Apply the 2 approved DM-09 skill refinements (verifier AST-auditor grammar-alias completeness and coupled byte-width x first-element constraints in constructive generators) plus any new lessons from FIX-08..FIX-11 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v5, verify mado check and just validate-skills).
