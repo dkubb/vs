@@ -887,12 +887,14 @@ tasks:
 - id: FIX-08
   title: Fix N-01 and N-02 str_bytes_strategy multi-byte first-char and byte-width coupling
   description: 'Fix crates/vs-core/src/boundary/proptest.rs str_bytes_strategy to enforce first: Option<&CharSet> in the multi-byte-only branch (N-01), couple first''s minimum UTF-8 byte width into effective_lo across both ASCII-filler and multi-byte branches (skipping unreachable 1..first_min when lo==0), panic loudly on uninhabited byte bounds (lo > 0 && first_min > hi or unreachable modular multi-byte bounds), and verify 0 missed/0 timeouts under cap_lints = true, 100% 4-axis coverage, and just ci.'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-10
   git_branch: dkubb/fix/fix-08-str-bytes-strategy-multibyte
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-08
+  git_base_revision: 36ba38d5ca74a686524c7ccbe8d47bc4dcea5299
+  git_head_revision: 5c96a68eb9599636020a442fe7cb40112dcf6c13
 - id: FIX-09
   title: Fix N-04 and N-05 canonical Schema::string, nested Canonicalized, hi<=1 Collection, and cross-domain intersect
   description: Canonicalize Schema::string via spec_string (intersect first with alphabet, collapse empty first∩alphabet to {""} or Empty, collapse hi==0 to (0..=0, Chars, full, None), strip redundant first==alphabet) (N-04), and canonicalize remaining Schema corners (collapse same-morphism nested Canonicalized, collapse non-string Canonicalized to Empty, strip sorted/unique when hi<=1, collapse disjoint carrier-domain pairs in spec_fuse_two_schemas to Disjoint/Empty) (N-05). Preserve Verus proofs, 0 missed mutants on schema.rs, 100% 4-axis coverage, and just ci.
