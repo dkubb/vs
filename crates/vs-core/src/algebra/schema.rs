@@ -1722,8 +1722,10 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
                         };
                         assert forall|v: SpecSchemaValue|
                             spec_int_interval_denotes(iv.model(), v) <==> (
-                            spec_int_interval_denotes(a.model(), v)
-                                && spec_int_interval_denotes(b.model(), v)) by {
+                            spec_int_interval_denotes(a.model(), v) && spec_int_interval_denotes(
+                                b.model(),
+                                v,
+                            )) by {
                             if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
                                 lemma_pow10_pos(val_scale);
                                 if let Some(x) = narrow.model().lo {
@@ -1749,13 +1751,11 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
                                     spec_opt_i128_model(narrow_lo),
                                     wide.model().lo,
                                 ) {
-                                    assert(x >= y ==> x * p_val >= y * p_val)
-                                        by (nonlinear_arith)
+                                    assert(x >= y ==> x * p_val >= y * p_val) by (nonlinear_arith)
                                         requires
                                             p_val >= 1,
                                     ;
-                                    assert(y >= x ==> y * p_val >= x * p_val)
-                                        by (nonlinear_arith)
+                                    assert(y >= x ==> y * p_val >= x * p_val) by (nonlinear_arith)
                                         requires
                                             p_val >= 1,
                                     ;
@@ -1764,13 +1764,11 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
                                     spec_opt_i128_model(narrow_hi),
                                     wide.model().hi,
                                 ) {
-                                    assert(x <= y ==> x * p_val <= y * p_val)
-                                        by (nonlinear_arith)
+                                    assert(x <= y ==> x * p_val <= y * p_val) by (nonlinear_arith)
                                         requires
                                             p_val >= 1,
                                     ;
-                                    assert(y <= x ==> y * p_val <= x * p_val)
-                                        by (nonlinear_arith)
+                                    assert(y <= x ==> y * p_val <= x * p_val) by (nonlinear_arith)
                                         requires
                                             p_val >= 1,
                                     ;
@@ -1788,8 +1786,10 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
                             s2
                         };
                         assert forall|v: SpecSchemaValue|
-                            !(spec_int_interval_denotes(a.model(), v)
-                                && spec_int_interval_denotes(b.model(), v)) by {
+                            !(spec_int_interval_denotes(a.model(), v) && spec_int_interval_denotes(
+                                b.model(),
+                                v,
+                            )) by {
                             if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
                                 lemma_pow10_pos(val_scale);
                                 if let Some(x) = narrow.model().lo {
@@ -1813,8 +1813,7 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
                                 let l = lo.unwrap();
                                 let h = hi.unwrap();
                                 let p_val = spec_pow10(val_scale);
-                                assert((l as int) * p_val > (h as int) * p_val)
-                                    by (nonlinear_arith)
+                                assert((l as int) * p_val > (h as int) * p_val) by (nonlinear_arith)
                                     requires
                                         l > h,
                                         p_val >= 1,
@@ -4152,6 +4151,11 @@ impl SpecSchema {
     /// Recursive canonical well-formedness predicate for [`SpecSchema`] trees:
     ///
     /// - `Str`: `0 <= len.0 <= len.1`, canonical `alphabet`; zero-max strings
+    /// - `Interval`: valid canonical integer/decimal or IEEE-754 non-NaN float
+    ///   interval ([`spec_scalar_interval_valid`]).
+    /// - `Enumerated`: valid non-empty strictly sorted label set
+    ///   ([`spec_label_set_valid`]).
+    /// - `Str`: `0 <= len.0 <= len.1`, canonical `alphabet`; zero-max strings
     ///   (`len.1 == 0`) collapse to canonical `{""}` (`len: (0, 0),
     ///   unit: LenUnit::Chars, alphabet: full, first: None`); any `Some(f)`
     ///   first-character set is a canonical strict non-empty proper subset of
@@ -4164,13 +4168,16 @@ impl SpecSchema {
     ///   non-string carrier (`Interval` / `Collection`), and not an immediately
     ///   nested `Canonicalized` with the same [`Morphism`].
     /// - `Union` / `Intersection`: valid flat strictly sorted branch list with
-    ///   canonical children.
+    ///   canonical children (and pairwise incompatible branches for
+    ///   `Intersection`).
     #[verifier::opaque]
     pub open spec fn is_canonical(self) -> bool
         decreases self,
     {
         match self {
-            Self::Empty | Self::Interval(_) | Self::Regex(_) | Self::Enumerated(_) => true,
+            Self::Empty | Self::Regex(_) => true,
+            Self::Interval(iv) => spec_scalar_interval_valid(iv),
+            Self::Enumerated(labels) => spec_label_set_valid(labels),
             Self::Str { len, unit, alphabet, first } => {
                 0 <= len.0 <= len.1 && spec_canonical_ranges(alphabet) && (len.1 == 0 ==> (len.0
                     == 0 && unit == LenUnit::Chars && alphabet == seq![('\0', '\u{10FFFF}')]
@@ -4205,6 +4212,28 @@ impl SpecSchema {
             },
         }
     }
+}
+
+/// Valid canonical [`ScalarInterval`] model predicate.
+pub open spec fn spec_scalar_interval_valid(iv: SpecScalarInterval) -> bool {
+    match iv {
+        SpecScalarInterval::Int(i) => spec_int_interval_valid(i.kind, i.lo, i.hi),
+        SpecScalarInterval::Float(f) => spec_float_interval_valid(f.lo, f.hi),
+    }
+}
+
+/// Specification predicate: are two canonical atomic schemas pairwise
+/// incompatible (neither fusable nor statically disjoint)?
+#[verifier::opaque]
+pub open spec fn spec_schemas_incompatible(a: SpecSchema, b: SpecSchema) -> bool {
+    let da = spec_collection_depth(a);
+    let db = spec_collection_depth(b);
+    let bound = if da >= db {
+        da
+    } else {
+        db
+    };
+    spec_fuse_two_schemas(a, b, bound) == SpecSchemaFuseOutcome::Incompatible
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -4286,7 +4315,12 @@ pub open spec fn spec_branch_models_valid(kind: BranchKind, models: Seq<SpecSche
         0 <= i < models.len() ==> spec_branch_child_allowed(kind, #[trigger] models[i])) && (forall|
         i: int,
     |
-        0 <= i < models.len() - 1 ==> spec_schema_lt(#[trigger] models[i], models[i + 1]))
+        0 <= i < models.len() - 1 ==> spec_schema_lt(#[trigger] models[i], models[i + 1])) && (kind
+        == BranchKind::Intersection ==> forall|i: int, j: int|
+        0 <= i < j < models.len() ==> spec_schemas_incompatible(
+            #[trigger] models[i],
+            #[trigger] models[j],
+        ))
 }
 
 /// Canonical string schema constructor at the specification level.
@@ -4610,7 +4644,8 @@ impl BranchList {
     }
 
     /// Checked constructor enforcing `len >= 2`, no `Empty`, flatness wrt
-    /// `kind`, and strict canonical ordering (`VS-SELF-02`, `ARC-L2-02`).
+    /// `kind`, strict canonical ordering, and pairwise branch incompatibility
+    /// for [`BranchKind::Intersection`] (`VS-SELF-02`, `ARC-L2-02`).
     ///
     /// # Errors
     ///
@@ -4620,7 +4655,7 @@ impl BranchList {
         clippy::arithmetic_side_effects,
         clippy::indexing_slicing,
         clippy::unneeded_field_pattern,
-        reason = "Verus proves 0 <= i < len and i >= 1; explicit field wildcards avoid rest pattern lint"
+        reason = "Verus proves 0 <= k < i < len and i >= 1; explicit field wildcards avoid rest pattern lint"
     )]
     pub fn try_new(kind: BranchKind, items: Vec<Schema>) -> (res: Result<Self, SchemaError>)
         ensures
@@ -4629,8 +4664,13 @@ impl BranchList {
                 Ok(bl) => bl.spec_kind() == kind && bl.spec_items_model() == items.model(),
                 Err(SchemaError::TooFewBranches { actual }) => actual == items.model().len()
                     && actual < 2,
-                Err(SchemaError::DisallowedBranch { index }) => index < items.model().len()
-                    && !spec_branch_child_allowed(kind, items.model()[index as int]),
+                Err(SchemaError::DisallowedBranch { index }) => index < items.model().len() && (
+                !spec_branch_child_allowed(kind, items.model()[index as int]) || (kind
+                    == BranchKind::Intersection && exists|k: int|
+                    0 <= k < index && !spec_schemas_incompatible(
+                        #[trigger] items.model()[k],
+                        items.model()[index as int],
+                    ))),
                 Err(SchemaError::UnsortedBranch { index }) => 1 <= index < items.model().len()
                     && !spec_schema_lt(items.model()[index - 1], items.model()[index as int]),
                 Err(_) => false,
@@ -4653,6 +4693,11 @@ impl BranchList {
                     0 <= k < i - 1 ==> spec_schema_lt(
                         #[trigger] items.model()[k],
                         items.model()[k + 1],
+                    ),
+                kind == BranchKind::Intersection ==> forall|p: int, q: int|
+                    0 <= p < q < i ==> spec_schemas_incompatible(
+                        #[trigger] items.model()[p],
+                        #[trigger] items.model()[q],
                     ),
             decreases len - i,
         {
@@ -4683,6 +4728,34 @@ impl BranchList {
                     assert(!spec_schema_lt(items.model()[i - 1], items.model()[i as int]));
                 }
                 return Err(SchemaError::UnsortedBranch { index: i });
+            }
+            if matches!(kind, BranchKind::Intersection) {
+                let mut k: usize = 0;
+                while k < i
+                    invariant
+                        len == items@.len(),
+                        0 <= k <= i < len,
+                        kind == BranchKind::Intersection,
+                        item.spec_model() == items.model()[i as int],
+                        forall|p: int|
+                            0 <= p < k ==> spec_schemas_incompatible(
+                                #[trigger] items.model()[p],
+                                items.model()[i as int],
+                            ),
+                    decreases i - k,
+                {
+                    if !schemas_incompatible_exec(&items[k], item) {
+                        proof {
+                            assert(items.model()[k as int] == items@[k as int].model());
+                            assert(!spec_schemas_incompatible(
+                                items.model()[k as int],
+                                items.model()[i as int],
+                            ));
+                        }
+                        return Err(SchemaError::DisallowedBranch { index: i });
+                    }
+                    k += 1;
+                }
             }
             i += 1;
         }
@@ -6920,6 +6993,12 @@ pub open spec fn spec_fuse_two_schemas(
 }
 
 /// Specification of scanning `acc[j..]` in [`intersect_push_atomic_exec`].
+///
+/// When `acc[j]` fuses with `item` into `fused`, `acc[j]` is removed and
+/// `fused` is re-scanned against `after_rem` from index `0` so cascading
+/// collapses (such as a `Str` narrowing to `0..=0` and then collapsing a
+/// peer `Str` in the opposite `LenUnit`) reach full pairwise-incompatible
+/// normal form.
 pub open spec fn spec_intersect_push_atomic_scan(
     acc: Seq<SpecSchema>,
     item: SpecSchema,
@@ -6929,12 +7008,12 @@ pub open spec fn spec_intersect_push_atomic_scan(
     decreases
             depth_bound,
             1nat,
+            acc.len(),
             (if 0 <= j <= acc.len() {
                 (acc.len() - j) as nat
             } else {
                 0nat
             }),
-            0nat,
 {
     if j < 0 || j >= acc.len() {
         Some(spec_insert_schema_sorted(acc, item))
@@ -6946,7 +7025,7 @@ pub open spec fn spec_intersect_push_atomic_scan(
             SpecSchemaFuseOutcome::Disjoint => None,
             SpecSchemaFuseOutcome::Fused(fused) => {
                 let after_rem = acc.subrange(0, j) + acc.subrange(j + 1, acc.len() as int);
-                Some(spec_insert_schema_sorted(after_rem, fused))
+                spec_intersect_push_atomic_scan(after_rem, fused, 0, depth_bound)
             },
         }
     }
@@ -7383,7 +7462,7 @@ proof fn lemma_spec_intersect_push_atomic_scan_denotes(
             Some(out) => out.len() >= 1 && (spec_seq_all_denotes(out, v) <==> (item.denotes(v)
                 && spec_seq_all_denotes(acc, v))),
         },
-    decreases depth_bound, 1nat, (acc.len() - j) as nat, 0nat,
+    decreases depth_bound, 1nat, acc.len(), (acc.len() - j) as nat,
 {
     if j >= acc.len() {
         lemma_spec_insert_schema_sorted_contains(acc, item);
@@ -7422,54 +7501,35 @@ proof fn lemma_spec_intersect_push_atomic_scan_denotes(
             },
             SpecSchemaFuseOutcome::Fused(fused) => {
                 let after_rem = acc.subrange(0, j) + acc.subrange(j + 1, acc.len() as int);
-                lemma_spec_insert_schema_sorted_contains(after_rem, fused);
-                let out = spec_insert_schema_sorted(after_rem, fused);
-                if spec_seq_all_denotes(out, v) {
-                    assert(spec_schema_seq_contains(out, fused));
-                    let pf = choose|p: int| 0 <= p < out.len() && (#[trigger] out[p]) == fused;
-                    assert(out[pf].denotes(v));
-                    assert(acc[j].denotes(v) && item.denotes(v));
-                    assert forall|k: int| 0 <= k < acc.len() implies (#[trigger] acc[k]).denotes(
-                        v,
-                    ) by {
-                        if k < j {
-                            assert(after_rem[k] == acc[k]);
-                            assert(spec_schema_seq_contains(after_rem, acc[k]));
-                            assert(spec_schema_seq_contains(out, acc[k]));
-                            let p = choose|p: int|
-                                0 <= p < out.len() && (#[trigger] out[p]) == acc[k];
-                            assert(out[p].denotes(v));
-                        } else if k > j {
-                            assert(after_rem[k - 1] == acc[k]);
-                            assert(spec_schema_seq_contains(after_rem, acc[k]));
-                            assert(spec_schema_seq_contains(out, acc[k]));
-                            let p = choose|p: int|
-                                0 <= p < out.len() && (#[trigger] out[p]) == acc[k];
-                            assert(out[p].denotes(v));
-                        }
-                    };
-                }
-                if item.denotes(v) && spec_seq_all_denotes(acc, v) {
-                    assert(acc[j].denotes(v));
-                    assert(fused.denotes(v));
-                    assert forall|k: int| 0 <= k < out.len() implies (#[trigger] out[k]).denotes(
-                        v,
-                    ) by {
-                        let x = out[k];
-                        assert(spec_schema_seq_contains(out, x));
-                        if x != fused {
-                            let q = choose|q: int|
-                                0 <= q < after_rem.len() && (#[trigger] after_rem[q]) == x;
-                            if q < j {
-                                assert(acc[q] == x);
-                                assert(acc[q].denotes(v));
-                            } else {
-                                assert(acc[q + 1] == x);
-                                assert(acc[q + 1].denotes(v));
+                assert(after_rem.len() == acc.len() - 1);
+                assert((fused.denotes(v) && spec_seq_all_denotes(after_rem, v)) <==> (item.denotes(
+                    v,
+                ) && spec_seq_all_denotes(acc, v))) by {
+                    if fused.denotes(v) && spec_seq_all_denotes(after_rem, v) {
+                        assert(acc[j].denotes(v) && item.denotes(v));
+                        assert forall|k: int| 0 <= k < acc.len() implies (
+                        #[trigger] acc[k]).denotes(v) by {
+                            if k < j {
+                                assert(after_rem[k] == acc[k]);
+                            } else if k > j {
+                                assert(after_rem[k - 1] == acc[k]);
                             }
-                        }
-                    };
-                }
+                        };
+                    }
+                    if item.denotes(v) && spec_seq_all_denotes(acc, v) {
+                        assert(acc[j].denotes(v));
+                        assert(fused.denotes(v));
+                        assert forall|q: int| 0 <= q < after_rem.len() implies (
+                        #[trigger] after_rem[q]).denotes(v) by {
+                            if q < j {
+                                assert(after_rem[q] == acc[q]);
+                            } else {
+                                assert(after_rem[q] == acc[q + 1]);
+                            }
+                        };
+                    }
+                };
+                lemma_spec_intersect_push_atomic_scan_denotes(after_rem, fused, 0, depth_bound, v);
             },
         }
     }
@@ -7688,6 +7748,7 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                 IntFuseOutcome::Fused(iv) => {
                     let out = Schema::interval(ScalarInterval::Int(iv));
                     proof {
+                        use_type_invariant(&out);
                         assert(out.model() == SpecSchema::Interval(
                             SpecScalarInterval::Int(iv.model()),
                         ));
@@ -7708,6 +7769,7 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                 Some(iv) => {
                     let out = Schema::interval(ScalarInterval::Float(iv));
                     proof {
+                        use_type_invariant(&out);
                         assert(out.model() == SpecSchema::Interval(
                             SpecScalarInterval::Float(iv.model()),
                         ));
@@ -7726,6 +7788,7 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                 Some(ls) => {
                     let out = Schema::enumerated(ls);
                     proof {
+                        use_type_invariant(&out);
                         assert(out.model() == SpecSchema::Enumerated(ls.model()));
                     }
                     SchemaFuseOutcome::Fused(out)
@@ -7914,6 +7977,135 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
 
 /// Proof helper: removing index `j` from a valid strictly sorted intersection
 /// list preserves validity, strict sorting, and collection-depth bound.
+proof fn lemma_fuse_int_intervals_incompatible_sym(a: SpecIntInterval, b: SpecIntInterval)
+    ensures
+        (spec_fuse_int_intervals(a, b) == SpecIntFuseOutcome::Incompatible) <==> (
+        spec_fuse_int_intervals(b, a) == SpecIntFuseOutcome::Incompatible),
+{
+    reveal(spec_fuse_int_intervals);
+}
+
+proof fn lemma_fuse_two_schemas_incompatible_iff(a: SpecSchema, b: SpecSchema, depth_bound: nat)
+    requires
+        a.is_canonical(),
+        b.is_canonical(),
+        spec_collection_depth(a) <= depth_bound,
+        spec_collection_depth(b) <= depth_bound,
+    ensures
+        (spec_fuse_two_schemas(a, b, depth_bound) == SpecSchemaFuseOutcome::Incompatible)
+            <==> spec_schemas_incompatible(a, b),
+{
+    reveal(SpecSchema::is_canonical);
+    reveal(spec_schemas_incompatible);
+    let da = spec_collection_depth(a);
+    let db = spec_collection_depth(b);
+    let bound = if da >= db {
+        da
+    } else {
+        db
+    };
+    match (a, b) {
+        (
+            SpecSchema::Collection { len: l1, element: e1, sorted: s1, unique: u1 },
+            SpecSchema::Collection { len: l2, element: e2, sorted: s2, unique: u2 },
+        ) => {
+            if let (Some(el1), Some(el2)) = (e1, e2) {
+                let d1 = spec_collection_depth(*el1);
+                let d2 = spec_collection_depth(*el2);
+                let el_bound = if d1 >= d2 {
+                    d1
+                } else {
+                    d2
+                };
+                assert(da == 1 + d1 && db == 1 + d2);
+                assert(el_bound < bound && el_bound < depth_bound);
+            }
+        },
+        _ => {},
+    }
+}
+
+proof fn lemma_schemas_incompatible_sym(a: SpecSchema, b: SpecSchema)
+    requires
+        a.is_canonical(),
+        b.is_canonical(),
+    ensures
+        spec_schemas_incompatible(a, b) <==> spec_schemas_incompatible(b, a),
+{
+    reveal(SpecSchema::is_canonical);
+    reveal(spec_schemas_incompatible);
+    match (a, b) {
+        (
+            SpecSchema::Interval(SpecScalarInterval::Int(i1)),
+            SpecSchema::Interval(SpecScalarInterval::Int(i2)),
+        ) => {
+            lemma_fuse_int_intervals_incompatible_sym(i1, i2);
+        },
+        (
+            SpecSchema::Collection { len: _, element: e1, sorted: _, unique: _ },
+            SpecSchema::Collection { len: _, element: e2, sorted: _, unique: _ },
+        ) => {
+            if let (Some(el1), Some(el2)) = (e1, e2) {
+                assert(spec_collection_depth(a) == 1 + spec_collection_depth(*el1));
+                assert(spec_collection_depth(b) == 1 + spec_collection_depth(*el2));
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Executable O(1) pairwise incompatibility decision procedure for canonical
+/// intersection branches.
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "explicit field wildcards satisfy rest_pattern_accessible_field"
+)]
+const fn schemas_incompatible_exec(a: &Schema, b: &Schema) -> (incompatible: bool)
+    ensures
+        incompatible <==> spec_schemas_incompatible(a.model(), b.model()),
+{
+    proof {
+        use_type_invariant(a);
+        use_type_invariant(b);
+        reveal(SpecSchema::is_canonical);
+        reveal(spec_schemas_incompatible);
+        if let (
+            SpecSchema::Collection { element: Some(el1), .. },
+            SpecSchema::Collection { element: Some(el2), .. },
+        ) = (a.model(), b.model()) {
+            assert(spec_collection_depth(a.model()) == 1 + spec_collection_depth(*el1));
+            assert(spec_collection_depth(b.model()) == 1 + spec_collection_depth(*el2));
+        }
+    }
+    match (&a.node, &b.node) {
+        (
+            SchemaNode::Interval(ScalarInterval::Int(i1)),
+            SchemaNode::Interval(ScalarInterval::Int(i2)),
+        ) => matches!(fuse_int_intervals(i1, i2), IntFuseOutcome::Incompatible),
+        (
+            SchemaNode::Interval(ScalarInterval::Float(_)),
+            SchemaNode::Interval(ScalarInterval::Float(_)),
+        )
+        | (SchemaNode::Enumerated(_), SchemaNode::Enumerated(_))
+        | (
+            SchemaNode::Collection { len: _, element: _, sorted: _, unique: _ },
+            SchemaNode::Collection { len: _, element: _, sorted: _, unique: _ },
+        ) => false,
+        (
+            SchemaNode::Str { len: l1, unit: u1, alphabet: _, first: _ },
+            SchemaNode::Str { len: l2, unit: u2, alphabet: _, first: _ },
+        ) => !matches!(
+            (u1, u2),
+            (LenUnit::Chars, LenUnit::Chars) | (LenUnit::Bytes, LenUnit::Bytes)
+        )
+            && *l1.hi() > 0 && *l2.hi() > 0,
+        _ => match (schema_domain(a), schema_domain(b)) {
+            (Some(d1), Some(d2)) => carrier_domain_id(d1) == carrier_domain_id(d2),
+            _ => true,
+        },
+    }
+}
+
 proof fn lemma_remove_at_preserves(
     orig: Seq<SpecSchema>,
     after_rem: Seq<SpecSchema>,
@@ -7932,6 +8124,11 @@ proof fn lemma_remove_at_preserves(
         forall|k: int| 0 <= k < orig.len() - 1 ==> spec_schema_lt(#[trigger] orig[k], orig[k + 1]),
         forall|k: int|
             0 <= k < orig.len() ==> spec_collection_depth(#[trigger] orig[k]) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < orig.len() ==> spec_schemas_incompatible(
+                #[trigger] orig[p],
+                #[trigger] orig[q],
+            ),
     ensures
         forall|k: int|
             0 <= k < after_rem.len() ==> spec_branch_child_allowed(
@@ -7947,6 +8144,11 @@ proof fn lemma_remove_at_preserves(
         forall|k: int|
             0 <= k < after_rem.len() ==> spec_collection_depth(#[trigger] after_rem[k])
                 <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < after_rem.len() ==> spec_schemas_incompatible(
+                #[trigger] after_rem[p],
+                #[trigger] after_rem[q],
+            ),
 {
     assert forall|k: int| 0 <= k < after_rem.len() implies (spec_branch_child_allowed(
         BranchKind::Intersection,
@@ -7969,6 +8171,85 @@ proof fn lemma_remove_at_preserves(
             lemma_schema_seq_strictly_sorted_pairwise(orig, k, k + 2);
         } else {
             assert(after_rem[k] == orig[k + 1] && after_rem[k + 1] == orig[k + 2]);
+        }
+    };
+    assert forall|p: int, q: int| 0 <= p < q < after_rem.len() implies spec_schemas_incompatible(
+        #[trigger] after_rem[p],
+        #[trigger] after_rem[q],
+    ) by {
+        let op = if p < j {
+            p
+        } else {
+            p + 1
+        };
+        let oq = if q < j {
+            q
+        } else {
+            q + 1
+        };
+        assert(0 <= op < oq < orig.len());
+        assert(after_rem[p] == orig[op] && after_rem[q] == orig[oq]);
+    };
+}
+
+/// Proof helper: inserting `item` into pairwise-incompatible strictly-sorted
+/// `base` when `item` is incompatible with every element of `base` preserves
+/// pairwise incompatibility.
+proof fn lemma_insert_preserves_incompatible(
+    base: Seq<SpecSchema>,
+    fin: Seq<SpecSchema>,
+    item: SpecSchema,
+)
+    requires
+        fin == spec_insert_schema_sorted(base, item),
+        item.is_canonical(),
+        forall|k: int| 0 <= k < base.len() ==> (#[trigger] base[k]).is_canonical(),
+        forall|k: int| 0 <= k < base.len() - 1 ==> spec_schema_lt(#[trigger] base[k], base[k + 1]),
+        forall|k: int| 0 <= k < fin.len() - 1 ==> spec_schema_lt(#[trigger] fin[k], fin[k + 1]),
+        forall|p: int, q: int|
+            0 <= p < q < base.len() ==> spec_schemas_incompatible(
+                #[trigger] base[p],
+                #[trigger] base[q],
+            ),
+        forall|k: int| 0 <= k < base.len() ==> spec_schemas_incompatible(#[trigger] base[k], item),
+    ensures
+        forall|p: int, q: int|
+            0 <= p < q < fin.len() ==> spec_schemas_incompatible(
+                #[trigger] fin[p],
+                #[trigger] fin[q],
+            ),
+{
+    lemma_spec_insert_schema_sorted_contains(base, item);
+    assert forall|p: int, q: int| 0 <= p < q < fin.len() implies spec_schemas_incompatible(
+        #[trigger] fin[p],
+        #[trigger] fin[q],
+    ) by {
+        lemma_schema_seq_strictly_sorted_pairwise(fin, p, q);
+        lemma_schema_lt_irreflexive(fin[p]);
+        assert(fin[p] != fin[q]);
+        let x = fin[p];
+        let y = fin[q];
+        assert(spec_schema_seq_contains(fin, x));
+        assert(spec_schema_seq_contains(fin, y));
+        if x == item {
+            let jy = choose|jy: int| 0 <= jy < base.len() && (#[trigger] base[jy]) == y;
+            assert(spec_schemas_incompatible(base[jy], item));
+            lemma_schemas_incompatible_sym(base[jy], item);
+        } else if y == item {
+            let ix = choose|ix: int| 0 <= ix < base.len() && (#[trigger] base[ix]) == x;
+            assert(spec_schemas_incompatible(base[ix], item));
+        } else {
+            let ix = choose|ix: int| 0 <= ix < base.len() && (#[trigger] base[ix]) == x;
+            let jy = choose|jy: int| 0 <= jy < base.len() && (#[trigger] base[jy]) == y;
+            if ix == jy {
+                assert(x == y);
+            } else if ix > jy {
+                lemma_schema_seq_strictly_sorted_pairwise(base, jy, ix);
+                lemma_schema_lt_transitive(x, y, x);
+                lemma_schema_lt_irreflexive(x);
+            }
+            assert(0 <= ix < jy < base.len());
+            assert(spec_schemas_incompatible(base[ix], base[jy]));
         }
     };
 }
@@ -8005,11 +8286,13 @@ proof fn lemma_insert_preserves_depth(
 /// Helper for [`intersect_push_exec`]: insert a single non-`Empty`,
 /// non-`Intersection` schema into `acc`, fusing with any compatible existing
 /// branch or inserting in sorted order.
+#[verifier::spinoff_prover]
 #[expect(
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
+    clippy::too_many_lines,
     clippy::unreachable,
-    reason = "Verus proves 0 <= j < acc.len() and Ghost(...) expands to unreachable!() under rustc"
+    reason = "Verus proves 0 <= j < acc.len(), loop invariants add ghost lines, and Ghost(...) expands to unreachable!() under rustc"
 )]
 fn intersect_push_atomic_exec(
     acc: &mut Vec<Schema>,
@@ -8036,6 +8319,11 @@ fn intersect_push_atomic_exec(
             0 <= k < old(acc).model().len() ==> spec_collection_depth(
                 #[trigger] old(acc).model()[k],
             ) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < old(acc).model().len() ==> spec_schemas_incompatible(
+                #[trigger] old(acc).model()[p],
+                #[trigger] old(acc).model()[q],
+            ),
     ensures
         (if non_empty {
             Some(final(acc).model())
@@ -8061,55 +8349,81 @@ fn intersect_push_atomic_exec(
                 0 <= k < final(acc).model().len() ==> spec_collection_depth(
                     #[trigger] final(acc).model()[k],
                 ) <= depth_bound
+            &&& forall|p: int, q: int|
+                0 <= p < q < final(acc).model().len() ==> spec_schemas_incompatible(
+                    #[trigger] final(acc).model()[p],
+                    #[trigger] final(acc).model()[q],
+                )
         },
     decreases depth_bound, spec_schema_size(candidate.model()), 1nat,
 {
     let ghost orig = acc.model();
-    let ghost item_m = candidate.model();
-    let len = acc.len();
+    let ghost orig_item = candidate.model();
+    let mut cur_candidate = candidate;
     let mut j: usize = 0;
-    while j < len
+    while j < acc.len()
         invariant
-            len == acc@.len(),
-            acc.model() == orig,
             orig == old(acc).model(),
-            candidate.model() == item_m,
-            spec_branch_child_allowed(BranchKind::Intersection, item_m),
-            item_m.is_canonical(),
-            spec_collection_depth(item_m) <= depth_bound,
-            0 <= j <= len,
-            spec_intersect_push_atomic_scan(orig, item_m, 0, depth_bound)
-                == spec_intersect_push_atomic_scan(orig, item_m, j as int, depth_bound),
+            orig_item == candidate.model(),
+            0 <= j <= acc@.len(),
+            spec_branch_child_allowed(BranchKind::Intersection, cur_candidate.model()),
+            cur_candidate.model().is_canonical(),
+            spec_collection_depth(cur_candidate.model()) <= depth_bound,
+            spec_intersect_push_atomic_scan(orig, orig_item, 0, depth_bound)
+                == spec_intersect_push_atomic_scan(
+                acc.model(),
+                cur_candidate.model(),
+                j as int,
+                depth_bound,
+            ),
             forall|k: int|
-                0 <= k < orig.len() ==> spec_branch_child_allowed(
+                0 <= k < acc.model().len() ==> spec_branch_child_allowed(
                     BranchKind::Intersection,
-                    #[trigger] orig[k],
+                    #[trigger] acc.model()[k],
                 ),
-            forall|k: int| 0 <= k < orig.len() ==> (#[trigger] orig[k]).is_canonical(),
             forall|k: int|
-                0 <= k < orig.len() - 1 ==> spec_schema_lt(#[trigger] orig[k], orig[k + 1]),
+                0 <= k < acc.model().len() ==> (#[trigger] acc.model()[k]).is_canonical(),
             forall|k: int|
-                0 <= k < orig.len() ==> spec_collection_depth(#[trigger] orig[k]) <= depth_bound,
-        decreases len - j,
+                0 <= k < acc.model().len() - 1 ==> spec_schema_lt(
+                    #[trigger] acc.model()[k],
+                    acc.model()[k + 1],
+                ),
+            forall|k: int|
+                0 <= k < acc.model().len() ==> spec_collection_depth(#[trigger] acc.model()[k])
+                    <= depth_bound,
+            forall|p: int, q: int|
+                0 <= p < q < acc.model().len() ==> spec_schemas_incompatible(
+                    #[trigger] acc.model()[p],
+                    #[trigger] acc.model()[q],
+                ),
+            forall|k: int|
+                0 <= k < j ==> spec_schemas_incompatible(
+                    #[trigger] acc.model()[k],
+                    cur_candidate.model(),
+                ),
+        decreases acc@.len(), acc@.len() - j,
     {
+        let ghost cur = acc.model();
+        let ghost cur_item = cur_candidate.model();
         proof {
-            assert(acc@[j as int].model() == orig[j as int]);
+            assert(acc@[j as int].model() == cur[j as int]);
         }
-        match fuse_two_schemas(&acc[j], &candidate, Ghost(depth_bound)) {
+        match fuse_two_schemas(&acc[j], &cur_candidate, Ghost(depth_bound)) {
             SchemaFuseOutcome::Incompatible => {
                 proof {
-                    assert(spec_fuse_two_schemas(orig[j as int], item_m, depth_bound)
+                    assert(spec_fuse_two_schemas(cur[j as int], cur_item, depth_bound)
                         == SpecSchemaFuseOutcome::Incompatible);
-                    assert(spec_intersect_push_atomic_scan(orig, item_m, j as int, depth_bound)
-                        == spec_intersect_push_atomic_scan(orig, item_m, j + 1, depth_bound));
+                    lemma_fuse_two_schemas_incompatible_iff(cur[j as int], cur_item, depth_bound);
+                    assert(spec_intersect_push_atomic_scan(cur, cur_item, j as int, depth_bound)
+                        == spec_intersect_push_atomic_scan(cur, cur_item, j + 1, depth_bound));
                 }
                 j += 1;
             },
             SchemaFuseOutcome::Disjoint => {
                 proof {
-                    assert(spec_fuse_two_schemas(orig[j as int], item_m, depth_bound)
+                    assert(spec_fuse_two_schemas(cur[j as int], cur_item, depth_bound)
                         == SpecSchemaFuseOutcome::Disjoint);
-                    assert(spec_intersect_push_atomic_scan(orig, item_m, j as int, depth_bound)
+                    assert(spec_intersect_push_atomic_scan(cur, cur_item, j as int, depth_bound)
                         == None::<Seq<SpecSchema>>);
                 }
                 return false;
@@ -8119,30 +8433,30 @@ fn intersect_push_atomic_exec(
                 let ghost after_rem = acc.model();
                 let ghost fused_m = fused.model();
                 proof {
-                    assert(after_rem =~= orig.subrange(0, j as int) + orig.subrange(
+                    assert(after_rem =~= cur.subrange(0, j as int) + cur.subrange(
                         j + 1,
-                        orig.len() as int,
+                        cur.len() as int,
                     ));
-                    lemma_remove_at_preserves(orig, after_rem, j as int, depth_bound);
-                }
-                insert_schema_sorted_unique(acc, fused, Ghost(BranchKind::Intersection));
-                proof {
-                    assert(spec_fuse_two_schemas(orig[j as int], item_m, depth_bound)
+                    lemma_remove_at_preserves(cur, after_rem, j as int, depth_bound);
+                    assert(spec_fuse_two_schemas(cur[j as int], cur_item, depth_bound)
                         == SpecSchemaFuseOutcome::Fused(fused_m));
-                    assert(spec_intersect_push_atomic_scan(orig, item_m, j as int, depth_bound)
-                        == Some(spec_insert_schema_sorted(after_rem, fused_m)));
-                    lemma_insert_preserves_depth(after_rem, acc.model(), fused_m, depth_bound);
+                    assert(spec_intersect_push_atomic_scan(cur, cur_item, j as int, depth_bound)
+                        == spec_intersect_push_atomic_scan(after_rem, fused_m, 0, depth_bound));
                 }
-                return true;
+                cur_candidate = fused;
+                j = 0;
             },
         }
     }
-    insert_schema_sorted_unique(acc, candidate, Ghost(BranchKind::Intersection));
+    let ghost cur = acc.model();
+    let ghost cur_item = cur_candidate.model();
+    insert_schema_sorted_unique(acc, cur_candidate, Ghost(BranchKind::Intersection));
     proof {
-        assert(spec_intersect_push_atomic_scan(orig, item_m, j as int, depth_bound) == Some(
-            spec_insert_schema_sorted(orig, item_m),
+        assert(spec_intersect_push_atomic_scan(cur, cur_item, j as int, depth_bound) == Some(
+            spec_insert_schema_sorted(cur, cur_item),
         ));
-        lemma_insert_preserves_depth(orig, acc.model(), item_m, depth_bound);
+        lemma_insert_preserves_depth(cur, acc.model(), cur_item, depth_bound);
+        lemma_insert_preserves_incompatible(cur, acc.model(), cur_item);
     }
     true
 }
@@ -8179,6 +8493,11 @@ fn intersect_push_exec(
             0 <= k < old(acc).model().len() ==> spec_collection_depth(
                 #[trigger] old(acc).model()[k],
             ) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < old(acc).model().len() ==> spec_schemas_incompatible(
+                #[trigger] old(acc).model()[p],
+                #[trigger] old(acc).model()[q],
+            ),
         spec_collection_depth(item.model()) <= depth_bound,
     ensures
         (if non_empty {
@@ -8205,6 +8524,11 @@ fn intersect_push_exec(
                 0 <= k < final(acc).model().len() ==> spec_collection_depth(
                     #[trigger] final(acc).model()[k],
                 ) <= depth_bound
+            &&& forall|p: int, q: int|
+                0 <= p < q < final(acc).model().len() ==> spec_schemas_incompatible(
+                    #[trigger] final(acc).model()[p],
+                    #[trigger] final(acc).model()[q],
+                )
         },
     decreases depth_bound, spec_schema_size(item.model()), 2nat,
 {
@@ -8265,6 +8589,11 @@ fn intersect_push_exec(
                         0 <= k < acc.model().len() ==> spec_collection_depth(
                             #[trigger] acc.model()[k],
                         ) <= depth_bound,
+                    forall|p: int, q: int|
+                        0 <= p < q < acc.model().len() ==> spec_schemas_incompatible(
+                            #[trigger] acc.model()[p],
+                            #[trigger] acc.model()[q],
+                        ),
                 decreases rem@.len(),
             {
                 let child = crate::kernel::unwrap_proved_some(rem.pop());
@@ -8316,6 +8645,11 @@ fn wrap_branches_exec(kind: BranchKind, mut items: Vec<Schema>) -> (out: Schema)
             0 <= k < items.model().len() - 1 ==> spec_schema_lt(
                 #[trigger] items.model()[k],
                 items.model()[k + 1],
+            ),
+        kind == BranchKind::Intersection ==> forall|p: int, q: int|
+            0 <= p < q < items.model().len() ==> spec_schemas_incompatible(
+                #[trigger] items.model()[p],
+                #[trigger] items.model()[q],
             ),
     ensures
         out.model() == spec_wrap_branches(kind, items.model()),
@@ -8481,6 +8815,10 @@ impl Schema {
             s.model() == SpecSchema::Interval(interval.model()),
     {
         proof {
+            match &interval {
+                ScalarInterval::Int(iv) => iv.lemma_wf(),
+                ScalarInterval::Float(fv) => fv.lemma_wf(),
+            }
             reveal(SpecSchema::is_canonical);
         }
         Self { node: SchemaNode::Interval(interval) }
@@ -8735,6 +9073,7 @@ impl Schema {
             s.model() == SpecSchema::Enumerated(labels.model()),
     {
         proof {
+            labels.lemma_wf();
             reveal(SpecSchema::is_canonical);
         }
         Self { node: SchemaNode::Enumerated(labels) }
@@ -9604,6 +9943,1486 @@ impl<T: SchemaValue, R: SpecRule<T>> SchemaValue for Refined<T, R> {
     open spec fn spec_in_domain(v: T::M) -> bool {
         T::spec_in_domain(v)
     }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 8. Canonical Normal-Form Preservation & Algebraic Idempotence
+// ═════════════════════════════════════════════════════════════════════════════
+/// Smart constructor canonical preservation for [`spec_canon_int_interval`].
+pub proof fn lemma_spec_int_interval_canonical(
+    kind: IntScalarKind,
+    lo: Option<int>,
+    hi: Option<int>,
+)
+    requires
+        match (lo, hi) {
+            (Some(l), Some(h)) => l <= h,
+            _ => true,
+        },
+    ensures
+        ({
+            let (ck, cl, ch) = spec_canon_int_interval(kind, lo, hi);
+            SpecSchema::Interval(
+                SpecScalarInterval::Int(SpecIntInterval { kind: ck, lo: cl, hi: ch }),
+            ).is_canonical()
+        }),
+{
+    reveal(SpecSchema::is_canonical);
+    if let IntScalarKind::Decimal { scale } = kind {
+        lemma_reduce_decimal_props(scale, lo, hi);
+    }
+}
+
+/// Smart constructor canonical preservation for [`spec_string`].
+pub proof fn lemma_spec_string_canonical(
+    len: (int, int),
+    unit: LenUnit,
+    alphabet: Seq<(char, char)>,
+    first: Option<Seq<(char, char)>>,
+)
+    requires
+        0 <= len.0 <= len.1,
+        spec_canonical_ranges(alphabet),
+        match first {
+            Some(f) => spec_canonical_ranges(f),
+            None => true,
+        },
+    ensures
+        spec_string(len, unit, alphabet, first).is_canonical(),
+        !matches!(spec_string(len, unit, alphabet, first), SpecSchema::Intersection(_)),
+        spec_collection_depth(spec_string(len, unit, alphabet, first)) == 0,
+{
+    reveal(SpecSchema::is_canonical);
+    reveal(spec_fuse_str_schemas);
+    let full = seq![('\0', '\u{10FFFF}')];
+    assert(spec_canonical_ranges(full)) by {
+        assert(full.len() == 1);
+        assert(CharRange::spec_admits(full[0]));
+        assert(spec_strictly_separated_ranges(full));
+    };
+    if len.1 > 0 {
+        if let Some(f) = first {
+            lemma_spec_ranges_intersect_raw_props(f, alphabet);
+        }
+    }
+}
+
+/// Smart constructor canonical preservation for [`spec_collection`].
+pub proof fn lemma_spec_collection_canonical(
+    len: (int, int),
+    element: Option<Box<SpecSchema>>,
+    sorted: bool,
+    unique: bool,
+)
+    requires
+        0 <= len.0 <= len.1,
+        match element {
+            Some(el) => el.is_canonical(),
+            None => true,
+        },
+    ensures
+        spec_collection(len, element, sorted, unique).is_canonical(),
+{
+    reveal(SpecSchema::is_canonical);
+}
+
+/// Smart constructor canonical preservation for [`spec_canonicalized`].
+pub proof fn lemma_spec_canonicalized_canonical(morphism: Morphism, inner: SpecSchema)
+    requires
+        inner.is_canonical(),
+    ensures
+        spec_canonicalized(morphism, inner).is_canonical(),
+{
+    reveal(SpecSchema::is_canonical);
+}
+
+proof fn lemma_spec_union_push_canonical(acc: Seq<SpecSchema>, item: SpecSchema)
+    requires
+        item.is_canonical(),
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_branch_child_allowed(BranchKind::Union, #[trigger] acc[k]),
+        forall|k: int| 0 <= k < acc.len() ==> (#[trigger] acc[k]).is_canonical(),
+        forall|k: int| 0 <= k < acc.len() - 1 ==> spec_schema_lt(#[trigger] acc[k], acc[k + 1]),
+    ensures
+        ({
+            let out = spec_union_push(acc, item);
+            &&& forall|k: int|
+                0 <= k < out.len() ==> spec_branch_child_allowed(
+                    BranchKind::Union,
+                    #[trigger] out[k],
+                )
+            &&& forall|k: int| 0 <= k < out.len() ==> (#[trigger] out[k]).is_canonical()
+            &&& forall|k: int|
+                0 <= k < out.len() - 1 ==> spec_schema_lt(#[trigger] out[k], out[k + 1])
+        }),
+    decreases item, 1nat,
+{
+    reveal_with_fuel(spec_union_push, 2);
+    match item {
+        SpecSchema::Empty => {
+            assert(spec_union_push(acc, item) == acc);
+        },
+        SpecSchema::Union(xs) => {
+            reveal(SpecSchema::is_canonical);
+            lemma_spec_union_fold_canonical(acc, xs);
+            assert(spec_union_push(acc, item) == spec_union_fold(acc, xs));
+        },
+        _ => {
+            lemma_spec_insert_schema_sorted(acc, item, BranchKind::Union);
+            let out = spec_insert_schema_sorted(acc, item);
+            lemma_insert_preserves_canonical(acc, out, item);
+            assert(spec_union_push(acc, item) == out);
+        },
+    }
+}
+
+proof fn lemma_spec_union_fold_canonical(acc: Seq<SpecSchema>, items: Seq<SpecSchema>)
+    requires
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_branch_child_allowed(BranchKind::Union, #[trigger] acc[k]),
+        forall|k: int| 0 <= k < acc.len() ==> (#[trigger] acc[k]).is_canonical(),
+        forall|k: int| 0 <= k < acc.len() - 1 ==> spec_schema_lt(#[trigger] acc[k], acc[k + 1]),
+        forall|k: int| 0 <= k < items.len() ==> (#[trigger] items[k]).is_canonical(),
+    ensures
+        ({
+            let out = spec_union_fold(acc, items);
+            &&& forall|k: int|
+                0 <= k < out.len() ==> spec_branch_child_allowed(
+                    BranchKind::Union,
+                    #[trigger] out[k],
+                )
+            &&& forall|k: int| 0 <= k < out.len() ==> (#[trigger] out[k]).is_canonical()
+            &&& forall|k: int|
+                0 <= k < out.len() - 1 ==> spec_schema_lt(#[trigger] out[k], out[k + 1])
+        }),
+    decreases items, 0nat,
+{
+    reveal_with_fuel(spec_union_fold, 2);
+    if items.len() > 0 {
+        let mid = spec_union_push(acc, items[0]);
+        lemma_spec_union_push_canonical(acc, items[0]);
+        let tail = items.skip(1);
+        assert forall|k: int| 0 <= k < tail.len() implies (#[trigger] tail[k]).is_canonical() by {
+            assert(tail[k] == items[k + 1]);
+        };
+        lemma_spec_union_fold_canonical(mid, tail);
+        assert(spec_union_fold(acc, items) == spec_union_fold(mid, tail));
+    } else {
+        assert(spec_union_fold(acc, items) == acc);
+    }
+}
+
+/// Smart constructor canonical preservation for [`spec_schema_union`].
+pub proof fn lemma_spec_schema_union_canonical(items: Seq<SpecSchema>)
+    requires
+        forall|i: int| 0 <= i < items.len() ==> (#[trigger] items[i]).is_canonical(),
+    ensures
+        spec_schema_union(items).is_canonical(),
+{
+    let empty = Seq::<SpecSchema>::empty();
+    lemma_spec_union_fold_canonical(empty, items);
+    reveal(SpecSchema::is_canonical);
+}
+
+proof fn lemma_spec_fuse_int_intervals_valid(a: SpecIntInterval, b: SpecIntInterval)
+    requires
+        spec_int_interval_valid(a.kind, a.lo, a.hi),
+        spec_int_interval_valid(b.kind, b.lo, b.hi),
+    ensures
+        match spec_fuse_int_intervals(a, b) {
+            SpecIntFuseOutcome::Fused(iv) => spec_int_interval_valid(iv.kind, iv.lo, iv.hi),
+            _ => true,
+        },
+{
+    reveal(spec_fuse_int_intervals);
+    match (a.kind, b.kind) {
+        (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => {
+            if s1 == s2 {
+                if let Some(_) = spec_int_interval_intersect_same_kind(a, b) {
+                    let lo = match (a.lo, b.lo) {
+                        (Some(x), Some(y)) => Some(
+                            if x >= y {
+                                x
+                            } else {
+                                y
+                            },
+                        ),
+                        (Some(x), None) => Some(x),
+                        (None, Some(y)) => Some(y),
+                        (None, None) => None,
+                    };
+                    let hi = match (a.hi, b.hi) {
+                        (Some(x), Some(y)) => Some(
+                            if x <= y {
+                                x
+                            } else {
+                                y
+                            },
+                        ),
+                        (Some(x), None) => Some(x),
+                        (None, Some(y)) => Some(y),
+                        (None, None) => None,
+                    };
+                    lemma_reduce_decimal_props(s1, lo, hi);
+                }
+            } else {
+                let (hi_scale, diff, narrow, wide) = if s1 < s2 {
+                    (s2, (s2 - s1) as u8, a, b)
+                } else {
+                    (s1, (s1 - s2) as u8, b, a)
+                };
+                let narrow_lo_opt = match narrow.lo {
+                    Some(x) => match spec_checked_mul_pow10(x, diff) {
+                        Some(s) => Some(Some(s)),
+                        None => None,
+                    },
+                    None => Some(None),
+                };
+                let narrow_hi_opt = match narrow.hi {
+                    Some(x) => match spec_checked_mul_pow10(x, diff) {
+                        Some(s) => Some(Some(s)),
+                        None => None,
+                    },
+                    None => Some(None),
+                };
+                if let (Some(n_lo), Some(n_hi)) = (narrow_lo_opt, narrow_hi_opt) {
+                    let target = IntScalarKind::Decimal { scale: hi_scale };
+                    let a_aligned = SpecIntInterval { kind: target, lo: n_lo, hi: n_hi };
+                    let b_aligned = SpecIntInterval { kind: target, lo: wide.lo, hi: wide.hi };
+                    if let Some(_) = spec_int_interval_intersect_same_kind(a_aligned, b_aligned) {
+                        let lo = match (a_aligned.lo, b_aligned.lo) {
+                            (Some(x), Some(y)) => Some(
+                                if x >= y {
+                                    x
+                                } else {
+                                    y
+                                },
+                            ),
+                            (Some(x), None) => Some(x),
+                            (None, Some(y)) => Some(y),
+                            (None, None) => None,
+                        };
+                        let hi = match (a_aligned.hi, b_aligned.hi) {
+                            (Some(x), Some(y)) => Some(
+                                if x <= y {
+                                    x
+                                } else {
+                                    y
+                                },
+                            ),
+                            (Some(x), None) => Some(x),
+                            (None, Some(y)) => Some(y),
+                            (None, None) => None,
+                        };
+                        lemma_reduce_decimal_props(hi_scale, lo, hi);
+                    }
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+proof fn lemma_spec_float_interval_intersect_valid(a: SpecFloatInterval, b: SpecFloatInterval)
+    requires
+        spec_float_interval_valid(a.lo, a.hi),
+        spec_float_interval_valid(b.lo, b.hi),
+    ensures
+        match spec_float_interval_intersect(a, b) {
+            Some(iv) => spec_float_interval_valid(iv.lo, iv.hi),
+            None => true,
+        },
+{
+}
+
+proof fn lemma_spec_labelset_intersect_seq_valid(a: Seq<Seq<char>>, b: Seq<Seq<char>>)
+    requires
+        forall|k: int| 0 <= k < a.len() - 1 ==> spec_str_lt(#[trigger] a[k], a[k + 1]),
+    ensures
+        ({
+            let out = spec_labelset_intersect_seq(a, b);
+            &&& forall|k: int| 0 <= k < out.len() - 1 ==> spec_str_lt(#[trigger] out[k], out[k + 1])
+            &&& (out.len() > 0 ==> (a.len() > 0 && (a[0] == out[0] || spec_str_lt(a[0], out[0]))))
+        }),
+    decreases a.len(),
+{
+    if a.len() > 0 {
+        let tail = a.skip(1);
+        assert forall|k: int| 0 <= k < tail.len() - 1 implies spec_str_lt(
+            #[trigger] tail[k],
+            tail[k + 1],
+        ) by {
+            assert(tail[k] == a[k + 1] && tail[k + 1] == a[k + 2]);
+        };
+        lemma_spec_labelset_intersect_seq_valid(tail, b);
+        let rest = spec_labelset_intersect_seq(tail, b);
+        if rest.len() > 0 {
+            assert(tail.len() > 0);
+            assert(tail[0] == a[1]);
+            assert(spec_str_lt(a[0], a[1]));
+            if tail[0] != rest[0] {
+                lemma_str_lt_transitive(a[0], tail[0], rest[0]);
+            }
+            assert(spec_str_lt(a[0], rest[0]));
+        }
+        if spec_labels_contains(b, a[0]) {
+            let out = seq![a[0]] + rest;
+            assert forall|k: int| 0 <= k < out.len() - 1 implies spec_str_lt(
+                #[trigger] out[k],
+                out[k + 1],
+            ) by {
+                if k == 0 {
+                    assert(out[0] == a[0] && out[1] == rest[0]);
+                } else {
+                    assert(out[k] == rest[k - 1] && out[k + 1] == rest[k]);
+                }
+            };
+        }
+    }
+}
+
+proof fn lemma_spec_fuse_str_schemas_canonical(
+    l1: (int, int),
+    u: LenUnit,
+    a1: Seq<(char, char)>,
+    f1: Option<Seq<(char, char)>>,
+    l2: (int, int),
+    a2: Seq<(char, char)>,
+    f2: Option<Seq<(char, char)>>,
+)
+    requires
+        0 <= l1.0 <= l1.1,
+        0 <= l2.0 <= l2.1,
+        spec_canonical_ranges(a1),
+        spec_canonical_ranges(a2),
+        match f1 {
+            Some(c) => spec_canonical_ranges(c),
+            None => true,
+        },
+        match f2 {
+            Some(c) => spec_canonical_ranges(c),
+            None => true,
+        },
+    ensures
+        spec_fuse_str_schemas(l1, u, a1, f1, l2, a2, f2).is_canonical(),
+        !matches!(spec_fuse_str_schemas(l1, u, a1, f1, l2, a2, f2), SpecSchema::Intersection(_)),
+        spec_collection_depth(spec_fuse_str_schemas(l1, u, a1, f1, l2, a2, f2)) == 0,
+{
+    reveal(SpecSchema::is_canonical);
+    reveal(spec_fuse_str_schemas);
+    let full = seq![('\0', '\u{10FFFF}')];
+    assert(spec_canonical_ranges(full)) by {
+        assert(full.len() == 1);
+        assert(CharRange::spec_admits(full[0]));
+        assert(spec_strictly_separated_ranges(full));
+    };
+    if let Some(len) = LenBound::spec_intersect(l1, l2) {
+        lemma_spec_ranges_intersect_raw_props(a1, a2);
+        if let Some(alpha) = spec_charset_intersect(a1, a2) {
+            match (f1, f2) {
+                (None, None) => lemma_spec_string_canonical(len, u, alpha, None),
+                (Some(cs), None) | (None, Some(cs)) => {
+                    lemma_spec_string_canonical(len, u, alpha, Some(cs));
+                },
+                (Some(c1), Some(c2)) => {
+                    lemma_spec_ranges_intersect_raw_props(c1, c2);
+                    if let Some(c12) = spec_charset_intersect(c1, c2) {
+                        lemma_spec_string_canonical(len, u, alpha, Some(c12));
+                    }
+                },
+            }
+        }
+    }
+}
+
+proof fn lemma_spec_fuse_two_schemas_canonical(a: SpecSchema, b: SpecSchema, depth_bound: nat)
+    requires
+        a.is_canonical(),
+        b.is_canonical(),
+        spec_collection_depth(a) <= depth_bound,
+        spec_collection_depth(b) <= depth_bound,
+    ensures
+        match spec_fuse_two_schemas(a, b, depth_bound) {
+            SpecSchemaFuseOutcome::Fused(s) => {
+                &&& s.is_canonical()
+                &&& spec_branch_child_allowed(BranchKind::Intersection, s)
+                &&& spec_collection_depth(s) <= depth_bound
+            },
+            _ => true,
+        },
+    decreases depth_bound, 0nat, 0nat, 0nat,
+{
+    reveal(SpecSchema::is_canonical);
+    match (a, b) {
+        (
+            SpecSchema::Interval(SpecScalarInterval::Int(i1)),
+            SpecSchema::Interval(SpecScalarInterval::Int(i2)),
+        ) => {
+            lemma_spec_fuse_int_intervals_valid(i1, i2);
+        },
+        (
+            SpecSchema::Interval(SpecScalarInterval::Float(f1)),
+            SpecSchema::Interval(SpecScalarInterval::Float(f2)),
+        ) => {
+            lemma_spec_float_interval_intersect_valid(f1, f2);
+        },
+        (SpecSchema::Enumerated(l1), SpecSchema::Enumerated(l2)) => {
+            lemma_spec_labelset_intersect_seq_valid(l1, l2);
+        },
+        (
+            SpecSchema::Str { len: l1, unit: u1, alphabet: a1, first: f1 },
+            SpecSchema::Str { len: l2, unit: u2, alphabet: a2, first: f2 },
+        ) => {
+            if u1 == u2 {
+                lemma_spec_fuse_str_schemas_canonical(l1, u1, a1, f1, l2, a2, f2);
+            } else {
+                let full = seq![('\0', '\u{10FFFF}')];
+                assert(spec_canonical_ranges(full)) by {
+                    assert(full.len() == 1);
+                    assert(CharRange::spec_admits(full[0]));
+                    assert(spec_strictly_separated_ranges(full));
+                };
+            }
+        },
+        (
+            SpecSchema::Collection { len: l1, element: e1, sorted: s1, unique: u1 },
+            SpecSchema::Collection { len: l2, element: e2, sorted: s2, unique: u2 },
+        ) => {
+            if let Some(len) = LenBound::spec_intersect(l1, l2) {
+                let sorted = s1 || s2;
+                let unique = u1 || u2;
+                match (e1, e2) {
+                    (None, None) => {
+                        lemma_spec_collection_canonical(len, None, sorted, unique);
+                    },
+                    (Some(el), None) | (None, Some(el)) => {
+                        lemma_spec_collection_canonical(len, Some(el), sorted, unique);
+                    },
+                    (Some(el1), Some(el2)) => {
+                        let d1 = spec_collection_depth(*el1);
+                        let d2 = spec_collection_depth(*el2);
+                        let el_bound = if d1 >= d2 {
+                            d1
+                        } else {
+                            d2
+                        };
+                        if el_bound < depth_bound {
+                            lemma_spec_intersect_pair_canonical(*el1, *el2, el_bound);
+                            let fused_el = spec_intersect_pair(*el1, *el2, el_bound);
+                            lemma_spec_collection_canonical(
+                                len,
+                                Some(Box::new(fused_el)),
+                                sorted,
+                                unique,
+                            );
+                        }
+                    },
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+proof fn lemma_spec_intersect_push_atomic_scan_canonical(
+    acc: Seq<SpecSchema>,
+    item: SpecSchema,
+    j: int,
+    depth_bound: nat,
+)
+    requires
+        0 <= j <= acc.len(),
+        spec_branch_child_allowed(BranchKind::Intersection, item),
+        item.is_canonical(),
+        spec_collection_depth(item) <= depth_bound,
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_branch_child_allowed(
+                BranchKind::Intersection,
+                #[trigger] acc[k],
+            ),
+        forall|k: int| 0 <= k < acc.len() ==> (#[trigger] acc[k]).is_canonical(),
+        forall|k: int| 0 <= k < acc.len() - 1 ==> spec_schema_lt(#[trigger] acc[k], acc[k + 1]),
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_collection_depth(#[trigger] acc[k]) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < acc.len() ==> spec_schemas_incompatible(
+                #[trigger] acc[p],
+                #[trigger] acc[q],
+            ),
+        forall|k: int| 0 <= k < j ==> spec_schemas_incompatible(#[trigger] acc[k], item),
+    ensures
+        match spec_intersect_push_atomic_scan(acc, item, j, depth_bound) {
+            None => true,
+            Some(out) => {
+                &&& out.len() >= 1
+                &&& forall|k: int|
+                    0 <= k < out.len() ==> spec_branch_child_allowed(
+                        BranchKind::Intersection,
+                        #[trigger] out[k],
+                    )
+                &&& forall|k: int| 0 <= k < out.len() ==> (#[trigger] out[k]).is_canonical()
+                &&& forall|k: int|
+                    0 <= k < out.len() - 1 ==> spec_schema_lt(#[trigger] out[k], out[k + 1])
+                &&& forall|k: int|
+                    0 <= k < out.len() ==> spec_collection_depth(#[trigger] out[k]) <= depth_bound
+                &&& forall|p: int, q: int|
+                    0 <= p < q < out.len() ==> spec_schemas_incompatible(
+                        #[trigger] out[p],
+                        #[trigger] out[q],
+                    )
+            },
+        },
+    decreases depth_bound, 1nat, acc.len(), (acc.len() - j) as nat,
+{
+    if j >= acc.len() {
+        let out = spec_insert_schema_sorted(acc, item);
+        lemma_spec_insert_schema_sorted(acc, item, BranchKind::Intersection);
+        lemma_insert_preserves_canonical(acc, out, item);
+        lemma_insert_preserves_depth(acc, out, item, depth_bound);
+        lemma_insert_preserves_incompatible(acc, out, item);
+    } else {
+        lemma_spec_fuse_two_schemas_canonical(acc[j], item, depth_bound);
+        match spec_fuse_two_schemas(acc[j], item, depth_bound) {
+            SpecSchemaFuseOutcome::Incompatible => {
+                lemma_fuse_two_schemas_incompatible_iff(acc[j], item, depth_bound);
+                lemma_spec_intersect_push_atomic_scan_canonical(acc, item, j + 1, depth_bound);
+            },
+            SpecSchemaFuseOutcome::Disjoint => {},
+            SpecSchemaFuseOutcome::Fused(fused) => {
+                let after_rem = acc.subrange(0, j) + acc.subrange(j + 1, acc.len() as int);
+                lemma_remove_at_preserves(acc, after_rem, j, depth_bound);
+                lemma_spec_intersect_push_atomic_scan_canonical(after_rem, fused, 0, depth_bound);
+            },
+        }
+    }
+}
+
+proof fn lemma_spec_intersect_push_canonical(
+    acc: Seq<SpecSchema>,
+    item: SpecSchema,
+    depth_bound: nat,
+)
+    requires
+        item.is_canonical(),
+        spec_collection_depth(item) <= depth_bound,
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_branch_child_allowed(
+                BranchKind::Intersection,
+                #[trigger] acc[k],
+            ),
+        forall|k: int| 0 <= k < acc.len() ==> (#[trigger] acc[k]).is_canonical(),
+        forall|k: int| 0 <= k < acc.len() - 1 ==> spec_schema_lt(#[trigger] acc[k], acc[k + 1]),
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_collection_depth(#[trigger] acc[k]) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < acc.len() ==> spec_schemas_incompatible(
+                #[trigger] acc[p],
+                #[trigger] acc[q],
+            ),
+    ensures
+        match spec_intersect_push(acc, item, depth_bound) {
+            None => true,
+            Some(out) => {
+                &&& out.len() >= 1
+                &&& forall|k: int|
+                    0 <= k < out.len() ==> spec_branch_child_allowed(
+                        BranchKind::Intersection,
+                        #[trigger] out[k],
+                    )
+                &&& forall|k: int| 0 <= k < out.len() ==> (#[trigger] out[k]).is_canonical()
+                &&& forall|k: int|
+                    0 <= k < out.len() - 1 ==> spec_schema_lt(#[trigger] out[k], out[k + 1])
+                &&& forall|k: int|
+                    0 <= k < out.len() ==> spec_collection_depth(#[trigger] out[k]) <= depth_bound
+                &&& forall|p: int, q: int|
+                    0 <= p < q < out.len() ==> spec_schemas_incompatible(
+                        #[trigger] out[p],
+                        #[trigger] out[q],
+                    )
+            },
+        },
+    decreases depth_bound, 2nat, spec_schema_size(item), 0nat,
+{
+    match item {
+        SpecSchema::Empty => {},
+        SpecSchema::Intersection(xs) => {
+            reveal(SpecSchema::is_canonical);
+            assert forall|k: int| 0 <= k < xs.len() implies spec_collection_depth(#[trigger] xs[k])
+                <= depth_bound by {
+                lemma_seq_max_coll_depth_elem(xs, k);
+            };
+            lemma_spec_intersect_fold_canonical(acc, xs, depth_bound);
+        },
+        _ => {
+            lemma_spec_intersect_push_atomic_scan_canonical(acc, item, 0, depth_bound);
+        },
+    }
+}
+
+proof fn lemma_spec_intersect_fold_canonical(
+    acc: Seq<SpecSchema>,
+    items: Seq<SpecSchema>,
+    depth_bound: nat,
+)
+    requires
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_branch_child_allowed(
+                BranchKind::Intersection,
+                #[trigger] acc[k],
+            ),
+        forall|k: int| 0 <= k < acc.len() ==> (#[trigger] acc[k]).is_canonical(),
+        forall|k: int| 0 <= k < acc.len() - 1 ==> spec_schema_lt(#[trigger] acc[k], acc[k + 1]),
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_collection_depth(#[trigger] acc[k]) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < acc.len() ==> spec_schemas_incompatible(
+                #[trigger] acc[p],
+                #[trigger] acc[q],
+            ),
+        forall|k: int| 0 <= k < items.len() ==> (#[trigger] items[k]).is_canonical(),
+        forall|k: int|
+            0 <= k < items.len() ==> spec_collection_depth(#[trigger] items[k]) <= depth_bound,
+    ensures
+        match spec_intersect_fold(acc, items, depth_bound) {
+            None => true,
+            Some(out) => {
+                &&& (items.len() > 0 || acc.len() > 0) ==> out.len() >= 1
+                &&& forall|k: int|
+                    0 <= k < out.len() ==> spec_branch_child_allowed(
+                        BranchKind::Intersection,
+                        #[trigger] out[k],
+                    )
+                &&& forall|k: int| 0 <= k < out.len() ==> (#[trigger] out[k]).is_canonical()
+                &&& forall|k: int|
+                    0 <= k < out.len() - 1 ==> spec_schema_lt(#[trigger] out[k], out[k + 1])
+                &&& forall|k: int|
+                    0 <= k < out.len() ==> spec_collection_depth(#[trigger] out[k]) <= depth_bound
+                &&& forall|p: int, q: int|
+                    0 <= p < q < out.len() ==> spec_schemas_incompatible(
+                        #[trigger] out[p],
+                        #[trigger] out[q],
+                    )
+            },
+        },
+    decreases depth_bound, 2nat, spec_seq_schema_size(items), 1nat,
+{
+    if items.len() > 0 {
+        lemma_spec_intersect_push_canonical(acc, items[0], depth_bound);
+        if let Some(mid) = spec_intersect_push(acc, items[0], depth_bound) {
+            let tail = items.skip(1);
+            assert forall|k: int| 0 <= k < tail.len() implies ((#[trigger] tail[k]).is_canonical()
+                && spec_collection_depth(tail[k]) <= depth_bound) by {
+                assert(tail[k] == items[k + 1]);
+            };
+            lemma_spec_intersect_fold_canonical(mid, tail, depth_bound);
+        }
+    }
+}
+
+proof fn lemma_spec_intersect_pair_canonical(a: SpecSchema, b: SpecSchema, depth_bound: nat)
+    requires
+        a.is_canonical(),
+        b.is_canonical(),
+        spec_collection_depth(a) <= depth_bound,
+        spec_collection_depth(b) <= depth_bound,
+    ensures
+        spec_intersect_pair(a, b, depth_bound).is_canonical(),
+        spec_collection_depth(spec_intersect_pair(a, b, depth_bound)) <= depth_bound,
+    decreases depth_bound, 3nat, 0nat, 0nat,
+{
+    reveal(SpecSchema::is_canonical);
+    let empty = Seq::<SpecSchema>::empty();
+    lemma_spec_intersect_push_canonical(empty, a, depth_bound);
+    if let Some(after_a) = spec_intersect_push(empty, a, depth_bound) {
+        lemma_spec_intersect_push_canonical(after_a, b, depth_bound);
+        if let Some(acc) = spec_intersect_push(after_a, b, depth_bound) {
+            if acc.len() >= 2 {
+                lemma_seq_max_coll_depth_bound(acc, depth_bound);
+            }
+        }
+    }
+}
+
+/// Smart constructor canonical preservation for [`spec_schema_intersect`].
+pub proof fn lemma_spec_schema_intersect_canonical(a: SpecSchema, b: SpecSchema)
+    requires
+        a.is_canonical(),
+        b.is_canonical(),
+    ensures
+        spec_schema_intersect(a, b).is_canonical(),
+{
+    let da = spec_collection_depth(a);
+    let db = spec_collection_depth(b);
+    let bound = if da >= db {
+        da
+    } else {
+        db
+    };
+    lemma_spec_intersect_pair_canonical(a, b, bound);
+}
+
+/// Smart constructor canonical preservation for [`spec_schema_intersect_nonempty`].
+pub proof fn lemma_spec_schema_intersect_nonempty_canonical(
+    first: SpecSchema,
+    rest: Seq<SpecSchema>,
+)
+    requires
+        first.is_canonical(),
+        forall|i: int| 0 <= i < rest.len() ==> (#[trigger] rest[i]).is_canonical(),
+    ensures
+        spec_schema_intersect_nonempty(first, rest).is_canonical(),
+    decreases rest.len(),
+{
+    if rest.len() > 0 {
+        lemma_spec_schema_intersect_canonical(first, rest[0]);
+        let next = spec_schema_intersect(first, rest[0]);
+        let tail = rest.skip(1);
+        assert forall|i: int| 0 <= i < tail.len() implies (#[trigger] tail[i]).is_canonical() by {
+            assert(tail[i] == rest[i + 1]);
+        };
+        lemma_spec_schema_intersect_nonempty_canonical(next, tail);
+    }
+}
+
+proof fn lemma_schema_lt_asym(a: SpecSchema, b: SpecSchema)
+    requires
+        spec_schema_lt(a, b),
+    ensures
+        !spec_schema_lt(b, a),
+        a != b,
+{
+    if spec_schema_lt(b, a) {
+        lemma_schema_lt_transitive(a, b, a);
+        lemma_schema_lt_irreflexive(a);
+    }
+    if a == b {
+        lemma_schema_lt_irreflexive(a);
+    }
+}
+
+proof fn lemma_insert_sorted_append_gt(acc: Seq<SpecSchema>, item: SpecSchema)
+    requires
+        forall|k: int| 0 <= k < acc.len() - 1 ==> spec_schema_lt(#[trigger] acc[k], acc[k + 1]),
+        acc.len() > 0 ==> spec_schema_lt(acc[acc.len() - 1], item),
+    ensures
+        spec_insert_schema_sorted(acc, item) =~= acc.push(item),
+    decreases acc.len(),
+{
+    if acc.len() > 0 {
+        if acc.len() > 1 {
+            lemma_schema_seq_strictly_sorted_pairwise(acc, 0, acc.len() - 1);
+            lemma_schema_lt_transitive(acc[0], acc[acc.len() - 1], item);
+        }
+        assert(spec_schema_lt(acc[0], item));
+        lemma_schema_lt_asym(acc[0], item);
+        let tail = acc.skip(1);
+        assert forall|k: int| 0 <= k < tail.len() - 1 implies spec_schema_lt(
+            #[trigger] tail[k],
+            tail[k + 1],
+        ) by {
+            assert(tail[k] == acc[k + 1] && tail[k + 1] == acc[k + 2]);
+        };
+        if tail.len() > 0 {
+            assert(tail[tail.len() - 1] == acc[acc.len() - 1]);
+        }
+        lemma_insert_sorted_append_gt(tail, item);
+        assert(spec_insert_schema_sorted(acc, item) =~= seq![acc[0]] + tail.push(item));
+    }
+}
+
+proof fn lemma_insert_sorted_present(acc: Seq<SpecSchema>, item: SpecSchema)
+    requires
+        forall|k: int| 0 <= k < acc.len() - 1 ==> spec_schema_lt(#[trigger] acc[k], acc[k + 1]),
+        exists|idx: int| 0 <= idx < acc.len() && (#[trigger] acc[idx]) == item,
+    ensures
+        spec_insert_schema_sorted(acc, item) =~= acc,
+    decreases acc.len(),
+{
+    let idx = choose|idx: int| 0 <= idx < acc.len() && (#[trigger] acc[idx]) == item;
+    if idx == 0 {
+        assert(acc[0] == item);
+        lemma_schema_lt_irreflexive(item);
+    } else {
+        lemma_schema_seq_strictly_sorted_pairwise(acc, 0, idx);
+        assert(spec_schema_lt(acc[0], item));
+        lemma_schema_lt_asym(acc[0], item);
+        let tail = acc.skip(1);
+        assert forall|k: int| 0 <= k < tail.len() - 1 implies spec_schema_lt(
+            #[trigger] tail[k],
+            tail[k + 1],
+        ) by {
+            assert(tail[k] == acc[k + 1] && tail[k + 1] == acc[k + 2]);
+        };
+        assert(tail[idx - 1] == item);
+        lemma_insert_sorted_present(tail, item);
+        assert(seq![acc[0]] + tail =~= acc);
+    }
+}
+
+proof fn lemma_insert_sorted_remove_reinsert(xs: Seq<SpecSchema>, idx: int)
+    requires
+        0 <= idx < xs.len(),
+        forall|k: int| 0 <= k < xs.len() - 1 ==> spec_schema_lt(#[trigger] xs[k], xs[k + 1]),
+    ensures
+        spec_insert_schema_sorted(
+            xs.subrange(0, idx) + xs.subrange(idx + 1, xs.len() as int),
+            xs[idx],
+        ) =~= xs,
+    decreases idx,
+{
+    let after = xs.subrange(0, idx) + xs.subrange(idx + 1, xs.len() as int);
+    if idx == 0 {
+        assert(after =~= xs.skip(1));
+        if after.len() > 0 {
+            assert(spec_schema_lt(xs[0], after[0]));
+            assert(spec_insert_schema_sorted(after, xs[0]) =~= seq![xs[0]] + after);
+        }
+        assert(spec_insert_schema_sorted(after, xs[0]) =~= xs);
+    } else {
+        lemma_schema_seq_strictly_sorted_pairwise(xs, 0, idx);
+        assert(after[0] == xs[0]);
+        assert(spec_schema_lt(after[0], xs[idx]));
+        lemma_schema_lt_asym(after[0], xs[idx]);
+        let tail = xs.skip(1);
+        assert forall|k: int| 0 <= k < tail.len() - 1 implies spec_schema_lt(
+            #[trigger] tail[k],
+            tail[k + 1],
+        ) by {
+            assert(tail[k] == xs[k + 1] && tail[k + 1] == xs[k + 2]);
+        };
+        assert(after.skip(1) =~= tail.subrange(0, idx - 1) + tail.subrange(idx, tail.len() as int));
+        assert(tail[idx - 1] == xs[idx]);
+        lemma_insert_sorted_remove_reinsert(tail, idx - 1);
+        assert(seq![xs[0]] + tail =~= xs);
+    }
+}
+
+proof fn lemma_union_fold_canonical_branches_init(xs: Seq<SpecSchema>, k: int)
+    requires
+        0 <= k <= xs.len(),
+        forall|i: int|
+            0 <= i < xs.len() ==> spec_branch_child_allowed(BranchKind::Union, #[trigger] xs[i]),
+        forall|i: int| 0 <= i < xs.len() - 1 ==> spec_schema_lt(#[trigger] xs[i], xs[i + 1]),
+    ensures
+        spec_union_fold(xs.take(k), xs.skip(k)) =~= xs,
+    decreases xs.len() - k,
+{
+    if k == xs.len() {
+        assert(xs.take(k) =~= xs);
+        assert(xs.skip(k).len() == 0);
+    } else {
+        let prefix = xs.take(k);
+        let tail = xs.skip(k);
+        assert(tail.len() > 0 && tail[0] == xs[k]);
+        assert(tail.skip(1) =~= xs.skip(k + 1));
+        assert(spec_branch_child_allowed(BranchKind::Union, xs[k]));
+        assert(spec_union_push(prefix, xs[k]) == spec_insert_schema_sorted(prefix, xs[k]));
+        assert forall|i: int| 0 <= i < prefix.len() - 1 implies spec_schema_lt(
+            #[trigger] prefix[i],
+            prefix[i + 1],
+        ) by {
+            assert(prefix[i] == xs[i] && prefix[i + 1] == xs[i + 1]);
+        };
+        if prefix.len() > 0 {
+            assert(prefix[prefix.len() - 1] == xs[k - 1]);
+            assert(spec_schema_lt(xs[k - 1], xs[k]));
+        }
+        lemma_insert_sorted_append_gt(prefix, xs[k]);
+        assert(prefix.push(xs[k]) =~= xs.take(k + 1));
+        lemma_union_fold_canonical_branches_init(xs, k + 1);
+    }
+}
+
+proof fn lemma_union_fold_canonical_branches_self(xs: Seq<SpecSchema>, k: int)
+    requires
+        0 <= k <= xs.len(),
+        forall|i: int|
+            0 <= i < xs.len() ==> spec_branch_child_allowed(BranchKind::Union, #[trigger] xs[i]),
+        forall|i: int| 0 <= i < xs.len() - 1 ==> spec_schema_lt(#[trigger] xs[i], xs[i + 1]),
+    ensures
+        spec_union_fold(xs, xs.skip(k)) =~= xs,
+    decreases xs.len() - k,
+{
+    if k < xs.len() {
+        let tail = xs.skip(k);
+        assert(tail.len() > 0 && tail[0] == xs[k]);
+        assert(tail.skip(1) =~= xs.skip(k + 1));
+        assert(spec_branch_child_allowed(BranchKind::Union, xs[k]));
+        assert(spec_union_push(xs, xs[k]) == spec_insert_schema_sorted(xs, xs[k]));
+        assert(xs[k] == xs[k]);
+        lemma_insert_sorted_present(xs, xs[k]);
+        lemma_union_fold_canonical_branches_self(xs, k + 1);
+    }
+}
+
+/// Algebraic idempotence of [`spec_schema_union`] on every canonical schema:
+/// `s ∪ s == s`.
+pub proof fn lemma_spec_schema_union_idempotent(s: SpecSchema)
+    requires
+        s.is_canonical(),
+    ensures
+        spec_schema_union(seq![s, s]) == s,
+{
+    reveal(SpecSchema::is_canonical);
+    reveal_with_fuel(spec_union_fold, 3);
+    let pair = seq![s, s];
+    let tail1 = pair.skip(1);
+    let tail2 = tail1.skip(1);
+    assert(pair[0] == s && tail1.len() == 1 && tail1[0] == s && tail2.len() == 0);
+    let empty = Seq::<SpecSchema>::empty();
+    let mid = spec_union_push(empty, s);
+    let fin = spec_union_push(mid, s);
+    assert(spec_union_fold(empty, pair) == fin);
+    match s {
+        SpecSchema::Empty => {
+            assert(mid == empty && fin == empty);
+        },
+        SpecSchema::Union(xs) => {
+            assert(xs.take(0) =~= empty && xs.skip(0) =~= xs);
+            lemma_union_fold_canonical_branches_init(xs, 0);
+            assert(mid =~= xs);
+            lemma_union_fold_canonical_branches_self(xs, 0);
+            assert(fin =~= xs);
+            assert(xs.len() >= 2);
+        },
+        _ => {
+            lemma_schema_lt_irreflexive(s);
+            assert(mid =~= seq![s]);
+            assert(fin =~= seq![s]);
+        },
+    }
+}
+
+proof fn lemma_reduce_decimal_canonical_idempotent(scale: u8, lo: Option<int>, hi: Option<int>)
+    requires
+        spec_decimal_scale_canonical(IntScalarKind::Decimal { scale }, lo, hi),
+    ensures
+        spec_reduce_decimal(scale, lo, hi) == (scale, lo, hi),
+{
+    if scale > 0 {
+        let lo_div = match lo {
+            Some(x) => x % 10 == 0,
+            None => true,
+        };
+        let hi_div = match hi {
+            Some(x) => x % 10 == 0,
+            None => true,
+        };
+        assert(!(lo_div && hi_div));
+    }
+}
+
+proof fn lemma_fuse_int_intervals_self(iv: SpecIntInterval)
+    requires
+        spec_int_interval_valid(iv.kind, iv.lo, iv.hi),
+    ensures
+        spec_fuse_int_intervals(iv, iv) == SpecIntFuseOutcome::Fused(iv),
+{
+    reveal(spec_fuse_int_intervals);
+    if let IntScalarKind::Decimal { scale } = iv.kind {
+        lemma_reduce_decimal_canonical_idempotent(scale, iv.lo, iv.hi);
+    }
+}
+
+proof fn lemma_float_interval_intersect_self(fv: SpecFloatInterval)
+    requires
+        spec_float_interval_valid(fv.lo, fv.hi),
+    ensures
+        spec_float_interval_intersect(fv, fv) == Some(fv),
+{
+}
+
+proof fn lemma_labelset_intersect_seq_subseq_self(a: Seq<Seq<char>>, b: Seq<Seq<char>>)
+    requires
+        forall|k: int| 0 <= k < a.len() ==> spec_labels_contains(b, #[trigger] a[k]),
+    ensures
+        spec_labelset_intersect_seq(a, b) =~= a,
+    decreases a.len(),
+{
+    if a.len() > 0 {
+        assert(spec_labels_contains(b, a[0]));
+        let tail = a.skip(1);
+        assert forall|k: int| 0 <= k < tail.len() implies spec_labels_contains(
+            b,
+            #[trigger] tail[k],
+        ) by {
+            assert(tail[k] == a[k + 1]);
+        };
+        lemma_labelset_intersect_seq_subseq_self(tail, b);
+        assert(seq![a[0]] + tail =~= a);
+    }
+}
+
+proof fn lemma_labelset_intersect_self(ls: Seq<Seq<char>>)
+    requires
+        spec_label_set_valid(ls),
+    ensures
+        spec_labelset_intersect(ls, ls) == Some(ls),
+{
+    assert forall|k: int| 0 <= k < ls.len() implies spec_labels_contains(ls, #[trigger] ls[k]) by {
+        assert(0 <= k < ls.len() && ls[k] == ls[k]);
+    };
+    lemma_labelset_intersect_seq_subseq_self(ls, ls);
+    assert(spec_labelset_intersect_seq(ls, ls) =~= ls);
+}
+
+proof fn lemma_canonical_ranges_extensional(a: Seq<(char, char)>, b: Seq<(char, char)>)
+    requires
+        forall|k: int| 0 <= k < a.len() ==> CharRange::spec_admits(#[trigger] a[k]),
+        spec_strictly_separated_ranges(a),
+        forall|k: int| 0 <= k < b.len() ==> CharRange::spec_admits(#[trigger] b[k]),
+        spec_strictly_separated_ranges(b),
+        forall|c: char| #[trigger] spec_ranges_contains(a, c) <==> spec_ranges_contains(b, c),
+    ensures
+        a =~= b,
+    decreases a.len() + b.len(),
+{
+    if a.len() == 0 {
+        if b.len() > 0 {
+            let c0 = b[0].0;
+            assert(b[0].0 <= c0 && c0 <= b[0].1);
+            assert(spec_ranges_contains(b, c0));
+            assert(spec_ranges_contains(a, c0));
+        }
+    } else if b.len() == 0 {
+        let c0 = a[0].0;
+        assert(a[0].0 <= c0 && c0 <= a[0].1);
+        assert(spec_ranges_contains(a, c0));
+        assert(spec_ranges_contains(b, c0));
+    } else {
+        // Prove a[0].0 == b[0].0.
+        if a[0].0 < b[0].0 {
+            let c0 = a[0].0;
+            assert(spec_ranges_contains(a, c0));
+            assert(spec_ranges_contains(b, c0));
+            let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 <= c0 && c0 <= b[j].1;
+            if j > 0 {
+                lemma_ranges_strictly_ordered(b, 0, j);
+            }
+            assert(false);
+        }
+        if b[0].0 < a[0].0 {
+            let c0 = b[0].0;
+            assert(spec_ranges_contains(b, c0));
+            assert(spec_ranges_contains(a, c0));
+            let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).0 <= c0 && c0 <= a[i].1;
+            if i > 0 {
+                lemma_ranges_strictly_ordered(a, 0, i);
+            }
+            assert(false);
+        }
+        assert(a[0].0 == b[0].0);
+        // Prove a[0].1 == b[0].1.
+        if a[0].1 < b[0].1 {
+            lemma_char_succ_exact(a[0].1);
+            let s = spec_char_succ(a[0].1).unwrap();
+            assert(b[0].0 <= s && s <= b[0].1);
+            assert(spec_ranges_contains(b, s));
+            assert(spec_ranges_contains(a, s));
+            let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).0 <= s && s <= a[i].1;
+            assert(i > 0);
+            if i == 1 {
+                assert(spec_strictly_separated(a[0].1, a[1].0));
+            } else {
+                assert(spec_strictly_separated(a[0].1, a[1].0));
+                lemma_ranges_strictly_ordered(a, 1, i);
+            }
+            assert(false);
+        }
+        if b[0].1 < a[0].1 {
+            lemma_char_succ_exact(b[0].1);
+            let s = spec_char_succ(b[0].1).unwrap();
+            assert(a[0].0 <= s && s <= a[0].1);
+            assert(spec_ranges_contains(a, s));
+            assert(spec_ranges_contains(b, s));
+            let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 <= s && s <= b[j].1;
+            assert(j > 0);
+            if j == 1 {
+                assert(spec_strictly_separated(b[0].1, b[1].0));
+            } else {
+                assert(spec_strictly_separated(b[0].1, b[1].0));
+                lemma_ranges_strictly_ordered(b, 1, j);
+            }
+            assert(false);
+        }
+        assert(a[0] == b[0]);
+        let a1 = a.skip(1);
+        let b1 = b.skip(1);
+        assert forall|k: int| 0 <= k < a1.len() implies CharRange::spec_admits(
+            #[trigger] a1[k],
+        ) by {
+            assert(a1[k] == a[k + 1]);
+        };
+        assert forall|k: int| 0 <= k < a1.len() - 1 implies spec_strictly_separated(
+            (#[trigger] a1[k]).1,
+            a1[k + 1].0,
+        ) by {
+            assert(a1[k] == a[k + 1] && a1[k + 1] == a[k + 2]);
+        };
+        assert forall|k: int| 0 <= k < b1.len() implies CharRange::spec_admits(
+            #[trigger] b1[k],
+        ) by {
+            assert(b1[k] == b[k + 1]);
+        };
+        assert forall|k: int| 0 <= k < b1.len() - 1 implies spec_strictly_separated(
+            (#[trigger] b1[k]).1,
+            b1[k + 1].0,
+        ) by {
+            assert(b1[k] == b[k + 1] && b1[k + 1] == b[k + 2]);
+        };
+        assert forall|c: char| #[trigger]
+            spec_ranges_contains(a1, c) <==> spec_ranges_contains(b1, c) by {
+            if spec_ranges_contains(a1, c) {
+                let i = choose|i: int|
+                    0 <= i < a1.len() && (#[trigger] a1[i]).0 <= c && c <= a1[i].1;
+                assert(a[i + 1] == a1[i]);
+                lemma_ranges_strictly_ordered(a, 0, i + 1);
+                assert(a[0].1 < c);
+                assert(spec_ranges_contains(a, c));
+                assert(spec_ranges_contains(b, c));
+                let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 <= c && c <= b[j].1;
+                assert(j > 0);
+                assert(b1[j - 1] == b[j]);
+            }
+            if spec_ranges_contains(b1, c) {
+                let j = choose|j: int|
+                    0 <= j < b1.len() && (#[trigger] b1[j]).0 <= c && c <= b1[j].1;
+                assert(b[j + 1] == b1[j]);
+                lemma_ranges_strictly_ordered(b, 0, j + 1);
+                assert(b[0].1 < c);
+                assert(spec_ranges_contains(b, c));
+                assert(spec_ranges_contains(a, c));
+                let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).0 <= c && c <= a[i].1;
+                assert(i > 0);
+                assert(a1[i - 1] == a[i]);
+            }
+        };
+        lemma_canonical_ranges_extensional(a1, b1);
+        assert(seq![a[0]] + a1 =~= a);
+        assert(seq![b[0]] + b1 =~= b);
+    }
+}
+
+proof fn lemma_charset_intersect_subset_eq(a: Seq<(char, char)>, b: Seq<(char, char)>)
+    requires
+        spec_canonical_ranges(a),
+        spec_canonical_ranges(b),
+        forall|c: char| #[trigger] spec_ranges_contains(a, c) ==> spec_ranges_contains(b, c),
+    ensures
+        spec_charset_intersect(a, b) == Some(a),
+{
+    lemma_spec_ranges_intersect_raw_props(a, b);
+    let out = spec_ranges_intersect_raw(a, b);
+    assert forall|c: char| #[trigger]
+        spec_ranges_contains(out, c) <==> spec_ranges_contains(a, c) by {};
+    lemma_canonical_ranges_extensional(out, a);
+    assert(out == a);
+}
+
+proof fn lemma_intersect_scan_all_incompatible(
+    acc: Seq<SpecSchema>,
+    item: SpecSchema,
+    j: int,
+    depth_bound: nat,
+)
+    requires
+        0 <= j <= acc.len(),
+        item.is_canonical(),
+        spec_collection_depth(item) <= depth_bound,
+        forall|k: int| 0 <= k < acc.len() ==> (#[trigger] acc[k]).is_canonical(),
+        forall|k: int|
+            0 <= k < acc.len() ==> spec_collection_depth(#[trigger] acc[k]) <= depth_bound,
+        forall|r: int| j <= r < acc.len() ==> spec_schemas_incompatible(#[trigger] acc[r], item),
+    ensures
+        spec_intersect_push_atomic_scan(acc, item, j, depth_bound) == Some(
+            spec_insert_schema_sorted(acc, item),
+        ),
+    decreases acc.len() - j,
+{
+    if j < acc.len() {
+        lemma_fuse_two_schemas_incompatible_iff(acc[j], item, depth_bound);
+        assert(spec_fuse_two_schemas(acc[j], item, depth_bound)
+            == SpecSchemaFuseOutcome::Incompatible);
+        lemma_intersect_scan_all_incompatible(acc, item, j + 1, depth_bound);
+    }
+}
+
+proof fn lemma_intersect_fold_canonical_branches_init(xs: Seq<SpecSchema>, k: int, depth_bound: nat)
+    requires
+        0 <= k <= xs.len(),
+        forall|i: int|
+            0 <= i < xs.len() ==> spec_branch_child_allowed(
+                BranchKind::Intersection,
+                #[trigger] xs[i],
+            ),
+        forall|i: int| 0 <= i < xs.len() ==> (#[trigger] xs[i]).is_canonical(),
+        forall|i: int| 0 <= i < xs.len() - 1 ==> spec_schema_lt(#[trigger] xs[i], xs[i + 1]),
+        forall|i: int| 0 <= i < xs.len() ==> spec_collection_depth(#[trigger] xs[i]) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < xs.len() ==> spec_schemas_incompatible(#[trigger] xs[p], #[trigger] xs[q]),
+    ensures
+        spec_intersect_fold(xs.take(k), xs.skip(k), depth_bound) == Some(xs),
+    decreases xs.len() - k,
+{
+    if k == xs.len() {
+        assert(xs.take(k) =~= xs);
+        assert(xs.skip(k).len() == 0);
+    } else {
+        let prefix = xs.take(k);
+        let tail = xs.skip(k);
+        assert(tail.len() > 0 && tail[0] == xs[k]);
+        assert(tail.skip(1) =~= xs.skip(k + 1));
+        assert(spec_branch_child_allowed(BranchKind::Intersection, xs[k]));
+        assert(spec_intersect_push(prefix, xs[k], depth_bound) == spec_intersect_push_atomic_scan(
+            prefix,
+            xs[k],
+            0,
+            depth_bound,
+        ));
+        assert forall|r: int| 0 <= r < prefix.len() implies ((#[trigger] prefix[r]).is_canonical()
+            && spec_collection_depth(prefix[r]) <= depth_bound && spec_schemas_incompatible(
+            prefix[r],
+            xs[k],
+        )) by {
+            assert(prefix[r] == xs[r]);
+            assert(0 <= r < k < xs.len());
+        };
+        lemma_intersect_scan_all_incompatible(prefix, xs[k], 0, depth_bound);
+        assert forall|i: int| 0 <= i < prefix.len() - 1 implies spec_schema_lt(
+            #[trigger] prefix[i],
+            prefix[i + 1],
+        ) by {
+            assert(prefix[i] == xs[i] && prefix[i + 1] == xs[i + 1]);
+        };
+        if prefix.len() > 0 {
+            assert(prefix[prefix.len() - 1] == xs[k - 1]);
+        }
+        lemma_insert_sorted_append_gt(prefix, xs[k]);
+        assert(prefix.push(xs[k]) =~= xs.take(k + 1));
+        lemma_intersect_fold_canonical_branches_init(xs, k + 1, depth_bound);
+    }
+}
+
+proof fn lemma_fuse_two_schemas_self(s: SpecSchema, depth_bound: nat)
+    requires
+        s.is_canonical(),
+        spec_branch_child_allowed(BranchKind::Intersection, s),
+        spec_collection_depth(s) <= depth_bound,
+    ensures
+        spec_fuse_two_schemas(s, s, depth_bound) == SpecSchemaFuseOutcome::Fused(s)
+            || spec_fuse_two_schemas(s, s, depth_bound) == SpecSchemaFuseOutcome::Incompatible,
+    decreases depth_bound, 0nat, 0nat,
+{
+    reveal(SpecSchema::is_canonical);
+    match s {
+        SpecSchema::Interval(SpecScalarInterval::Int(iv)) => {
+            lemma_fuse_int_intervals_self(iv);
+        },
+        SpecSchema::Interval(SpecScalarInterval::Float(fv)) => {
+            lemma_float_interval_intersect_self(fv);
+        },
+        SpecSchema::Enumerated(ls) => {
+            lemma_labelset_intersect_self(ls);
+        },
+        SpecSchema::Str { len, unit, alphabet, first } => {
+            reveal(spec_fuse_str_schemas);
+            lemma_charset_intersect_subset_eq(alphabet, alphabet);
+            assert(LenBound::spec_intersect(len, len) == Some(len));
+            if len.1 == 0 {
+                assert(len == (0, 0));
+            }
+            if let Some(f) = first {
+                lemma_charset_intersect_subset_eq(f, f);
+                lemma_charset_intersect_subset_eq(f, alphabet);
+            }
+            assert(spec_fuse_str_schemas(len, unit, alphabet, first, len, alphabet, first) == s);
+        },
+        SpecSchema::Collection { len, element, sorted, unique } => {
+            assert(LenBound::spec_intersect(len, len) == Some(len));
+            if let Some(el) = element {
+                let el_bound = spec_collection_depth(*el);
+                assert(spec_collection_depth(s) == 1 + el_bound);
+                assert(el_bound < depth_bound);
+                lemma_spec_intersect_pair_self(*el, el_bound);
+                assert(spec_intersect_pair(*el, *el, el_bound) == *el);
+                assert(spec_collection(len, Some(Box::new(*el)), sorted, unique) == s);
+            } else {
+                assert(spec_collection(len, None, sorted, unique) == s);
+            }
+        },
+        SpecSchema::Regex(_) | SpecSchema::Canonicalized { .. } | SpecSchema::Union(_) => {},
+        SpecSchema::Empty | SpecSchema::Intersection(_) => {},
+    }
+}
+
+proof fn lemma_intersect_scan_branch_self(xs: Seq<SpecSchema>, idx: int, j: int, depth_bound: nat)
+    requires
+        0 <= j <= idx < xs.len(),
+        forall|i: int|
+            0 <= i < xs.len() ==> spec_branch_child_allowed(
+                BranchKind::Intersection,
+                #[trigger] xs[i],
+            ),
+        forall|i: int| 0 <= i < xs.len() ==> (#[trigger] xs[i]).is_canonical(),
+        forall|i: int| 0 <= i < xs.len() - 1 ==> spec_schema_lt(#[trigger] xs[i], xs[i + 1]),
+        forall|i: int| 0 <= i < xs.len() ==> spec_collection_depth(#[trigger] xs[i]) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < xs.len() ==> spec_schemas_incompatible(#[trigger] xs[p], #[trigger] xs[q]),
+        spec_fuse_two_schemas(xs[idx], xs[idx], depth_bound) == SpecSchemaFuseOutcome::Fused(
+            xs[idx],
+        ) || spec_fuse_two_schemas(xs[idx], xs[idx], depth_bound)
+            == SpecSchemaFuseOutcome::Incompatible,
+    ensures
+        spec_intersect_push_atomic_scan(xs, xs[idx], j, depth_bound) == Some(xs),
+    decreases idx - j,
+{
+    if j < idx {
+        lemma_fuse_two_schemas_incompatible_iff(xs[j], xs[idx], depth_bound);
+        assert(spec_fuse_two_schemas(xs[j], xs[idx], depth_bound)
+            == SpecSchemaFuseOutcome::Incompatible);
+        lemma_intersect_scan_branch_self(xs, idx, j + 1, depth_bound);
+    } else {
+        assert(j == idx);
+        match spec_fuse_two_schemas(xs[idx], xs[idx], depth_bound) {
+            SpecSchemaFuseOutcome::Fused(fused) => {
+                assert(fused == xs[idx]);
+                let after = xs.subrange(0, idx) + xs.subrange(idx + 1, xs.len() as int);
+                assert forall|r: int| 0 <= r < after.len() implies ((
+                #[trigger] after[r]).is_canonical() && spec_collection_depth(after[r])
+                    <= depth_bound && spec_schemas_incompatible(after[r], xs[idx])) by {
+                    if r < idx {
+                        assert(after[r] == xs[r]);
+                        assert(0 <= r < idx < xs.len());
+                    } else {
+                        assert(after[r] == xs[r + 1]);
+                        assert(0 <= idx < r + 1 < xs.len());
+                        lemma_schemas_incompatible_sym(xs[idx], xs[r + 1]);
+                    }
+                };
+                lemma_intersect_scan_all_incompatible(after, xs[idx], 0, depth_bound);
+                lemma_insert_sorted_remove_reinsert(xs, idx);
+            },
+            SpecSchemaFuseOutcome::Incompatible => {
+                assert forall|r: int| idx + 1 <= r < xs.len() implies spec_schemas_incompatible(
+                    #[trigger] xs[r],
+                    xs[idx],
+                ) by {
+                    assert(0 <= idx < r < xs.len());
+                    lemma_schemas_incompatible_sym(xs[idx], xs[r]);
+                };
+                lemma_intersect_scan_all_incompatible(xs, xs[idx], idx + 1, depth_bound);
+                assert(xs[idx] == xs[idx]);
+                lemma_insert_sorted_present(xs, xs[idx]);
+            },
+            SpecSchemaFuseOutcome::Disjoint => {},
+        }
+    }
+}
+
+proof fn lemma_intersect_fold_canonical_branches_self(xs: Seq<SpecSchema>, k: int, depth_bound: nat)
+    requires
+        0 <= k <= xs.len(),
+        forall|i: int|
+            0 <= i < xs.len() ==> spec_branch_child_allowed(
+                BranchKind::Intersection,
+                #[trigger] xs[i],
+            ),
+        forall|i: int| 0 <= i < xs.len() ==> (#[trigger] xs[i]).is_canonical(),
+        forall|i: int| 0 <= i < xs.len() - 1 ==> spec_schema_lt(#[trigger] xs[i], xs[i + 1]),
+        forall|i: int| 0 <= i < xs.len() ==> spec_collection_depth(#[trigger] xs[i]) <= depth_bound,
+        forall|p: int, q: int|
+            0 <= p < q < xs.len() ==> spec_schemas_incompatible(#[trigger] xs[p], #[trigger] xs[q]),
+        forall|i: int|
+            0 <= i < xs.len() ==> (spec_fuse_two_schemas(#[trigger] xs[i], xs[i], depth_bound)
+                == SpecSchemaFuseOutcome::Fused(xs[i]) || spec_fuse_two_schemas(
+                xs[i],
+                xs[i],
+                depth_bound,
+            ) == SpecSchemaFuseOutcome::Incompatible),
+    ensures
+        spec_intersect_fold(xs, xs.skip(k), depth_bound) == Some(xs),
+    decreases xs.len() - k,
+{
+    if k < xs.len() {
+        let tail = xs.skip(k);
+        assert(tail.len() > 0 && tail[0] == xs[k]);
+        assert(tail.skip(1) =~= xs.skip(k + 1));
+        assert(spec_branch_child_allowed(BranchKind::Intersection, xs[k]));
+        assert(spec_intersect_push(xs, xs[k], depth_bound) == spec_intersect_push_atomic_scan(
+            xs,
+            xs[k],
+            0,
+            depth_bound,
+        ));
+        lemma_intersect_scan_branch_self(xs, k, 0, depth_bound);
+        lemma_intersect_fold_canonical_branches_self(xs, k + 1, depth_bound);
+    }
+}
+
+proof fn lemma_spec_intersect_pair_self(s: SpecSchema, depth_bound: nat)
+    requires
+        s.is_canonical(),
+        spec_collection_depth(s) <= depth_bound,
+    ensures
+        spec_intersect_pair(s, s, depth_bound) == s,
+    decreases depth_bound, 1nat, 0nat,
+{
+    reveal(SpecSchema::is_canonical);
+    let empty = Seq::<SpecSchema>::empty();
+    match s {
+        SpecSchema::Empty => {},
+        SpecSchema::Intersection(xs) => {
+            assert(xs.len() >= 2);
+            assert forall|i: int| 0 <= i < xs.len() implies (spec_collection_depth(#[trigger] xs[i])
+                <= depth_bound && (spec_fuse_two_schemas(xs[i], xs[i], depth_bound)
+                == SpecSchemaFuseOutcome::Fused(xs[i]) || spec_fuse_two_schemas(
+                xs[i],
+                xs[i],
+                depth_bound,
+            ) == SpecSchemaFuseOutcome::Incompatible)) by {
+                lemma_seq_max_coll_depth_elem(xs, i);
+                lemma_fuse_two_schemas_self(xs[i], depth_bound);
+            };
+            assert(xs.take(0) =~= empty && xs.skip(0) =~= xs);
+            lemma_intersect_fold_canonical_branches_init(xs, 0, depth_bound);
+            assert(spec_intersect_push(empty, s, depth_bound) == Some(xs));
+            lemma_intersect_fold_canonical_branches_self(xs, 0, depth_bound);
+            assert(spec_intersect_push(xs, s, depth_bound) == Some(xs));
+        },
+        _ => {
+            assert(spec_intersect_push(empty, s, depth_bound) == Some(seq![s]));
+            lemma_fuse_two_schemas_self(s, depth_bound);
+            match spec_fuse_two_schemas(s, s, depth_bound) {
+                SpecSchemaFuseOutcome::Fused(fused) => {
+                    assert(fused == s);
+                    let after_rem = seq![s].subrange(0, 0) + seq![s].subrange(1, 1);
+                    assert(after_rem =~= empty);
+                    assert(spec_intersect_push_atomic_scan(seq![s], s, 0, depth_bound) == Some(
+                        seq![s],
+                    ));
+                },
+                SpecSchemaFuseOutcome::Incompatible => {
+                    lemma_schema_lt_irreflexive(s);
+                    assert(spec_intersect_push_atomic_scan(seq![s], s, 0, depth_bound) == Some(
+                        spec_insert_schema_sorted(seq![s], s),
+                    ));
+                    assert(spec_insert_schema_sorted(seq![s], s) =~= seq![s]);
+                },
+                SpecSchemaFuseOutcome::Disjoint => {},
+            }
+        },
+    }
+}
+
+/// Algebraic idempotence of [`spec_schema_intersect`] on every canonical
+/// schema: `s ∩ s == s`.
+pub proof fn lemma_spec_schema_intersect_idempotent(s: SpecSchema)
+    requires
+        s.is_canonical(),
+    ensures
+        spec_schema_intersect(s, s) == s,
+{
+    lemma_spec_intersect_pair_self(s, spec_collection_depth(s));
 }
 
 } // verus!
@@ -12056,5 +13875,138 @@ mod tests {
             admitted_set!(i64, OpaqueOnlyRule),
             "opaque (hand-written refine)"
         );
+    }
+
+    #[test]
+    fn schema_intersect_cascading_rescan_and_idempotence() {
+        let digits = cs(vec![range('0', '9')]);
+        let letters = cs(vec![range('a', 'z')]);
+        let empty_str = Schema::string(lb(0, 0), LenUnit::Chars, CharSet::full(), None);
+
+        // Cascading collapse to Empty:
+        // (Str(Chars, 0..=10, digits) ∩ Str(Bytes, 1..=5, digits)) ∩ Str(Chars, 0..=10, letters)
+        // fuses the two Chars branches into `empty_str` (0..=0), which must then
+        // re-scan against `Str(Bytes, 1..=5, digits)` and collapse to `Schema::empty()`.
+        let s_chars_digits = Schema::string(lb(0, 10), LenUnit::Chars, digits.clone(), None);
+        let s_bytes_digits = Schema::string(lb(1, 5), LenUnit::Bytes, digits, None);
+        let s_chars_letters = Schema::string(lb(0, 10), LenUnit::Chars, letters.clone(), None);
+        let ab = Schema::intersect(s_chars_digits, s_bytes_digits);
+        assert_eq!(view_tag(&ab.view()), "intersection");
+        let abc = Schema::intersect(ab, s_chars_letters);
+        assert_eq!(abc, Schema::empty());
+
+        // Cascading collapse to canonical `{""}`:
+        // (Str(Bytes, 0..=5) ∩ Str(Chars, 0..=10)) ∩ Str(Chars, 0..=0) == empty_str.
+        let s_bytes_0_5 = Schema::string(lb(0, 5), LenUnit::Bytes, CharSet::full(), None);
+        let s_chars_0_10 = Schema::string(lb(0, 10), LenUnit::Chars, CharSet::full(), None);
+        let bc = Schema::intersect(s_bytes_0_5, s_chars_0_10);
+        assert_eq!(view_tag(&bc.view()), "intersection");
+        assert_eq!(Schema::intersect(bc, empty_str.clone()), empty_str);
+
+        // Executable idempotence checks across every canonical Schema variant.
+        let dec = Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(105), Some(251))
+            .expect("ok");
+        let flt = Schema::try_float_interval(Some(0.0), Some(1.5)).expect("ok");
+        let str_with_first = Schema::string(
+            lb(1, 8),
+            LenUnit::Chars,
+            letters,
+            Some(CharSet::single('a')),
+        );
+        let rx_a = Schema::regex("a+");
+        let rx_b = Schema::regex("b+");
+        let enums = Schema::try_enumerated(vec!["alpha".into(), "beta".into()]).expect("ok");
+        let coll = Schema::collection(lb(0, 3), Some(dec.clone()), true, true);
+        let canon = Schema::canonicalized(Morphism::Trim, str_with_first.clone());
+        let uni = Schema::union(vec![rx_a.clone(), rx_b.clone()]);
+        let inter = Schema::intersect(rx_a.clone(), rx_b);
+
+        let samples = vec![
+            Schema::empty(),
+            dec,
+            flt,
+            empty_str,
+            str_with_first,
+            rx_a,
+            enums,
+            coll,
+            canon,
+            uni,
+            inter,
+        ];
+        for s in samples {
+            assert_eq!(Schema::union(vec![s.clone(), s.clone()]), s);
+            assert_eq!(Schema::intersect(s.clone(), s.clone()), s);
+        }
+    }
+
+    #[test]
+    fn branch_list_intersection_enforces_pairwise_incompatibility() {
+        let int_a = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
+        let int_b = Schema::try_interval(IntScalarKind::Integer, Some(5), Some(15)).expect("ok");
+        let dec_max =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MAX), None)
+                .expect("ok");
+        let dec_s2 =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(1), None).expect("ok");
+        let flt_a = Schema::try_float_interval(Some(0.0), Some(2.0)).expect("ok");
+        let flt_b = Schema::try_float_interval(Some(1.0), Some(3.0)).expect("ok");
+        let enum_a = Schema::try_enumerated(vec!["a".into(), "b".into()]).expect("ok");
+        let enum_b = Schema::try_enumerated(vec!["b".into(), "c".into()]).expect("ok");
+        let coll_a = Schema::collection(lb(0, 2), None, false, false);
+        let coll_b = Schema::collection(lb(1, 3), None, false, false);
+        let str_empty = Schema::string(lb(0, 0), LenUnit::Chars, CharSet::full(), None);
+        let str_chars_a = Schema::string(lb(1, 5), LenUnit::Chars, CharSet::full(), None);
+        let str_chars_b = Schema::string(lb(2, 6), LenUnit::Chars, CharSet::full(), None);
+        let str_bytes_a = Schema::string(lb(1, 5), LenUnit::Bytes, CharSet::full(), None);
+        let str_bytes_b = Schema::string(lb(2, 6), LenUnit::Bytes, CharSet::full(), None);
+        let rx_a = Schema::regex("a");
+        let rx_b = Schema::regex("b");
+        let rx_c = Schema::regex("c");
+        let rx_d = Schema::regex("d");
+        let u_ab = Schema::union(vec![rx_a.clone(), rx_b]);
+        let u_cd = Schema::union(vec![rx_c, rx_d]);
+
+        // Rejected pairs (fusable or statically disjoint).
+        let rejected = [
+            (int_a.clone(), int_b),
+            (flt_a.clone(), flt_b),
+            (enum_a, enum_b),
+            (coll_a, coll_b),
+            (str_chars_a.clone(), str_chars_b),
+            (str_bytes_a.clone(), str_bytes_b),
+            (str_empty.clone(), str_bytes_a.clone()),
+            (int_a.clone(), flt_a),
+            (int_a, rx_a.clone()),
+        ];
+        for (a, b) in rejected {
+            assert_eq!(
+                BranchList::try_new(BranchKind::Intersection, vec![a, b]),
+                Err(SchemaError::DisallowedBranch { index: 1 })
+            );
+        }
+
+        // Accepted incompatible pairs (decimal overflow, opposite-unit Str hi>0,
+        // same-domain Str+Regex, combinator+leaf, combinator+combinator).
+        let accepted = [
+            (dec_max, dec_s2),
+            (str_chars_a.clone(), str_bytes_a.clone()),
+            (str_chars_a, rx_a.clone()),
+            (rx_a.clone(), u_ab.clone()),
+            (u_ab.clone(), u_cd),
+        ];
+        for (a, b) in accepted {
+            assert_eq!(
+                BranchList::try_new(BranchKind::Intersection, vec![a, b])
+                    .expect("incompatible pair")
+                    .len(),
+                2
+            );
+        }
+
+        // Direct symmetry checks on `schemas_incompatible_exec` for branch
+        // combinations whose reverse order is rejected earlier by canonical sort.
+        assert!(!schemas_incompatible_exec(&str_bytes_a, &str_empty));
+        assert!(schemas_incompatible_exec(&u_ab, &rx_a));
     }
 }

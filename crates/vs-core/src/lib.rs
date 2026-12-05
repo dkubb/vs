@@ -448,9 +448,14 @@ pub use algebra::{
 #[cfg(verus_only)]
 pub use algebra::{
     SpecFloatInterval, SpecIntInterval, SpecScalarInterval, SpecSchema, SpecSchemaValue,
-    lemma_spec_schema_intersect_denotes, lemma_spec_schema_intersect_nonempty_denotes,
-    lemma_spec_schema_union_denotes, spec_schema_intersect, spec_schema_intersect_many,
-    spec_schema_intersect_nonempty, spec_schema_union,
+    lemma_spec_canonicalized_canonical, lemma_spec_collection_canonical,
+    lemma_spec_int_interval_canonical, lemma_spec_schema_intersect_canonical,
+    lemma_spec_schema_intersect_denotes, lemma_spec_schema_intersect_idempotent,
+    lemma_spec_schema_intersect_nonempty_canonical, lemma_spec_schema_intersect_nonempty_denotes,
+    lemma_spec_schema_union_canonical, lemma_spec_schema_union_denotes,
+    lemma_spec_schema_union_idempotent, lemma_spec_string_canonical, spec_scalar_interval_valid,
+    spec_schema_intersect, spec_schema_intersect_many, spec_schema_intersect_nonempty,
+    spec_schema_union, spec_schemas_incompatible,
 };
 pub use composition::{
     All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Not, Or, OrCompatible,
