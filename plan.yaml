@@ -1067,14 +1067,14 @@ tasks:
 - id: FM-01
   title: Run cargo-verus-mutants exec and spec-redundancy sweep on core verified modules
   description: Execute cargo-verus-mutants across kernel/, algebra/{schema,char_set,total_map}.rs, and boundary/float.rs (both exec-body mutations and contract/redundancy operators), triage all survivors, and tighten any weak ensures/requires or under-constrained bodies.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-19
   git_branch: dkubb/formal/fm-01-verus-mutants-core-sweep
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FM-01
   git_base_revision: 899cfa3966a03b065b754abea7bc100ba5d79766
-  git_head_revision: 899cfa3966a03b065b754abea7bc100ba5d79766
+  git_head_revision: 36d1f1c82ea09c1491367650aa98572f6c35f228
 - id: FM-02
   title: Prove Schema normal-form/idempotence invariants in Verus and lift pure Layer 4 helpers into verus!
   description: Define and prove explicit Schema is_canonical normal-form preservation and idempotence theorems in algebra/schema.rs, and lift pure Layer 4 decision procedures (UTF-8 width-reachability DP and Pattern strip_outer_anchors) into verified verus! functions.
