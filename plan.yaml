@@ -857,11 +857,15 @@ tasks:
 - id: DM-08
   title: Update data-modelling skill to 2026-12-v4 with DM-06 and FIX-01..07 / VERUS-MUT-02 learnings
   description: 'Apply the 3 approved DM-06 skill refinements (double-rounding numeric TCB axiom test above 2^24/2^53, banning .is_some() as sole shadow-denotation assertion, mandatory #[should_panic] negative controls for test-oracle helpers) plus any new lessons from FIX-01..FIX-07 and VERUS-MUT-02 to /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v4, mado check + just validate-skills).'
-  status: pending
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-07
   - VERUS-MUT-02
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: bfd79112c4b89346f024b8eb916f7ce162c2050a
+  git_head_revision: 84c45fa09461f6491e2bbe996b5354367d1e66d7
 - id: DM-09
   title: Second independent data-modelling (2026-12-v4) re-audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v4) to re-audit vs after all FIX-01..FIX-07 and VERUS-MUT-02 changes land, and confirm full offline just ci, just coverage, just verify-gate, and cargo deny exit 0.
