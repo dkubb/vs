@@ -92,10 +92,11 @@ use crate::algebra::len_bound::LenBound;
 #[cfg(verus_only)]
 use crate::algebra::schema::{
     IntScalarKind, SpecIntInterval, SpecScalarInterval, SpecSchema, SpecSchemaValue,
+    lemma_spec_canonicalized_denotes, lemma_spec_collection_denotes,
     lemma_spec_ranges_intersect_raw_props, lemma_spec_schema_intersect_denotes,
-    lemma_spec_schema_union_denotes, spec_charset_intersect, spec_opt_i128_model,
-    spec_ranges_intersect_raw, spec_schema_intersect, spec_schema_union, spec_schema_val_lt,
-    spec_schema_val_seq_lt,
+    lemma_spec_schema_union_denotes, spec_canonicalized, spec_charset_intersect, spec_collection,
+    spec_opt_i128_model, spec_ranges_intersect_raw, spec_schema_intersect, spec_schema_union,
+    spec_schema_val_lt, spec_schema_val_seq_lt,
 };
 use crate::algebra::schema::{
     LenUnit, Morphism, Schema, SchemaChar, SchemaInterval, SchemaRule, SchemaValue,
@@ -2538,30 +2539,27 @@ impl<T: SchemaValue + 'static, const MIN: usize, const MAX: usize> SchemaRule<Ve
     MAX,
 > {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Collection {
-            len: (MIN as int, MAX as int),
-            element: None,
-            sorted: false,
-            unique: false,
-        }
+        spec_collection((MIN as int, MAX as int), None, false, false)
     }
 
     fn schema() -> (s: Schema) {
         Schema::collection(LenBound::from_proven(MIN, MAX), None, false, false)
     }
 
-    proof fn lemma_schema_exact(_v: Seq<T::M>) {
+    proof fn lemma_schema_exact(v: Seq<T::M>) {
+        lemma_spec_collection_denotes(
+            (MIN as int, MAX as int),
+            None,
+            false,
+            false,
+            Vec::<T>::to_schema_val(v),
+        );
     }
 }
 
 impl<T: SchemaValue + 'static, R: SchemaRule<T>> SchemaRule<Vec<T>> for AllItems<R> {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Collection {
-            len: (0int, usize::MAX as int),
-            element: Some(Box::new(R::spec_schema())),
-            sorted: false,
-            unique: false,
-        }
+        spec_collection((0int, usize::MAX as int), Some(Box::new(R::spec_schema())), false, false)
     }
 
     fn schema() -> (s: Schema) {
@@ -2569,12 +2567,25 @@ impl<T: SchemaValue + 'static, R: SchemaRule<T>> SchemaRule<Vec<T>> for AllItems
     }
 
     proof fn lemma_schema_exact(v: Seq<T::M>) {
+        lemma_spec_collection_denotes(
+            (0int, usize::MAX as int),
+            Some(Box::new(R::spec_schema())),
+            false,
+            false,
+            Vec::<T>::to_schema_val(v),
+        );
         let items = match Vec::<T>::to_schema_val(v) {
             SpecSchemaValue::Collection(s) => s,
             _ => Seq::empty(),
         };
         assert(items.len() == v.len());
-        if Self::spec_schema().denotes(Vec::<T>::to_schema_val(v)) {
+        let raw = SpecSchema::Collection {
+            len: (0int, usize::MAX as int),
+            element: Some(Box::new(R::spec_schema())),
+            sorted: false,
+            unique: false,
+        };
+        if raw.denotes(Vec::<T>::to_schema_val(v)) {
             assert forall|i: int| 0 <= i < v.len() implies R::spec_carried(#[trigger] v[i]) by {
                 assert(items[i] == T::to_schema_val(v[i]));
                 assert(R::spec_schema().denotes(items[i]));
@@ -3263,10 +3274,7 @@ macro_rules! impl_transformer_schema {
             verus! {
             impl<R: $Preserves<$Carrier> + SchemaRule<$Carrier>> SchemaRule<$Carrier> for $RuleTy<R> {
                 open spec fn spec_schema() -> SpecSchema {
-                    SpecSchema::Canonicalized {
-                        morphism: Morphism::$Morphism,
-                        inner: Box::new(R::spec_schema()),
-                    }
+                    spec_canonicalized(Morphism::$Morphism, R::spec_schema())
                 }
 
                 fn schema() -> (s: Schema) {
@@ -3274,6 +3282,11 @@ macro_rules! impl_transformer_schema {
                 }
 
                 proof fn lemma_schema_exact(v: Seq<char>) {
+                    lemma_spec_canonicalized_denotes(
+                        Morphism::$Morphism,
+                        R::spec_schema(),
+                        SpecSchemaValue::Str(v),
+                    );
                     R::lemma_schema_exact(v);
                 }
             }
@@ -3404,9 +3417,11 @@ proof fn witness_collection_schema_rules_exact(
         Vec::<Vec<i32>>::spec_in_domain(nested),
         Vec::<Refined<i32, AtLeast<0>>>::spec_in_domain(refined_xs),
 {
+    <LenItems<0, 0> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <LenItems<1, 10> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <crate::primitive::collection::NonEmptyVec<16> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <AllItems<Within<0, 100>> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
+    <AllItems<And<EqualTo<0>, EqualTo<1>>> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <Distinct as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <UniqueByKey<IdentityKey> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
     <Sorted<IdentityKey> as SchemaRule<Vec<i32>>>::lemma_schema_exact(xs);
@@ -3470,10 +3485,17 @@ proof fn witness_compositions_and_transformers_exact(v: int, s: Seq<char>)
         NumericError,
     > as SchemaRule<i32>>::lemma_schema_exact(v);
     <Trim<NonEmpty> as SchemaRule<String>>::lemma_schema_exact(s);
+    <Trim<And<LenChars<1, 2>, LenChars<5, 6>>> as SchemaRule<String>>::lemma_schema_exact(s);
     <transform::AsciiLowercase<EachChar<AsciiLowercaseChar>> as SchemaRule<
         String,
     >>::lemma_schema_exact(s);
+    <transform::AsciiLowercase<And<LenChars<1, 2>, LenChars<5, 6>>> as SchemaRule<
+        String,
+    >>::lemma_schema_exact(s);
     <transform::AsciiUppercase<EachChar<AsciiUppercaseChar>> as SchemaRule<
+        String,
+    >>::lemma_schema_exact(s);
+    <transform::AsciiUppercase<And<LenChars<1, 2>, LenChars<5, 6>>> as SchemaRule<
         String,
     >>::lemma_schema_exact(s);
 }
@@ -4005,6 +4027,63 @@ mod tests {
         assert_eq!(
             refined_sorted,
             Schema::collection(LenBound::unbounded(), None, true, false)
+        );
+    }
+
+    #[test]
+    fn collection_and_canonicalized_empty_collapse_and_associativity() {
+        use crate::algebra::schema::SchemaView;
+
+        let empty_coll = Schema::collection(LenBound::exact(0), None, false, false);
+        let len_1_5 = <LenItems<1, 5> as SchemaRule<Vec<i32>>>::schema();
+        let all_eq0 = <AllItems<EqualTo<0>> as SchemaRule<Vec<i32>>>::schema();
+        let all_eq1 = <AllItems<EqualTo<1>> as SchemaRule<Vec<i32>>>::schema();
+        let all_empty = <AllItems<And<EqualTo<0>, EqualTo<1>>> as SchemaRule<Vec<i32>>>::schema();
+
+        assert_eq!(all_empty, empty_coll);
+        assert_eq!(
+            all_empty.view(),
+            SchemaView::Collection {
+                len: LenBound::exact(0),
+                element: None,
+                sorted: false,
+                unique: false,
+            }
+        );
+
+        let right_assoc = Schema::intersect(len_1_5.clone(), all_empty);
+        let left_assoc = Schema::intersect(Schema::intersect(len_1_5, all_eq0), all_eq1);
+        assert_eq!(right_assoc, Schema::empty());
+        assert!(right_assoc.is_empty());
+        assert_eq!(left_assoc, Schema::empty());
+        assert!(left_assoc.is_empty());
+        assert_eq!(right_assoc, left_assoc);
+
+        assert_eq!(
+            Schema::collection(
+                LenBound::exact(0),
+                Some(<Within<1, 5> as SchemaRule<i32>>::schema()),
+                true,
+                true,
+            ),
+            empty_coll
+        );
+
+        let trim_empty =
+            <Trim<And<LenChars<1, 2>, LenChars<5, 6>>> as SchemaRule<String>>::schema();
+        assert_eq!(trim_empty, Schema::empty());
+        assert!(trim_empty.is_empty());
+        assert_eq!(
+            <transform::AsciiLowercase<And<LenChars<1, 2>, LenChars<5, 6>>> as SchemaRule<
+                String,
+            >>::schema(),
+            Schema::empty()
+        );
+        assert_eq!(
+            <transform::AsciiUppercase<And<LenChars<1, 2>, LenChars<5, 6>>> as SchemaRule<
+                String,
+            >>::schema(),
+            Schema::empty()
         );
     }
 

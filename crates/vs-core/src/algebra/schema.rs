@@ -3283,6 +3283,7 @@ impl LabelSet {
         clippy::integer_division_remainder_used,
         reason = "Verus proves 0 <= lo <= mid < hi <= len and integer floor midpoint is exact"
     )]
+    #[verifier::spinoff_prover]
     #[must_use]
     pub fn contains(&self, label: &str) -> (ok: bool)
         ensures
@@ -4156,6 +4157,45 @@ impl SpecSchema {
             },
         }
     }
+
+    /// Recursive canonical well-formedness predicate for [`SpecSchema`] trees:
+    ///
+    /// - `Collection`: `0 <= len.0 <= len.1`; zero-max collections (`len.1 == 0`)
+    ///   collapse to `{[]}` (`len: (0, 0), element: None, sorted: false,
+    ///   unique: false`); any `Some(el)` element is non-`Empty` and canonical.
+    /// - `Canonicalized`: `inner` is non-`Empty` and canonical.
+    /// - `Union` / `Intersection`: valid flat strictly sorted branch list with
+    ///   canonical children.
+    #[verifier::opaque]
+    pub open spec fn is_canonical(self) -> bool
+        decreases self,
+    {
+        match self {
+            Self::Empty
+            | Self::Interval(_)
+            | Self::Str { .. }
+            | Self::Regex(_)
+            | Self::Enumerated(_) => true,
+            Self::Collection { len, element, sorted, unique } => {
+                0 <= len.0 <= len.1 && (len.1 == 0 ==> (len.0 == 0 && element.is_none() && !sorted
+                    && !unique)) && match element {
+                    Some(el) => *el != Self::Empty && el.is_canonical(),
+                    None => true,
+                }
+            },
+            Self::Union(branches) => {
+                spec_branch_models_valid(BranchKind::Union, branches) && forall|i: int|
+                    0 <= i < branches.len() ==> (#[trigger] branches[i]).is_canonical()
+            },
+            Self::Intersection(branches) => {
+                spec_branch_models_valid(BranchKind::Intersection, branches) && forall|i: int|
+                    0 <= i < branches.len() ==> (#[trigger] branches[i]).is_canonical()
+            },
+            Self::Canonicalized { morphism: _, inner } => {
+                *inner != Self::Empty && inner.is_canonical()
+            },
+        }
+    }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -4225,6 +4265,12 @@ pub open spec fn spec_branch_child_allowed(kind: BranchKind, child: SpecSchema) 
     }
 }
 
+/// Specification predicate: is every schema in `models` canonical?
+#[verifier::opaque]
+pub open spec fn spec_branch_models_canonical(models: Seq<SpecSchema>) -> bool {
+    forall|i: int| 0 <= i < models.len() ==> (#[trigger] models[i]).is_canonical()
+}
+
 /// Specification predicate: is `models` a valid canonical branch list for `kind`?
 pub open spec fn spec_branch_models_valid(kind: BranchKind, models: Seq<SpecSchema>) -> bool {
     models.len() >= 2 && (forall|i: int|
@@ -4232,6 +4278,89 @@ pub open spec fn spec_branch_models_valid(kind: BranchKind, models: Seq<SpecSche
         i: int,
     |
         0 <= i < models.len() - 1 ==> spec_schema_lt(#[trigger] models[i], models[i + 1]))
+}
+
+/// Canonical collection schema constructor at the specification level.
+///
+/// - Collapses zero-max collections (`len.1 == 0`) to `{[]}` (`len: (0, 0),
+///   element: None, sorted: false, unique: false`).
+/// - Collapses uninhabited element schemas (`element == Some(Empty)`) to `{[]}`
+///   when `LenBound::spec_contains(len, 0)`, or to `SpecSchema::Empty`
+///   otherwise.
+pub open spec fn spec_collection(
+    len: (int, int),
+    element: Option<Box<SpecSchema>>,
+    sorted: bool,
+    unique: bool,
+) -> SpecSchema {
+    if len.1 == 0 {
+        SpecSchema::Collection { len: (0, 0), element: None, sorted: false, unique: false }
+    } else if match element {
+        Some(el) => *el == SpecSchema::Empty,
+        None => false,
+    } {
+        if LenBound::spec_contains(len, 0) {
+            SpecSchema::Collection { len: (0, 0), element: None, sorted: false, unique: false }
+        } else {
+            SpecSchema::Empty
+        }
+    } else {
+        SpecSchema::Collection { len, element, sorted, unique }
+    }
+}
+
+/// Canonical `Canonicalized` schema constructor at the specification level,
+/// collapsing an uninhabited inner schema (`SpecSchema::Empty`) to
+/// `SpecSchema::Empty`.
+pub open spec fn spec_canonicalized(morphism: Morphism, inner: SpecSchema) -> SpecSchema {
+    if inner == SpecSchema::Empty {
+        SpecSchema::Empty
+    } else {
+        SpecSchema::Canonicalized { morphism, inner: Box::new(inner) }
+    }
+}
+
+/// Denotational soundness of [`spec_collection`]: canonicalising zero-max and
+/// uninhabited-element collections preserves exact denotation.
+pub proof fn lemma_spec_collection_denotes(
+    len: (int, int),
+    element: Option<Box<SpecSchema>>,
+    sorted: bool,
+    unique: bool,
+    v: SpecSchemaValue,
+)
+    requires
+        0 <= len.0 <= len.1,
+    ensures
+        spec_collection(len, element, sorted, unique).denotes(v) <==> (SpecSchema::Collection {
+            len,
+            element,
+            sorted,
+            unique,
+        }).denotes(v),
+{
+    if let SpecSchemaValue::Collection(items) = v {
+        if let Some(el) = element {
+            if *el == SpecSchema::Empty && items.len() > 0 {
+                assert(!el.denotes(items[0]));
+            }
+        }
+    }
+}
+
+/// Denotational soundness of [`spec_canonicalized`]: collapsing
+/// `Canonicalized { _, Empty }` to `Empty` preserves exact denotation.
+pub proof fn lemma_spec_canonicalized_denotes(
+    morphism: Morphism,
+    inner: SpecSchema,
+    v: SpecSchemaValue,
+)
+    ensures
+        spec_canonicalized(morphism, inner).denotes(v) <==> (SpecSchema::Canonicalized {
+            morphism,
+            inner: Box::new(inner),
+        }).denotes(v),
+{
 }
 
 /// Concrete strict canonical ordering on `(BranchKind, Seq<SpecSchema>)`.
@@ -4297,18 +4426,23 @@ impl BranchList {
     }
 
     /// Type invariant enforcing `len >= 2`, no `Empty`, flatness wrt `kind`,
-    /// and strict canonical ordering.
+    /// strict canonical ordering, and recursive child canonicality.
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
         spec_branch_models_valid(self.kind, self.spec_items_model())
+            && spec_branch_models_canonical(self.spec_items_model())
     }
 
     /// Expose the carried validity invariant in Verus proof mode.
     pub proof fn lemma_wf(tracked &self)
         ensures
             spec_branch_models_valid(self.spec_kind(), self.spec_items_model()),
+            forall|i: int|
+                0 <= i < self.spec_items_model().len() ==> (
+                #[trigger] self.spec_items_model()[i]).is_canonical(),
     {
         use_type_invariant(self);
+        reveal(spec_branch_models_canonical);
     }
 
     /// Read the combinator kind.
@@ -4394,6 +4528,7 @@ impl BranchList {
                 0 <= i <= len,
                 forall|k: int|
                     0 <= k < i ==> spec_branch_child_allowed(kind, #[trigger] items.model()[k]),
+                forall|k: int| 0 <= k < i ==> (#[trigger] items.model()[k]).is_canonical(),
                 forall|k: int|
                     0 <= k < i - 1 ==> spec_schema_lt(
                         #[trigger] items.model()[k],
@@ -4401,7 +4536,12 @@ impl BranchList {
                     ),
             decreases len - i,
         {
-            let allowed = match &items[i].node {
+            let item = &items[i];
+            proof {
+                use_type_invariant(item);
+                assert(items.model()[i as int] == item.spec_model());
+            }
+            let allowed = match &item.node {
                 SchemaNode::Empty => false,
                 SchemaNode::Union(_) => !matches!(kind, BranchKind::Union),
                 SchemaNode::Intersection(_) => !matches!(kind, BranchKind::Intersection),
@@ -4427,6 +4567,7 @@ impl BranchList {
             i += 1;
         }
         proof {
+            reveal(spec_branch_models_canonical);
             let ghost candidate = Self { kind, items };
             assert(candidate.spec_items_model() =~= items.model());
             assert(spec_branch_models_valid(kind, candidate.spec_items_model()));
@@ -4747,6 +4888,7 @@ fn clone_branch_list(bl: &BranchList) -> (out: BranchList)
             len == bl.items@.len(),
             src_models == bl.spec_items_model(),
             spec_branch_models_valid(bl.spec_kind(), src_models),
+            spec_branch_models_canonical(src_models),
             0 <= i <= len,
             items@.len() == i,
             forall|k: int| 0 <= k < i ==> (#[trigger] items@[k]).spec_model() == src_models[k],
@@ -4757,17 +4899,10 @@ fn clone_branch_list(bl: &BranchList) -> (out: BranchList)
         i += 1;
     }
     proof {
-        let cloned_models = Seq::new(
-            items@.len(),
-            |k: int|
-                if 0 <= k < items@.len() {
-                    items@[k].spec_model()
-                } else {
-                    SpecSchema::Empty
-                },
-        );
-        assert(cloned_models =~= src_models);
-        assert(spec_branch_models_valid(bl.kind, cloned_models));
+        let ghost cand = BranchList { kind: bl.kind, items };
+        assert(cand.spec_items_model() =~= src_models);
+        assert(spec_branch_models_valid(bl.kind, cand.spec_items_model()));
+        assert(spec_branch_models_canonical(cand.spec_items_model()));
     }
     BranchList { kind: bl.kind, items }
 }
@@ -5262,6 +5397,31 @@ proof fn lemma_duplicate_at_matches_spec(orig: Seq<SpecSchema>, item: SpecSchema
     }
 }
 
+/// Proof helper: inserting a canonical schema into a canonical sequence
+/// preserves canonicality of every element.
+proof fn lemma_insert_preserves_canonical(
+    base: Seq<SpecSchema>,
+    fin: Seq<SpecSchema>,
+    item: SpecSchema,
+)
+    requires
+        fin == spec_insert_schema_sorted(base, item),
+        forall|k: int| 0 <= k < base.len() ==> (#[trigger] base[k]).is_canonical(),
+        item.is_canonical(),
+    ensures
+        forall|k: int| 0 <= k < fin.len() ==> (#[trigger] fin[k]).is_canonical(),
+{
+    lemma_spec_insert_schema_sorted_contains(base, item);
+    assert forall|k: int| 0 <= k < fin.len() implies (#[trigger] fin[k]).is_canonical() by {
+        let x = fin[k];
+        assert(spec_schema_seq_contains(fin, x));
+        if x != item {
+            let q = choose|q: int| 0 <= q < base.len() && (#[trigger] base[q]) == x;
+            assert(base[q].is_canonical());
+        }
+    };
+}
+
 #[expect(
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
@@ -5276,11 +5436,14 @@ fn insert_schema_sorted_unique(acc: &mut Vec<Schema>, item: Schema, Ghost(kind):
                 #[trigger] old(acc).model()[k],
             ),
         forall|k: int|
+            0 <= k < old(acc).model().len() ==> (#[trigger] old(acc).model()[k]).is_canonical(),
+        forall|k: int|
             0 <= k < old(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] old(acc).model()[k],
                 old(acc).model()[k + 1],
             ),
         spec_branch_child_allowed(kind, item.model()),
+        item.model().is_canonical(),
     ensures
         final(acc).model() == spec_insert_schema_sorted(old(acc).model(), item.model()),
         final(acc).model().len() >= 1,
@@ -5289,6 +5452,8 @@ fn insert_schema_sorted_unique(acc: &mut Vec<Schema>, item: Schema, Ghost(kind):
                 kind,
                 #[trigger] final(acc).model()[k],
             ),
+        forall|k: int|
+            0 <= k < final(acc).model().len() ==> (#[trigger] final(acc).model()[k]).is_canonical(),
         forall|k: int|
             0 <= k < final(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] final(acc).model()[k],
@@ -5306,10 +5471,12 @@ fn insert_schema_sorted_unique(acc: &mut Vec<Schema>, item: Schema, Ghost(kind):
             acc.model() == orig,
             item_m == item.model(),
             spec_branch_child_allowed(kind, item_m),
+            item_m.is_canonical(),
             0 <= pos <= len,
             found_gt ==> (pos < len && spec_schema_lt(item_m, orig[pos as int])),
             forall|k: int|
                 0 <= k < orig.len() ==> spec_branch_child_allowed(kind, #[trigger] orig[k]),
+            forall|k: int| 0 <= k < orig.len() ==> (#[trigger] orig[k]).is_canonical(),
             forall|k: int|
                 0 <= k < orig.len() - 1 ==> spec_schema_lt(#[trigger] orig[k], orig[k + 1]),
             forall|k: int| 0 <= k < pos ==> spec_schema_lt(#[trigger] orig[k], item_m),
@@ -5354,6 +5521,7 @@ fn insert_schema_sorted_unique(acc: &mut Vec<Schema>, item: Schema, Ghost(kind):
         ));
         lemma_insert_at_matches_spec(orig, item_m, pos as int);
         lemma_spec_insert_schema_sorted(orig, item_m, kind);
+        lemma_insert_preserves_canonical(orig, acc.model(), item_m);
     }
 }
 
@@ -5588,6 +5756,8 @@ fn union_push_exec(acc: &mut Vec<Schema>, item: Schema)
                 #[trigger] old(acc).model()[k],
             ),
         forall|k: int|
+            0 <= k < old(acc).model().len() ==> (#[trigger] old(acc).model()[k]).is_canonical(),
+        forall|k: int|
             0 <= k < old(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] old(acc).model()[k],
                 old(acc).model()[k + 1],
@@ -5599,6 +5769,8 @@ fn union_push_exec(acc: &mut Vec<Schema>, item: Schema)
                 BranchKind::Union,
                 #[trigger] final(acc).model()[k],
             ),
+        forall|k: int|
+            0 <= k < final(acc).model().len() ==> (#[trigger] final(acc).model()[k]).is_canonical(),
         forall|k: int|
             0 <= k < final(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] final(acc).model()[k],
@@ -5643,6 +5815,8 @@ fn union_fold_exec(acc: &mut Vec<Schema>, items: Vec<Schema>)
                 #[trigger] old(acc).model()[k],
             ),
         forall|k: int|
+            0 <= k < old(acc).model().len() ==> (#[trigger] old(acc).model()[k]).is_canonical(),
+        forall|k: int|
             0 <= k < old(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] old(acc).model()[k],
                 old(acc).model()[k + 1],
@@ -5654,6 +5828,8 @@ fn union_fold_exec(acc: &mut Vec<Schema>, items: Vec<Schema>)
                 BranchKind::Union,
                 #[trigger] final(acc).model()[k],
             ),
+        forall|k: int|
+            0 <= k < final(acc).model().len() ==> (#[trigger] final(acc).model()[k]).is_canonical(),
         forall|k: int|
             0 <= k < final(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] final(acc).model()[k],
@@ -5684,6 +5860,8 @@ fn union_fold_exec(acc: &mut Vec<Schema>, items: Vec<Schema>)
                     BranchKind::Union,
                     #[trigger] acc.model()[k],
                 ),
+            forall|k: int|
+                0 <= k < acc.model().len() ==> (#[trigger] acc.model()[k]).is_canonical(),
             forall|k: int|
                 0 <= k < acc.model().len() - 1 ==> spec_schema_lt(
                     #[trigger] acc.model()[k],
@@ -5805,6 +5983,7 @@ proof fn lemma_ranges_strictly_ordered(rs: Seq<(char, char)>, i: int, j: int)
     }
 }
 
+#[verifier::spinoff_prover]
 pub(crate) proof fn lemma_spec_ranges_intersect_raw_props(
     a: Seq<(char, char)>,
     b: Seq<(char, char)>,
@@ -6767,35 +6946,14 @@ pub open spec fn spec_fuse_two_schemas(
                 let unique = u1 || u2;
                 match (e1, e2) {
                     (None, None) => {
-                        if len.1 == 0 {
-                            SpecSchemaFuseOutcome::Fused(
-                                SpecSchema::Collection {
-                                    len: (0, 0),
-                                    element: None,
-                                    sorted: false,
-                                    unique: false,
-                                },
-                            )
-                        } else {
-                            SpecSchemaFuseOutcome::Fused(
-                                SpecSchema::Collection { len, element: None, sorted, unique },
-                            )
-                        }
+                        SpecSchemaFuseOutcome::Fused(spec_collection(len, None, sorted, unique))
                     },
                     (Some(el), None) | (None, Some(el)) => {
-                        if len.1 == 0 {
-                            SpecSchemaFuseOutcome::Fused(
-                                SpecSchema::Collection {
-                                    len: (0, 0),
-                                    element: None,
-                                    sorted: false,
-                                    unique: false,
-                                },
-                            )
+                        let fused = spec_collection(len, Some(el), sorted, unique);
+                        if fused == SpecSchema::Empty {
+                            SpecSchemaFuseOutcome::Disjoint
                         } else {
-                            SpecSchemaFuseOutcome::Fused(
-                                SpecSchema::Collection { len, element: Some(el), sorted, unique },
-                            )
+                            SpecSchemaFuseOutcome::Fused(fused)
                         }
                     },
                     (Some(el1), Some(el2)) => {
@@ -6808,37 +6966,16 @@ pub open spec fn spec_fuse_two_schemas(
                         };
                         if el_bound < depth_bound {
                             let fused_el = spec_intersect_pair(*el1, *el2, el_bound);
-                            if fused_el == SpecSchema::Empty {
-                                if LenBound::spec_contains(len, 0) {
-                                    SpecSchemaFuseOutcome::Fused(
-                                        SpecSchema::Collection {
-                                            len: (0, 0),
-                                            element: None,
-                                            sorted: false,
-                                            unique: false,
-                                        },
-                                    )
-                                } else {
-                                    SpecSchemaFuseOutcome::Disjoint
-                                }
-                            } else if len.1 == 0 {
-                                SpecSchemaFuseOutcome::Fused(
-                                    SpecSchema::Collection {
-                                        len: (0, 0),
-                                        element: None,
-                                        sorted: false,
-                                        unique: false,
-                                    },
-                                )
+                            let fused = spec_collection(
+                                len,
+                                Some(Box::new(fused_el)),
+                                sorted,
+                                unique,
+                            );
+                            if fused == SpecSchema::Empty {
+                                SpecSchemaFuseOutcome::Disjoint
                             } else {
-                                SpecSchemaFuseOutcome::Fused(
-                                    SpecSchema::Collection {
-                                        len,
-                                        element: Some(Box::new(fused_el)),
-                                        sorted,
-                                        unique,
-                                    },
-                                )
+                                SpecSchemaFuseOutcome::Fused(fused)
                             }
                         } else {
                             SpecSchemaFuseOutcome::Incompatible
@@ -7256,28 +7393,46 @@ proof fn lemma_spec_fuse_two_schemas_denotes(
             SpecSchema::Collection { len: l2, element: e2, sorted: s2, unique: u2 },
         ) if 0 <= l1.0 <= l1.1 && 0 <= l2.0 <= l2.1 => {
             if let Some(len) = LenBound::spec_intersect(l1, l2) {
-                if let (Some(el1), Some(el2)) = (e1, e2) {
-                    let d1 = spec_collection_depth(*el1);
-                    let d2 = spec_collection_depth(*el2);
-                    let el_bound = if d1 >= d2 {
-                        d1
-                    } else {
-                        d2
-                    };
-                    if el_bound < depth_bound {
-                        let fused_el = spec_intersect_pair(*el1, *el2, el_bound);
-                        if let SpecSchemaValue::Collection(items) = v {
-                            assert forall|i: int| 0 <= i < items.len() implies (fused_el.denotes(
-                                items[i],
-                            ) <==> (el1.denotes(items[i]) && el2.denotes(items[i]))) by {
-                                lemma_spec_intersect_pair_denotes(*el1, *el2, el_bound, items[i]);
-                            };
-                            if fused_el == SpecSchema::Empty && items.len() > 0 {
-                                assert(!fused_el.denotes(items[0]));
-                                assert(!(el1.denotes(items[0]) && el2.denotes(items[0])));
+                let sorted = s1 || s2;
+                let unique = u1 || u2;
+                match (e1, e2) {
+                    (None, None) => {
+                        lemma_spec_collection_denotes(len, None, sorted, unique, v);
+                    },
+                    (Some(el), None) | (None, Some(el)) => {
+                        lemma_spec_collection_denotes(len, Some(el), sorted, unique, v);
+                    },
+                    (Some(el1), Some(el2)) => {
+                        let d1 = spec_collection_depth(*el1);
+                        let d2 = spec_collection_depth(*el2);
+                        let el_bound = if d1 >= d2 {
+                            d1
+                        } else {
+                            d2
+                        };
+                        if el_bound < depth_bound {
+                            let fused_el = spec_intersect_pair(*el1, *el2, el_bound);
+                            lemma_spec_collection_denotes(
+                                len,
+                                Some(Box::new(fused_el)),
+                                sorted,
+                                unique,
+                                v,
+                            );
+                            if let SpecSchemaValue::Collection(items) = v {
+                                assert forall|i: int| 0 <= i < items.len() implies (
+                                fused_el.denotes(items[i]) <==> (el1.denotes(items[i])
+                                    && el2.denotes(items[i]))) by {
+                                    lemma_spec_intersect_pair_denotes(
+                                        *el1,
+                                        *el2,
+                                        el_bound,
+                                        items[i],
+                                    );
+                                };
                             }
                         }
-                    }
+                    },
                 }
             }
         },
@@ -7585,10 +7740,13 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
             SchemaFuseOutcome::Fused(s) => spec_branch_child_allowed(
                 BranchKind::Intersection,
                 s.model(),
-            ) && spec_collection_depth(s.model()) <= depth_bound,
+            ) && s.model().is_canonical() && spec_collection_depth(s.model()) <= depth_bound,
         },
     decreases depth_bound, 0nat,
 {
+    proof {
+        reveal(SpecSchema::is_canonical);
+    }
     match (&a.node, &b.node) {
         (
             SchemaNode::Interval(ScalarInterval::Int(i1)),
@@ -7689,6 +7847,9 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
             SchemaNode::Collection { len: l2, element: e2, sorted: s2, unique: u2 },
         ) => {
             proof {
+                reveal(SpecSchema::is_canonical);
+                use_type_invariant(a);
+                use_type_invariant(b);
                 l1.lemma_wf();
                 l2.lemma_wf();
                 assert(a.model() == (SpecSchema::Collection {
@@ -7752,53 +7913,37 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                         assert(spec_collection_depth(b.model()) == 1 + d2);
                         assert(el_bound < depth_bound);
                     }
-                    let fused_el = intersect_pair_exec(
-                        clone_schema(el1),
-                        clone_schema(el2),
-                        Ghost(el_bound),
-                    );
-                    if fused_el.is_empty() {
-                        if len.contains(0) {
-                            let out = Schema::collection(LenBound::exact(0), None, false, false);
-                            return SchemaFuseOutcome::Fused(out);
-                        }
-                        return SchemaFuseOutcome::Disjoint;
-                    }
-                    Some(fused_el)
+                    Some(intersect_pair_exec(clone_schema(el1), clone_schema(el2), Ghost(el_bound)))
                 },
             };
-            if *len.hi() == 0 {
-                let out = Schema::collection(LenBound::exact(0), None, false, false);
-                proof {
-                    len.lemma_wf();
-                }
-                return SchemaFuseOutcome::Fused(out);
-            }
             let ghost merged_el_m = match &merged_el {
                 Some(el) => Some(Box::new(el.model())),
                 None => None,
             };
             let out = Schema::collection(len, merged_el, sorted, unique);
-            proof {
-                assert(out.model() == (SpecSchema::Collection {
-                    len: len.model(),
-                    element: merged_el_m,
-                    sorted,
-                    unique,
-                }));
-                match &merged_el_m {
-                    Some(fe) => {
-                        assert(spec_collection_depth(out.model()) == 1 + spec_collection_depth(
-                            **fe,
-                        ));
-                    },
-                    None => {
-                        assert(spec_collection_depth(out.model()) == 0);
-                    },
+            if out.is_empty() {
+                SchemaFuseOutcome::Disjoint
+            } else {
+                proof {
+                    use_type_invariant(&out);
+                    len.lemma_wf();
+                    match &merged_el_m {
+                        Some(fe) => {
+                            if len.model().1 == 0 || **fe == SpecSchema::Empty {
+                                assert(spec_collection_depth(out.model()) == 0);
+                            } else {
+                                assert(spec_collection_depth(out.model()) == 1
+                                    + spec_collection_depth(**fe));
+                            }
+                        },
+                        None => {
+                            assert(spec_collection_depth(out.model()) == 0);
+                        },
+                    }
+                    assert(spec_collection_depth(out.model()) <= depth_bound);
                 }
-                assert(spec_collection_depth(out.model()) <= depth_bound);
+                SchemaFuseOutcome::Fused(out)
             }
-            SchemaFuseOutcome::Fused(out)
         },
         _ => SchemaFuseOutcome::Incompatible,
     }
@@ -7820,6 +7965,7 @@ proof fn lemma_remove_at_preserves(
                 BranchKind::Intersection,
                 #[trigger] orig[k],
             ),
+        forall|k: int| 0 <= k < orig.len() ==> (#[trigger] orig[k]).is_canonical(),
         forall|k: int| 0 <= k < orig.len() - 1 ==> spec_schema_lt(#[trigger] orig[k], orig[k + 1]),
         forall|k: int|
             0 <= k < orig.len() ==> spec_collection_depth(#[trigger] orig[k]) <= depth_bound,
@@ -7829,6 +7975,7 @@ proof fn lemma_remove_at_preserves(
                 BranchKind::Intersection,
                 #[trigger] after_rem[k],
             ),
+        forall|k: int| 0 <= k < after_rem.len() ==> (#[trigger] after_rem[k]).is_canonical(),
         forall|k: int|
             0 <= k < after_rem.len() - 1 ==> spec_schema_lt(
                 #[trigger] after_rem[k],
@@ -7841,7 +7988,7 @@ proof fn lemma_remove_at_preserves(
     assert forall|k: int| 0 <= k < after_rem.len() implies (spec_branch_child_allowed(
         BranchKind::Intersection,
         #[trigger] after_rem[k],
-    ) && spec_collection_depth(after_rem[k]) <= depth_bound) by {
+    ) && after_rem[k].is_canonical() && spec_collection_depth(after_rem[k]) <= depth_bound) by {
         if k < j {
             assert(after_rem[k] == orig[k]);
         } else {
@@ -7908,12 +8055,15 @@ fn intersect_push_atomic_exec(
 ) -> (non_empty: bool)
     requires
         spec_branch_child_allowed(BranchKind::Intersection, candidate.model()),
+        candidate.model().is_canonical(),
         spec_collection_depth(candidate.model()) <= depth_bound,
         forall|k: int|
             0 <= k < old(acc).model().len() ==> spec_branch_child_allowed(
                 BranchKind::Intersection,
                 #[trigger] old(acc).model()[k],
             ),
+        forall|k: int|
+            0 <= k < old(acc).model().len() ==> (#[trigger] old(acc).model()[k]).is_canonical(),
         forall|k: int|
             0 <= k < old(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] old(acc).model()[k],
@@ -7937,6 +8087,9 @@ fn intersect_push_atomic_exec(
                     #[trigger] final(acc).model()[k],
                 )
             &&& forall|k: int|
+                0 <= k < final(acc).model().len() ==> (
+                #[trigger] final(acc).model()[k]).is_canonical()
+            &&& forall|k: int|
                 0 <= k < final(acc).model().len() - 1 ==> spec_schema_lt(
                     #[trigger] final(acc).model()[k],
                     final(acc).model()[k + 1],
@@ -7959,6 +8112,7 @@ fn intersect_push_atomic_exec(
             orig == old(acc).model(),
             candidate.model() == item_m,
             spec_branch_child_allowed(BranchKind::Intersection, item_m),
+            item_m.is_canonical(),
             spec_collection_depth(item_m) <= depth_bound,
             0 <= j <= len,
             spec_intersect_push_atomic_scan(orig, item_m, 0, depth_bound)
@@ -7968,6 +8122,7 @@ fn intersect_push_atomic_exec(
                     BranchKind::Intersection,
                     #[trigger] orig[k],
                 ),
+            forall|k: int| 0 <= k < orig.len() ==> (#[trigger] orig[k]).is_canonical(),
             forall|k: int|
                 0 <= k < orig.len() - 1 ==> spec_schema_lt(#[trigger] orig[k], orig[k + 1]),
             forall|k: int|
@@ -8051,6 +8206,8 @@ fn intersect_push_exec(
                 #[trigger] old(acc).model()[k],
             ),
         forall|k: int|
+            0 <= k < old(acc).model().len() ==> (#[trigger] old(acc).model()[k]).is_canonical(),
+        forall|k: int|
             0 <= k < old(acc).model().len() - 1 ==> spec_schema_lt(
                 #[trigger] old(acc).model()[k],
                 old(acc).model()[k + 1],
@@ -8073,6 +8230,9 @@ fn intersect_push_exec(
                     BranchKind::Intersection,
                     #[trigger] final(acc).model()[k],
                 )
+            &&& forall|k: int|
+                0 <= k < final(acc).model().len() ==> (
+                #[trigger] final(acc).model()[k]).is_canonical()
             &&& forall|k: int|
                 0 <= k < final(acc).model().len() - 1 ==> spec_schema_lt(
                     #[trigger] final(acc).model()[k],
@@ -8132,6 +8292,8 @@ fn intersect_push_exec(
                             #[trigger] acc.model()[k],
                         ),
                     forall|k: int|
+                        0 <= k < acc.model().len() ==> (#[trigger] acc.model()[k]).is_canonical(),
+                    forall|k: int|
                         0 <= k < acc.model().len() - 1 ==> spec_schema_lt(
                             #[trigger] acc.model()[k],
                             acc.model()[k + 1],
@@ -8186,6 +8348,8 @@ fn wrap_branches_exec(kind: BranchKind, mut items: Vec<Schema>) -> (out: Schema)
                 #[trigger] items.model()[k],
             ),
         forall|k: int|
+            0 <= k < items.model().len() ==> (#[trigger] items.model()[k]).is_canonical(),
+        forall|k: int|
             0 <= k < items.model().len() - 1 ==> spec_schema_lt(
                 #[trigger] items.model()[k],
                 items.model()[k + 1],
@@ -8201,12 +8365,14 @@ fn wrap_branches_exec(kind: BranchKind, mut items: Vec<Schema>) -> (out: Schema)
     } else {
         let ghost m = items.model();
         proof {
+            reveal(spec_branch_models_canonical);
             let ghost cand = BranchList { kind, items };
             assert(cand.spec_items_model() =~= m);
             assert(spec_branch_models_valid(kind, cand.spec_items_model()));
         }
         let bl = BranchList { kind, items };
         proof {
+            reveal(SpecSchema::is_canonical);
             assert(bl.spec_items_model() =~= m);
         }
         match kind {
@@ -8300,14 +8466,23 @@ impl Schema {
     }
 
     /// Type invariant ensuring `Union`/`Intersection` tags agree with their
-    /// inner `BranchList::spec_kind()`.
+    /// inner `BranchList::spec_kind()` and that every `Schema` tree satisfies
+    /// [`SpecSchema::is_canonical`] (`I_repr = ∅`).
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
-        match self.node {
+        (match self.node {
             SchemaNode::Union(bl) => bl.spec_kind() == BranchKind::Union,
             SchemaNode::Intersection(bl) => bl.spec_kind() == BranchKind::Intersection,
             _ => true,
-        }
+        }) && self.spec_model().is_canonical()
+    }
+
+    /// Expose the carried canonicality invariant in Verus proof mode.
+    pub proof fn lemma_canonical(tracked &self)
+        ensures
+            self.model().is_canonical(),
+    {
+        use_type_invariant(self);
     }
 
     /// Construct the explicit canonical empty schema (`∅`, `VS-SELF-02`).
@@ -8318,6 +8493,9 @@ impl Schema {
             s.model() == SpecSchema::Empty,
             forall|v: SpecSchemaValue| !s.model().denotes(v),
     {
+        proof {
+            reveal(SpecSchema::is_canonical);
+        }
         Self { node: SchemaNode::Empty }
     }
 
@@ -8339,6 +8517,9 @@ impl Schema {
         ensures
             s.model() == SpecSchema::Interval(interval.model()),
     {
+        proof {
+            reveal(SpecSchema::is_canonical);
+        }
         Self { node: SchemaNode::Interval(interval) }
     }
 
@@ -8463,6 +8644,9 @@ impl Schema {
                 first: first.model(),
             }),
     {
+        proof {
+            reveal(SpecSchema::is_canonical);
+        }
         Self { node: SchemaNode::Str { len, unit, alphabet, first } }
     }
 
@@ -8476,6 +8660,9 @@ impl Schema {
         ensures
             s.model() == SpecSchema::Regex(pattern@),
     {
+        proof {
+            reveal(SpecSchema::is_canonical);
+        }
         Self { node: SchemaNode::Regex(pattern) }
     }
 
@@ -8486,6 +8673,9 @@ impl Schema {
         ensures
             s.model() == SpecSchema::Enumerated(labels.model()),
     {
+        proof {
+            reveal(SpecSchema::is_canonical);
+        }
         Self { node: SchemaNode::Enumerated(labels) }
     }
 
@@ -8540,9 +8730,14 @@ impl Schema {
         }
     }
 
-    /// Construct a homogeneous collection schema.
+    /// Construct a canonical homogeneous collection schema.
+    ///
+    /// - Collapses zero-upper-bound collections (`*len.hi() == 0`) to the
+    ///   canonical empty-collection singleton `{[]}` (`len: 0..=0,
+    ///   element: None, sorted: false, unique: false`).
+    /// - Collapses uninhabited element schemas (`element == Some(Empty)`) to
+    ///   `{[]}` when `len.contains(0)`, or to `Schema::Empty` otherwise.
     #[expect(
-        clippy::manual_map,
         clippy::option_if_let_else,
         reason = "Verus model proof uses explicit Option match rather than closure combinator"
     )]
@@ -8550,38 +8745,131 @@ impl Schema {
     #[must_use]
     pub fn collection(len: LenBound, element: Option<Self>, sorted: bool, unique: bool) -> (s: Self)
         ensures
-            s.model() == (SpecSchema::Collection {
-                len: len.model(),
-                element: match element {
+            s.model() == spec_collection(
+                len.model(),
+                match element {
                     Some(el) => Some(Box::new(el.model())),
                     None => None,
                 },
                 sorted,
                 unique,
-            }),
+            ),
+            forall|v: SpecSchemaValue| #[trigger]
+                s.model().denotes(v) <==> (SpecSchema::Collection {
+                    len: len.model(),
+                    element: match element {
+                        Some(el) => Some(Box::new(el.model())),
+                        None => None,
+                    },
+                    sorted,
+                    unique,
+                }).denotes(v),
     {
         let ghost expected_el = match &element {
             Some(el) => Some(Box::new(el.spec_model())),
             None => None,
         };
-        let boxed = match element {
-            Some(el) => Some(Box::new(el)),
-            None => None,
+        let lo = *len.lo();
+        let hi = *len.hi();
+        proof {
+            reveal(SpecSchema::is_canonical);
+            len.lemma_wf();
+            assert(0 <= lo as int);
+            assert(len.model() == (lo as int, hi as int));
+            assert(spec_opt_box_schema_model(None) == None::<Box<SpecSchema>>);
+        }
+        let out = if hi == 0 {
+            let zero = LenBound::exact(0);
+            Self {
+                node: SchemaNode::Collection {
+                    len: zero,
+                    element: None,
+                    sorted: false,
+                    unique: false,
+                },
+            }
+        } else {
+            match element {
+                Some(el) => {
+                    proof {
+                        use_type_invariant(&el);
+                    }
+                    if el.is_empty() {
+                        if lo == 0 {
+                            let zero = LenBound::exact(0);
+                            Self {
+                                node: SchemaNode::Collection {
+                                    len: zero,
+                                    element: None,
+                                    sorted: false,
+                                    unique: false,
+                                },
+                            }
+                        } else {
+                            Self::empty()
+                        }
+                    } else {
+                        let boxed = Some(Box::new(el));
+                        proof {
+                            assert(spec_opt_box_schema_model(boxed) == expected_el);
+                        }
+                        Self {
+                            node: SchemaNode::Collection { len, element: boxed, sorted, unique },
+                        }
+                    }
+                },
+                None => Self {
+                    node: SchemaNode::Collection { len, element: None, sorted, unique },
+                },
+            }
         };
         proof {
-            assert(spec_opt_box_schema_model(boxed) == expected_el);
+            assert forall|v: SpecSchemaValue|
+                out.model().denotes(v) <==> (SpecSchema::Collection {
+                    len: len.model(),
+                    element: expected_el,
+                    sorted,
+                    unique,
+                }).denotes(v) by {
+                lemma_spec_collection_denotes(len.model(), expected_el, sorted, unique, v);
+            };
         }
-        Self { node: SchemaNode::Collection { len, element: boxed, sorted, unique } }
+        out
     }
 
-    /// Construct a canonicalised schema recording `morphism` over `inner`.
+    /// Construct a canonicalised schema recording `morphism` over `inner`,
+    /// collapsing an uninhabited `inner` (`Schema::Empty`) to `Schema::Empty`.
     #[inline]
     #[must_use]
     pub fn canonicalized(morphism: Morphism, inner: Self) -> (s: Self)
         ensures
-            s.model() == (SpecSchema::Canonicalized { morphism, inner: Box::new(inner.model()) }),
+            s.model() == spec_canonicalized(morphism, inner.model()),
+            forall|v: SpecSchemaValue| #[trigger]
+                s.model().denotes(v) <==> (SpecSchema::Canonicalized {
+                    morphism,
+                    inner: Box::new(inner.model()),
+                }).denotes(v),
     {
-        Self { node: SchemaNode::Canonicalized { morphism, inner: Box::new(inner) } }
+        let ghost inner_m = inner.model();
+        proof {
+            reveal(SpecSchema::is_canonical);
+            use_type_invariant(&inner);
+        }
+        let out = if inner.is_empty() {
+            Self::empty()
+        } else {
+            Self { node: SchemaNode::Canonicalized { morphism, inner: Box::new(inner) } }
+        };
+        proof {
+            assert forall|v: SpecSchemaValue|
+                out.model().denotes(v) <==> (SpecSchema::Canonicalized {
+                    morphism,
+                    inner: Box::new(inner_m),
+                }).denotes(v) by {
+                lemma_spec_canonicalized_denotes(morphism, inner_m, v);
+            };
+        }
+        out
     }
 
     /// Construct a canonical `Union` directly from an already-valid branch
@@ -8600,7 +8888,14 @@ impl Schema {
             },
     {
         match BranchList::try_new(BranchKind::Union, items) {
-            Ok(bl) => Ok(Self { node: SchemaNode::Union(bl) }),
+            Ok(bl) => {
+                proof {
+                    reveal(SpecSchema::is_canonical);
+                    reveal(spec_branch_models_canonical);
+                    use_type_invariant(&bl);
+                }
+                Ok(Self { node: SchemaNode::Union(bl) })
+            },
             Err(err) => Err(err),
         }
     }
@@ -8622,7 +8917,14 @@ impl Schema {
             },
     {
         match BranchList::try_new(BranchKind::Intersection, items) {
-            Ok(bl) => Ok(Self { node: SchemaNode::Intersection(bl) }),
+            Ok(bl) => {
+                proof {
+                    reveal(SpecSchema::is_canonical);
+                    reveal(spec_branch_models_canonical);
+                    use_type_invariant(&bl);
+                }
+                Ok(Self { node: SchemaNode::Intersection(bl) })
+            },
             Err(err) => Err(err),
         }
     }
@@ -9961,6 +10263,81 @@ fn witness_recursive_branch_list_and_decimal_scale() -> (out: (Schema, Result<Sc
     (u, dec)
 }
 
+/// Proof witness: `spec_collection`, `spec_canonicalized`, and
+/// `spec_fuse_two_schemas` collapse zero-max collections and uninhabited
+/// `Collection`/`Canonicalized` nodes canonically, preserving associativity on
+/// `LenItems<1, 5> ∩ AllItems<EqualTo<0>> ∩ AllItems<EqualTo<1>>`.
+proof fn witness_canonical_collection_and_canonicalized() {
+    reveal(SpecSchema::is_canonical);
+    let empty_coll = SpecSchema::Collection {
+        len: (0, 0),
+        element: None,
+        sorted: false,
+        unique: false,
+    };
+    assert(empty_coll.is_canonical());
+    assert(spec_collection((0, 5), Some(Box::new(SpecSchema::Empty)), true, true) == empty_coll);
+    assert(spec_collection((1, 5), Some(Box::new(SpecSchema::Empty)), false, false)
+        == SpecSchema::Empty);
+    assert(spec_collection((0, 0), Some(Box::new(SpecSchema::Regex(seq!['a']))), true, true)
+        == empty_coll);
+    assert(spec_canonicalized(Morphism::Trim, SpecSchema::Empty) == SpecSchema::Empty);
+
+    // Even on a raw non-canonical `Collection { element: Some(Empty) }` spec
+    // value, `spec_fuse_two_schemas`'s `(Some(el), None) | (None, Some(el))`
+    // arm collapses uninhabited elements to `Disjoint` or canonical `{[]}`.
+    let raw_uninhabited = SpecSchema::Collection {
+        len: (0, 5),
+        element: Some(Box::new(SpecSchema::Empty)),
+        sorted: false,
+        unique: false,
+    };
+    let len_1_5 = SpecSchema::Collection {
+        len: (1, 5),
+        element: None,
+        sorted: false,
+        unique: false,
+    };
+    let len_0_5 = SpecSchema::Collection {
+        len: (0, 5),
+        element: None,
+        sorted: false,
+        unique: false,
+    };
+    assert(spec_fuse_two_schemas(len_1_5, raw_uninhabited, 2) == SpecSchemaFuseOutcome::Disjoint);
+    assert(spec_fuse_two_schemas(raw_uninhabited, len_1_5, 2) == SpecSchemaFuseOutcome::Disjoint);
+    assert(spec_fuse_two_schemas(len_0_5, raw_uninhabited, 2) == SpecSchemaFuseOutcome::Fused(
+        empty_coll,
+    ));
+
+    // Associativity witness for F-03:
+    // `(LenItems<1, 5> ∩ AllItems<EqualTo<0>>) ∩ AllItems<EqualTo<1>>`
+    // equals `LenItems<1, 5> ∩ (AllItems<EqualTo<0>> ∩ AllItems<EqualTo<1>>)` == `Empty`.
+    let eq0 = SpecSchema::Interval(
+        SpecScalarInterval::Int(
+            SpecIntInterval { kind: IntScalarKind::Integer, lo: Some(0), hi: Some(0) },
+        ),
+    );
+    let eq1 = SpecSchema::Interval(
+        SpecScalarInterval::Int(
+            SpecIntInterval { kind: IntScalarKind::Integer, lo: Some(1), hi: Some(1) },
+        ),
+    );
+    let all_eq0 = spec_collection((0, usize::MAX as int), Some(Box::new(eq0)), false, false);
+    let all_eq1 = spec_collection((0, usize::MAX as int), Some(Box::new(eq1)), false, false);
+    reveal(spec_fuse_int_intervals);
+    assert(spec_fuse_int_intervals(
+        SpecIntInterval { kind: IntScalarKind::Integer, lo: Some(0), hi: Some(0) },
+        SpecIntInterval { kind: IntScalarKind::Integer, lo: Some(1), hi: Some(1) },
+    ) == SpecIntFuseOutcome::Disjoint);
+    assert(spec_schema_intersect(eq0, eq1) == SpecSchema::Empty);
+    assert(spec_schema_intersect(all_eq0, all_eq1) == empty_coll);
+    assert(spec_schema_intersect(len_1_5, spec_schema_intersect(all_eq0, all_eq1))
+        == SpecSchema::Empty);
+    assert(spec_schema_intersect(spec_schema_intersect(len_1_5, all_eq0), all_eq1)
+        == SpecSchema::Empty);
+}
+
 } // verus!
 #[cfg(test)]
 mod tests {
@@ -11049,10 +11426,88 @@ mod tests {
         );
         assert_eq!(
             Schema::intersect(
-                Schema::collection(lb(0, 0), Some(e_low), true, true),
+                Schema::collection(lb(0, 0), Some(e_low.clone()), true, true),
                 Schema::collection(lb(0, 5), None, false, false),
             ),
             empty_coll
+        );
+        assert_eq!(
+            Schema::intersect(
+                Schema::collection(lb(0, 5), Some(e_low), true, true),
+                Schema::collection(lb(0, 0), None, false, false),
+            ),
+            empty_coll
+        );
+    }
+
+    #[test]
+    fn schema_collection_and_canonicalized_canonical_empty_cases() {
+        let within_1_5 =
+            Schema::try_interval(IntScalarKind::Integer, Some(1), Some(5)).expect("ok");
+        let empty_coll = Schema::collection(LenBound::exact(0), None, false, false);
+        assert_eq!(
+            empty_coll.view(),
+            SchemaView::Collection {
+                len: LenBound::exact(0),
+                element: None,
+                sorted: false,
+                unique: false,
+            }
+        );
+
+        let zero_to_five_empty_el = Schema::collection(lb(0, 5), Some(Schema::empty()), true, true);
+        assert_eq!(zero_to_five_empty_el, empty_coll);
+        assert!(!zero_to_five_empty_el.is_empty());
+        assert_eq!(
+            zero_to_five_empty_el.view(),
+            SchemaView::Collection {
+                len: LenBound::exact(0),
+                element: None,
+                sorted: false,
+                unique: false,
+            }
+        );
+
+        let one_to_five_empty_el =
+            Schema::collection(lb(1, 5), Some(Schema::empty()), false, false);
+        assert_eq!(one_to_five_empty_el, Schema::empty());
+        assert!(one_to_five_empty_el.is_empty());
+
+        let exact_zero_with_el =
+            Schema::collection(LenBound::exact(0), Some(within_1_5), true, true);
+        assert_eq!(exact_zero_with_el, empty_coll);
+        assert_eq!(
+            exact_zero_with_el.view(),
+            SchemaView::Collection {
+                len: LenBound::exact(0),
+                element: None,
+                sorted: false,
+                unique: false,
+            }
+        );
+
+        let exact_zero_no_el = Schema::collection(LenBound::exact(0), None, true, true);
+        assert_eq!(exact_zero_no_el, empty_coll);
+        assert_eq!(
+            exact_zero_no_el.view(),
+            SchemaView::Collection {
+                len: LenBound::exact(0),
+                element: None,
+                sorted: false,
+                unique: false,
+            }
+        );
+
+        let canon_trim_empty = Schema::canonicalized(Morphism::Trim, Schema::empty());
+        assert_eq!(canon_trim_empty, Schema::empty());
+        assert!(canon_trim_empty.is_empty());
+        assert_eq!(
+            Schema::canonicalized(Morphism::AsciiLowercase, Schema::empty()),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::canonicalized(Morphism::AsciiUppercase, Schema::empty()),
+            Schema::empty()
         );
     }
 
