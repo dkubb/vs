@@ -945,10 +945,14 @@ tasks:
 - id: DM-12
   title: Third independent data-modelling (2026-12-v5) re-audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v5) to re-audit vs after FIX-08..FIX-11 land and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - DM-11
+  git_branch: dkubb/audit/dm-12-third-reaudit
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/DM-12
+  git_base_revision: 48949ac202f7cb171043e931128488ac84d883fc
+  git_head_revision: 48949ac202f7cb171043e931128488ac84d883fc
 - id: DM-13
   title: 'Push verified main to Draft PR #1 and present DM-12 re-audit report to owner'
   description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) and present DM-12 audit findings to owner for review.'
