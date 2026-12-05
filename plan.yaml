@@ -1001,7 +1001,7 @@ tasks:
 - id: DM-15
   title: Fourth independent data-modelling (2026-12-v6) re-audit of vs and full offline gate confirmation
   description: Spawn a fresh read-only Audit-mode subagent loading /Users/dkubb/workspace/dkubb/skills-data-modelling/skills/data-modelling/SKILL.md (2026-12-v6) to verify T-01..T-05 closure, audit vs adversarially, and confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) exit 0.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-14
