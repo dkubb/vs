@@ -2734,6 +2734,7 @@ macro_rules! refinement {
             attrs = $eattrs,
             vis = $evis,
             spec_vis = $espec_vis,
+            name = [$name],
             error = [$error],
             source = [$source],
             inner = [$inner],
@@ -2743,6 +2744,7 @@ macro_rules! refinement {
             displays = [],
             spec_arms = [],
             total_arms = [],
+            wire_arms = [],
             body = [$($ebody)+],
         }
 
@@ -2807,8 +2809,6 @@ macro_rules! refinement {
             error_ty = [$error],
             flag = $try_from_str,
         }
-
-        $crate::__vs_emit_serde!(refinement $name, $inner, $($rule)+, $error);
     };
 
     // Error-block form + `const try_new` is rejected (use simple form for `const try_new`).
@@ -3278,6 +3278,7 @@ macro_rules! refinement {
         attrs = [$(#[$eattr:meta])*],
         vis = [$($evis:tt)*],
         spec_vis = [$($espec_vis:tt)*],
+        name = [$name:ident],
         error = [$error:ident],
         source = [$source:ty],
         inner = [$inner:ty],
@@ -3287,6 +3288,7 @@ macro_rules! refinement {
         displays = [$($displays:tt)*],
         spec_arms = [$($spec_arms:tt)*],
         total_arms = [$($total_arms:tt)*],
+        wire_arms = [$($wire_arms:tt)*],
         body = [unreachable $($res_toks:tt)+],
     ) => {
         $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($res_toks)+], }
@@ -3295,6 +3297,7 @@ macro_rules! refinement {
             attrs = [$(#[$eattr])*],
             vis = [$($evis)*],
             spec_vis = [$($espec_vis)*],
+            name = [$name],
             error = [$error],
             source = [$source],
             inner = [$inner],
@@ -3303,6 +3306,7 @@ macro_rules! refinement {
             variants = [$($variants)*],
             displays = [$($displays)*],
             spec_arms = [$($spec_arms)*],
+            wire_arms = [$($wire_arms)*],
             residual_toks = [$($res_toks)+],
         }
     };
@@ -3313,6 +3317,7 @@ macro_rules! refinement {
         attrs = [$(#[$eattr:meta])*],
         vis = [$($evis:tt)*],
         spec_vis = [$($espec_vis:tt)*],
+        name = [$name:ident],
         error = [$error:ident],
         source = [$source:ty],
         inner = [$inner:ty],
@@ -3322,6 +3327,7 @@ macro_rules! refinement {
         displays = [$($displays:tt)*],
         spec_arms = [$($spec_arms:tt)*],
         total_arms = [$($total_arms:tt)*],
+        wire_arms = [$($wire_arms:tt)*],
         body = [],
     ) => {
         $crate::refinement! {
@@ -3329,6 +3335,7 @@ macro_rules! refinement {
             attrs = [$(#[$eattr])*],
             vis = [$($evis)*],
             spec_vis = [$($espec_vis)*],
+            name = [$name],
             error = [$error],
             source = [$source],
             inner = [$inner],
@@ -3347,6 +3354,7 @@ macro_rules! refinement {
         attrs = [$(#[$eattr:meta])*],
         vis = [$($evis:tt)*],
         spec_vis = [$($espec_vis:tt)*],
+        name = [$name:ident],
         error = [$error:ident],
         source = [$source:ty],
         inner = [$inner:ty],
@@ -3356,6 +3364,7 @@ macro_rules! refinement {
         displays = [$($displays:tt)*],
         spec_arms = [$($spec_arms:tt)*],
         total_arms = [$($total_arms:tt)*],
+        wire_arms = [$($wire_arms:tt)*],
         body = [
             $(#[$vattr:meta])*
             $pat:pat => $variant:ident $({
@@ -3369,6 +3378,7 @@ macro_rules! refinement {
             attrs = [$(#[$eattr])*],
             vis = [$($evis)*],
             spec_vis = [$($espec_vis)*],
+            name = [$name],
             error = [$error],
             source = [$source],
             inner = [$inner],
@@ -3391,6 +3401,12 @@ macro_rules! refinement {
                 $($total_arms)*
                 $pat => Self::$variant $({ $($field),+ })?,
             ],
+            wire_arms = [
+                $($wire_arms)*
+                $pat => $crate::boundary::serde::MappedWireError::Mapped(
+                    $error::$variant $({ $($field),+ })?,
+                ),
+            ],
             body = [$($($rest)*)?],
         }
     };
@@ -3402,6 +3418,7 @@ macro_rules! refinement {
         attrs = [$(#[$eattr:meta])*],
         vis = [$($evis:tt)*],
         spec_vis = [$($espec_vis:tt)*],
+        name = [$name:ident],
         error = [$error:ident],
         source = [$source:ty],
         inner = [$inner:ty],
@@ -3410,6 +3427,7 @@ macro_rules! refinement {
         variants = [$($variants:tt)*],
         displays = [$($displays:tt)*],
         spec_arms = [$($spec_arms:tt)*],
+        wire_arms = [$($wire_arms:tt)*],
         residual_toks = [$residual:pat $(,)?],
     ) => {
         $crate::__vstd::prelude::verus! {
@@ -3483,6 +3501,17 @@ macro_rules! refinement {
         }
 
         impl ::core::error::Error for $error {}
+
+        $crate::__vs_emit_serde!(
+            refinement_error_partial
+            $name,
+            $inner,
+            $($rule)+,
+            $source,
+            $error,
+            [$($wire_arms)*],
+            [$residual],
+        );
     };
 
     // Partial `VerifiedErrorMapper` impl: `open` when error enum is `pub`,
@@ -3586,6 +3615,7 @@ macro_rules! refinement {
         attrs = [$(#[$eattr:meta])*],
         vis = [$($evis:tt)*],
         spec_vis = [$($espec_vis:tt)*],
+        name = [$name:ident],
         error = [$error:ident],
         source = [$source:ty],
         inner = [$inner:ty],
@@ -3665,6 +3695,14 @@ macro_rules! refinement {
         }
 
         impl ::core::error::Error for $error {}
+
+        $crate::__vs_emit_serde!(
+            refinement_error_total
+            $name,
+            $inner,
+            $($rule)+,
+            $error,
+        );
     };
 
     // Total `VerifiedErrorMapper` impl: `open` when error enum is `pub`,

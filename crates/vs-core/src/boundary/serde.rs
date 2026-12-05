@@ -33,7 +33,9 @@ use crate::primitive::collection::{
 };
 use crate::primitive::duration::{DurationAtLeast, DurationAtMost, DurationInRange};
 use crate::primitive::index::IndexBelow;
-use crate::primitive::map::{AllKeys, AllMap, AllValues, LenEntries, MapError, VerifiedBTreeKey};
+use crate::primitive::map::{
+    AllKeys, AllMap, AllValues, LenEntries, MapError, MapLenLift, VerifiedBTreeKey,
+};
 use crate::primitive::net::{HostPort, NonLoopback, NonMulticast, NonUnspecified};
 use crate::primitive::numeric::{
     AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Not, Numeric, NumericError, Within, Xor,
@@ -87,6 +89,58 @@ pub trait DeserializeRule<'de, T: StableModel>: Rule<T> {
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<T, Self>, D::Error>
     where
         D: serde::Deserializer<'de>;
+
+    /// Deserialize a [`Refined<T, Self>`] from `deserializer`, passing every
+    /// rule rejection through `map_err` before rendering via
+    /// `serde::de::Error::custom` (`ARC-L4-01`, `VS-CORE-06`, `VS-CORE-07`).
+    ///
+    /// Streaming rules ([`LenItems`], [`LenEntries`], and `HttpUrl`)
+    /// and streaming-forwarding combinators ([`And`], [`All`], [`LiftErr`],
+    /// [`AndLift`], [`AllLift`], and `LenEntries`-leading [`AllMap`]) override
+    /// this hook so error-mapping domain wrappers (such as `refinement!` with
+    /// an `error` block) retain full streaming denial-of-service protection
+    /// while surfacing mapped domain errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` when wire decoding fails or when rule rejection
+    /// occurs (rendered via `serde::de::Error::custom(map_err(err))`).
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<T, Self>, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        parse_then_refine_with_err(deserializer, map_err)
+    }
+}
+
+/// Deserialize raw `T`, narrow via [`Refined::try_new`], and map rejections
+/// through `map_err` (`ARC-L4-01`, `VS-CORE-06`).
+///
+/// # Errors
+///
+/// Returns `D::Error` when `T::deserialize` fails, or renders `map_err(err)`
+/// through `serde::de::Error::custom` when `R::refine` rejects the value.
+#[inline]
+pub fn parse_then_refine_with_err<'de, T, R, D, E, F>(
+    deserializer: D,
+    mut map_err: F,
+) -> Result<Refined<T, R>, D::Error>
+where
+    T: StableModel + serde::Deserialize<'de>,
+    R: Rule<T>,
+    D: serde::Deserializer<'de>,
+    E: Display,
+    F: FnMut(R::Error) -> E,
+{
+    let raw = T::deserialize(deserializer)?;
+    Refined::<T, R>::try_new(raw).map_err(|err| serde::de::Error::custom(map_err(err)))
 }
 
 /// Default [`DeserializeRule`] body: deserialize raw `T`, then narrow via
@@ -104,8 +158,32 @@ where
     R::Error: Display,
     D: serde::Deserializer<'de>,
 {
-    let raw = T::deserialize(deserializer)?;
-    Refined::<T, R>::try_new(raw).map_err(serde::de::Error::custom)
+    parse_then_refine_with_err(deserializer, core::convert::identity)
+}
+
+/// Display adapter choosing between a mapped flat domain error and the
+/// underlying rule error on wire-only rejections (`ARC-L4-01`, `VS-VERUS-05`).
+///
+/// Used by `refinement!` partial `error` blocks so pre-parse wire rejections
+/// that `Rule::refine` over an already-parsed carrier can never produce (for
+/// example, `HttpUrlError::Parse` when marked `unreachable` on `HttpUrl`)
+/// surface the underlying source error instead of panicking.
+pub enum MappedWireError<E, S> {
+    /// Rejection mapped cleanly into the flat domain error enum.
+    Mapped(E),
+    /// Wire-only pre-parse rejection falling outside `Rule::refine`'s
+    /// reachable variants.
+    Source(S),
+}
+
+impl<E: Display, S: Display> Display for MappedWireError<E, S> {
+    #[inline]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mapped(err) => Display::fmt(err, f),
+            Self::Source(err) => Display::fmt(err, f),
+        }
+    }
 }
 
 // ─── Transparent `Refined<T, R>` & `Opaque<T>` serde impls ───────────────────
@@ -440,12 +518,17 @@ where
 
 // ─── Layer 1 collection rules (streaming `LenItems` via `StreamingSeqBound`) ─
 
-struct LenItemsSeqVisitor<T, const MIN: usize, const MAX: usize>(PhantomData<fn() -> T>);
+struct LenItemsSeqVisitor<T, F, const MIN: usize, const MAX: usize> {
+    map_err: F,
+    _marker: PhantomData<fn() -> T>,
+}
 
-impl<'de, T, const MIN: usize, const MAX: usize> serde::de::Visitor<'de>
-    for LenItemsSeqVisitor<T, MIN, MAX>
+impl<'de, T, E, F, const MIN: usize, const MAX: usize> serde::de::Visitor<'de>
+    for LenItemsSeqVisitor<T, F, MIN, MAX>
 where
     T: StableModel + serde::Deserialize<'de>,
+    E: Display,
+    F: FnMut(CollectionError<Infallible>) -> E,
 {
     type Value = Refined<Vec<T>, LenItems<MIN, MAX>>;
 
@@ -453,7 +536,7 @@ where
         formatter.write_str("a sequence")
     }
 
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<A>(mut self, mut seq: A) -> Result<Self::Value, A::Error>
     where
         A: serde::de::SeqAccess<'de>,
     {
@@ -475,14 +558,15 @@ where
                         let err: CollectionError<Infallible> = CollectionError::LenOutOfRange {
                             actual: saturating_inc_usize(MAX),
                         };
-                        return Err(serde::de::Error::custom(err));
+                        return Err(serde::de::Error::custom((self.map_err)(err)));
                     }
                     break;
                 }
             }
         }
 
-        Refined::<Vec<T>, LenItems<MIN, MAX>>::try_new(items).map_err(serde::de::Error::custom)
+        Refined::<Vec<T>, LenItems<MIN, MAX>>::try_new(items)
+            .map_err(|err| serde::de::Error::custom((self.map_err)(err)))
     }
 }
 
@@ -495,9 +579,26 @@ where
     where
         D: serde::Deserializer<'de>,
     {
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<Vec<T>, Self>, D::Error>
+    where
+        Vec<T>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
         // Force `BoundOrderGate<MIN, MAX>` before reading any wire tokens.
         let _gate = StreamingSeqBound::<MIN, MAX>::new();
-        deserializer.deserialize_seq(LenItemsSeqVisitor::<T, MIN, MAX>(PhantomData))
+        deserializer.deserialize_seq(LenItemsSeqVisitor::<T, F, MIN, MAX> {
+            map_err,
+            _marker: PhantomData,
+        })
     }
 }
 
@@ -589,13 +690,18 @@ where
 
 // ─── Layer 1 map rules (streaming `LenEntries` via `StreamingMapBound`) ──────
 
-struct LenEntriesMapVisitor<K, V, const MIN: usize, const MAX: usize>(PhantomData<fn() -> (K, V)>);
+struct LenEntriesMapVisitor<K, V, F, const MIN: usize, const MAX: usize> {
+    map_err: F,
+    _marker: PhantomData<fn() -> (K, V)>,
+}
 
-impl<'de, K, V, const MIN: usize, const MAX: usize> serde::de::Visitor<'de>
-    for LenEntriesMapVisitor<K, V, MIN, MAX>
+impl<'de, K, V, E, F, const MIN: usize, const MAX: usize> serde::de::Visitor<'de>
+    for LenEntriesMapVisitor<K, V, F, MIN, MAX>
 where
     K: VerifiedBTreeKey + VerifiedClone + serde::Deserialize<'de>,
     V: StableModel + serde::Deserialize<'de>,
+    E: Display,
+    F: FnMut(MapError<Infallible, Infallible>) -> E,
 {
     type Value = Refined<BTreeMap<K, V>, LenEntries<MIN, MAX>>;
 
@@ -603,7 +709,7 @@ where
         formatter.write_str("a map")
     }
 
-    fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
+    fn visit_map<A>(mut self, mut access: A) -> Result<Self::Value, A::Error>
     where
         A: serde::de::MapAccess<'de>,
     {
@@ -623,13 +729,13 @@ where
                     let err: MapError<Infallible, Infallible> = MapError::LenOutOfRange {
                         actual: saturating_inc_usize(MAX),
                     };
-                    return Err(serde::de::Error::custom(err));
+                    return Err(serde::de::Error::custom((self.map_err)(err)));
                 }
             }
         }
 
         Refined::<BTreeMap<K, V>, LenEntries<MIN, MAX>>::try_new(entries)
-            .map_err(serde::de::Error::custom)
+            .map_err(|err| serde::de::Error::custom((self.map_err)(err)))
     }
 }
 
@@ -644,9 +750,26 @@ where
     where
         D: serde::Deserializer<'de>,
     {
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<BTreeMap<K, V>, Self>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
         // Force `BoundOrderGate<MIN, MAX>` before reading any wire tokens.
         let _gate = StreamingMapBound::<K, MIN, MAX>::new();
-        deserializer.deserialize_map(LenEntriesMapVisitor::<K, V, MIN, MAX>(PhantomData))
+        deserializer.deserialize_map(LenEntriesMapVisitor::<K, V, F, MIN, MAX> {
+            map_err,
+            _marker: PhantomData,
+        })
     }
 }
 
@@ -697,8 +820,24 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let left = LenEntries::<MIN, MAX>::deserialize_refined(deserializer)?;
-        Self::refine_after_len(left).map_err(serde::de::Error::custom)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        mut map_err: F,
+    ) -> Result<Refined<BTreeMap<K, V>, Self>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        let left = LenEntries::<MIN, MAX>::deserialize_refined_with_err(deserializer, |err| {
+            map_err(MapLenLift::lift(err))
+        })?;
+        Self::refine_after_len(left).map_err(|err| serde::de::Error::custom(map_err(err)))
     }
 }
 
@@ -715,8 +854,24 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let left = LenEntries::<MIN, MAX>::deserialize_refined(deserializer)?;
-        Self::refine_after_len(left).map_err(serde::de::Error::custom)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        mut map_err: F,
+    ) -> Result<Refined<BTreeMap<K, V>, Self>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        let left = LenEntries::<MIN, MAX>::deserialize_refined_with_err(deserializer, |err| {
+            map_err(MapLenLift::lift(err))
+        })?;
+        Self::refine_after_len(left).map_err(|err| serde::de::Error::custom(map_err(err)))
     }
 }
 
@@ -733,8 +888,24 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let left = LenEntries::<MIN, MAX>::deserialize_refined(deserializer)?;
-        Self::refine_after_len(left).map_err(serde::de::Error::custom)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        mut map_err: F,
+    ) -> Result<Refined<BTreeMap<K, V>, Self>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        let left = LenEntries::<MIN, MAX>::deserialize_refined_with_err(deserializer, |err| {
+            map_err(MapLenLift::lift(err))
+        })?;
+        Self::refine_after_len(left).map_err(|err| serde::de::Error::custom(map_err(err)))
     }
 }
 
@@ -867,6 +1038,21 @@ where
         let left = A::deserialize_refined(deserializer)?;
         Self::refine_after_first(left).map_err(serde::de::Error::custom)
     }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, Out, F>(
+        deserializer: D,
+        mut map_err: F,
+    ) -> Result<Refined<T, Self>, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        let left = A::deserialize_refined_with_err(deserializer, &mut map_err)?;
+        Self::refine_after_first(left).map_err(|err| serde::de::Error::custom(map_err(err)))
+    }
 }
 
 impl<'de, T, E, R, L> DeserializeRule<'de, T> for LiftErr<R, L, E>
@@ -882,6 +1068,21 @@ where
         D: serde::Deserializer<'de>,
     {
         let inner = R::deserialize_refined(deserializer)?;
+        Ok(Self::from_inner_refined(inner))
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, Out, F>(
+        deserializer: D,
+        mut map_err: F,
+    ) -> Result<Refined<T, Self>, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        let inner = R::deserialize_refined_with_err(deserializer, |err| map_err(L::lift(err)))?;
         Ok(Self::from_inner_refined(inner))
     }
 }
@@ -902,6 +1103,21 @@ where
     {
         let left = A::deserialize_refined(deserializer)?;
         Self::refine_after_first(left).map_err(serde::de::Error::custom)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, Out, F>(
+        deserializer: D,
+        mut map_err: F,
+    ) -> Result<Refined<T, Self>, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        let left = A::deserialize_refined_with_err(deserializer, |err| map_err(LA::lift(err)))?;
+        Self::refine_after_first(left).map_err(|err| serde::de::Error::custom(map_err(err)))
     }
 }
 
@@ -1003,6 +1219,22 @@ macro_rules! impl_all_deserialize {
                 let first = $First::deserialize_refined(deserializer)?;
                 Self::refine_after_first(first).map_err(serde::de::Error::custom)
             }
+
+            #[inline]
+            fn deserialize_refined_with_err<D, Out, F>(
+                deserializer: D,
+                mut map_err: F,
+            ) -> Result<Refined<T, Self>, D::Error>
+            where
+                T: serde::Deserialize<'de>,
+                D: serde::Deserializer<'de>,
+                Out: Display,
+                F: FnMut(Self::Error) -> Out,
+            {
+                let first = $First::deserialize_refined_with_err(deserializer, &mut map_err)?;
+                Self::refine_after_first(first)
+                    .map_err(|err| serde::de::Error::custom(map_err(err)))
+            }
         }
     };
 }
@@ -1094,6 +1326,24 @@ macro_rules! impl_all_lift_deserialize {
             {
                 let first = $First::deserialize_refined(deserializer)?;
                 Self::refine_after_first(first).map_err(serde::de::Error::custom)
+            }
+
+            #[inline]
+            fn deserialize_refined_with_err<D, Out, F>(
+                deserializer: D,
+                mut map_err: F,
+            ) -> Result<Refined<T, Self>, D::Error>
+            where
+                T: serde::Deserialize<'de>,
+                D: serde::Deserializer<'de>,
+                Out: Display,
+                F: FnMut(Self::Error) -> Out,
+            {
+                let first = $First::deserialize_refined_with_err(deserializer, |err| {
+                    map_err($FirstLift::lift(err))
+                })?;
+                Self::refine_after_first(first)
+                    .map_err(|err| serde::de::Error::custom(map_err(err)))
             }
         }
     };

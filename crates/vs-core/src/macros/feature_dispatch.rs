@@ -50,7 +50,7 @@ macro_rules! __vs_emit_serde {
             }
         }
     };
-    (refinement $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {
+    (refinement_error_total $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {
         impl $crate::__serde::Serialize for $ty
         where
             $inner: $crate::__serde::Serialize,
@@ -70,6 +70,7 @@ macro_rules! __vs_emit_serde {
         impl<'de> $crate::__serde::Deserialize<'de> for $ty
         where
             $inner: $crate::__serde::Deserialize<'de>,
+            $rule: $crate::DeserializeRule<'de, $inner>,
             $error: ::core::fmt::Display,
         {
             #[inline]
@@ -77,8 +78,73 @@ macro_rules! __vs_emit_serde {
             where
                 D: $crate::__serde::Deserializer<'de>,
             {
-                let raw = <$inner as $crate::__serde::Deserialize<'de>>::deserialize(deserializer)?;
-                Self::try_new(raw).map_err($crate::__serde::de::Error::custom)
+                let refined =
+                    <$rule as $crate::DeserializeRule<'de, $inner>>::deserialize_refined_with_err(
+                        deserializer,
+                        <$error>::map_source,
+                    )?;
+                ::core::result::Result::Ok(Self::from_refined(refined))
+            }
+        }
+    };
+    (
+        refinement_error_partial
+        $ty:ty,
+        $inner:ty,
+        $rule:ty,
+        $source:ty,
+        $error:ty,
+        [$($wire_arms:tt)*],
+        [$residual:pat] $(,)?
+    ) => {
+        impl $crate::__serde::Serialize for $ty
+        where
+            $inner: $crate::__serde::Serialize,
+        {
+            #[inline]
+            fn serialize<S>(
+                &self,
+                serializer: S,
+            ) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: $crate::__serde::Serializer,
+            {
+                $crate::__serde::Serialize::serialize(self.as_inner(), serializer)
+            }
+        }
+
+        impl<'de> $crate::__serde::Deserialize<'de> for $ty
+        where
+            $inner: $crate::__serde::Deserialize<'de>,
+            $rule: $crate::DeserializeRule<'de, $inner>,
+            $source: ::core::fmt::Display,
+            $error: ::core::fmt::Display,
+        {
+            #[inline]
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: $crate::__serde::Deserializer<'de>,
+            {
+                let refined =
+                    <$rule as $crate::DeserializeRule<'de, $inner>>::deserialize_refined_with_err(
+                        deserializer,
+                        |__vs_err: $source| {
+                            #[allow(
+                                unused_parens,
+                                clippy::allow_attributes,
+                                clippy::rest_pat_in_fully_bound_structs,
+                                clippy::rest_pattern_accessible_field,
+                                reason = "macro-generated wire error mapper handles single and multi-variant residual patterns"
+                            )]
+                            match __vs_err {
+                                $($wire_arms)*
+                                __vs_raw @ ($residual) => {
+                                    $crate::boundary::serde::MappedWireError::Source(__vs_raw)
+                                }
+                            }
+                        },
+                    )?;
+                ::core::result::Result::Ok(Self::from_refined(refined))
             }
         }
     };
@@ -154,6 +220,11 @@ macro_rules! __vs_emit_serde {
         where
             $($fty: $crate::__serde::Deserialize<'de>,)+
         {
+            #[allow(
+                clippy::allow_attributes,
+                clippy::too_many_lines,
+                reason = "macro-generated record serde deserializer covers map and sequence wire forms"
+            )]
             #[inline]
             fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
             where
@@ -259,11 +330,22 @@ macro_rules! __vs_emit_serde {
                     where
                         A: $crate::__serde::de::SeqAccess<'de>,
                     {
+                        const TRAILING_LEN: usize =
+                            <[&str]>::len(&[$(stringify!($field),)+ ""]);
                         $(
                             let $field: $fty = __vs_seq.next_element()?.ok_or_else(|| {
                                 $crate::__serde::de::Error::invalid_length($idx, &self)
                             })?;
                         )+
+
+                        if __vs_seq
+                            .next_element::<$crate::__serde::de::IgnoredAny>()?
+                            .is_some()
+                        {
+                            return ::core::result::Result::Err(
+                                $crate::__serde::de::Error::invalid_length(TRAILING_LEN, &self),
+                            );
+                        }
 
                         $name::try_new($($field),+).map_err($crate::__serde::de::Error::custom)
                     }
@@ -306,7 +388,17 @@ macro_rules! __vs_emit_serde {
 #[macro_export]
 macro_rules! __vs_emit_serde {
     (refinement $ty:ty, $inner:ty, $rule:ty $(,)?) => {};
-    (refinement $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {};
+    (refinement_error_total $ty:ty, $inner:ty, $rule:ty, $error:ty $(,)?) => {};
+    (
+        refinement_error_partial
+        $ty:ty,
+        $inner:ty,
+        $rule:ty,
+        $source:ty,
+        $error:ty,
+        [$($wire_arms:tt)*],
+        [$residual:pat] $(,)?
+    ) => {};
     (record $ty:ty, $raw:ty, $rule:ty $(,)?) => {};
     (
         record_fields
@@ -419,6 +511,12 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct SampleDomainError;
 
+    impl SampleDomainError {
+        const fn map_source(_err: NumericError) -> Self {
+            Self
+        }
+    }
+
     impl Display for SampleDomainError {
         fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_str("sample domain out of range")
@@ -433,10 +531,79 @@ mod tests {
             self.0.as_inner()
         }
 
+        const fn from_refined(refined: Refined<u32, Within<1, 10>>) -> Self {
+            Self(refined)
+        }
+
         fn try_new(raw: u32) -> Result<Self, SampleDomainError> {
             Refined::<u32, Within<1, 10>>::try_new(raw)
-                .map(Self)
-                .map_err(|_| SampleDomainError)
+                .map(Self::from_refined)
+                .map_err(SampleDomainError::map_source)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PartialSrcErr {
+        Zero,
+        WireOnly,
+    }
+
+    impl Model for PartialSrcErr {
+        type M = Self;
+    }
+
+    impl Display for PartialSrcErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Zero => f.write_str("raw zero"),
+                Self::WireOnly => f.write_str("wire-only residual error"),
+            }
+        }
+    }
+
+    struct PartialSrcCheck;
+
+    impl Check<u32> for PartialSrcCheck {
+        type Error = PartialSrcErr;
+
+        fn check(v: &u32) -> Result<(), PartialSrcErr> {
+            if *v == 0 {
+                Err(PartialSrcErr::Zero)
+            } else if *v == u32::MAX {
+                Err(PartialSrcErr::WireOnly)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum SamplePartialError {
+        Zero,
+    }
+
+    impl Display for SamplePartialError {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Zero => f.write_str("mapped zero error"),
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct SamplePartialErrorDomain(Refined<u32, Filter<PartialSrcCheck>>);
+
+    impl SamplePartialErrorDomain {
+        const fn as_inner(&self) -> &u32 {
+            self.0.as_inner()
+        }
+
+        const fn from_refined(refined: Refined<u32, Filter<PartialSrcCheck>>) -> Self {
+            Self(refined)
+        }
+
+        fn try_new(raw: u32) -> Result<Self, PartialSrcErr> {
+            Refined::<u32, Filter<PartialSrcCheck>>::try_new(raw).map(Self::from_refined)
         }
     }
 
@@ -506,7 +673,21 @@ mod tests {
     }
 
     crate::__vs_emit_serde!(refinement SampleDomain, u32, Within<1, 10>);
-    crate::__vs_emit_serde!(refinement SampleErrorDomain, u32, Within<1, 10>, SampleDomainError);
+    crate::__vs_emit_serde!(
+        refinement_error_total SampleErrorDomain,
+        u32,
+        Within<1, 10>,
+        SampleDomainError,
+    );
+    crate::__vs_emit_serde!(
+        refinement_error_partial SamplePartialErrorDomain,
+        u32,
+        Filter<PartialSrcCheck>,
+        PartialSrcErr,
+        SamplePartialError,
+        [PartialSrcErr::Zero => crate::boundary::serde::MappedWireError::Mapped(SamplePartialError::Zero),],
+        [PartialSrcErr::WireOnly],
+    );
     crate::__vs_emit_serde!(record TupleRecord, (u32, u32), Filter<OrderedPairCheck>);
     crate::__vs_emit_serde!(record_fields NamedRecord, [(lo, 0), (hi, 1)], [u32, u32], [Lo, Hi]);
     crate::__vs_emit_serde!(closed_set WitnessStatus);
@@ -523,6 +704,22 @@ mod tests {
         assert_eq!(*err_domain.as_inner(), 5);
         assert_eq!(SampleErrorDomain::try_new(0), Err(SampleDomainError));
         assert_eq!(SampleDomainError.to_string(), "sample domain out of range");
+        let partial = SamplePartialErrorDomain::try_new(5).expect("valid partial domain");
+        assert_eq!(*partial.as_inner(), 5);
+        assert_eq!(
+            SamplePartialErrorDomain::try_new(0),
+            Err(PartialSrcErr::Zero)
+        );
+        assert_eq!(
+            SamplePartialErrorDomain::try_new(u32::MAX),
+            Err(PartialSrcErr::WireOnly)
+        );
+        assert_eq!(PartialSrcErr::Zero.to_string(), "raw zero");
+        assert_eq!(
+            PartialSrcErr::WireOnly.to_string(),
+            "wire-only residual error"
+        );
+        assert_eq!(SamplePartialError::Zero.to_string(), "mapped zero error");
         let pair = TupleRecord::try_new(1, 3).expect("valid tuple record");
         assert_eq!(*pair.as_inner(), (1, 3));
         assert_eq!(TupleRecord::try_new(4, 3), Err(PairErr));
@@ -559,6 +756,30 @@ mod tests {
         let bad_range =
             serde_json::from_str::<SampleErrorDomain>("0").expect_err("reject out-of-range");
         assert!(bad_range.to_string().contains("sample domain out of range"));
+
+        let partial = SamplePartialErrorDomain::try_new(7).expect("valid partial domain");
+        let json = serde_json::to_string(&partial).expect("serialize partial domain");
+        assert_eq!(json, "7");
+        let round: SamplePartialErrorDomain =
+            serde_json::from_str(&json).expect("deserialize partial domain");
+        assert_eq!(round, partial);
+        let bad_partial_type = serde_json::from_str::<SamplePartialErrorDomain>(r#""nope""#)
+            .expect_err("reject string");
+        assert!(
+            bad_partial_type
+                .to_string()
+                .contains("invalid type: string")
+        );
+        let mapped_partial =
+            serde_json::from_str::<SamplePartialErrorDomain>("0").expect_err("reject 0");
+        assert!(mapped_partial.to_string().contains("mapped zero error"));
+        let residual_partial = serde_json::from_str::<SamplePartialErrorDomain>("4294967295")
+            .expect_err("reject wire-only residual");
+        assert!(
+            residual_partial
+                .to_string()
+                .contains("wire-only residual error")
+        );
 
         let tuple = TupleRecord::try_new(2, 9).expect("valid tuple");
         let json = serde_json::to_string(&tuple).expect("serialize tuple");
@@ -614,6 +835,8 @@ mod tests {
             (r#"["x",8]"#, "invalid type: string"),
             (r#"[3,"x"]"#, "invalid type: string"),
             ("[9,2]", "lo must be <= hi"),
+            ("[3,8,9]", "invalid length 3, expected struct NamedRecord"),
+            ("[3,8,", "EOF while parsing a value"),
         ] {
             let err = serde_json::from_str::<NamedRecord>(input)
                 .expect_err("invalid NamedRecord wire input must fail");
@@ -622,6 +845,16 @@ mod tests {
                 "input {input}: expected {needle:?} in {err}",
             );
         }
+
+        serde_test::assert_de_tokens_error::<NamedRecord>(
+            &[
+                serde_test::Token::Seq { len: Some(3) },
+                serde_test::Token::U32(3),
+                serde_test::Token::U32(8),
+                serde_test::Token::U32(9),
+            ],
+            "invalid length 3, expected struct NamedRecord",
+        );
 
         serde_test::assert_de_tokens_error::<NamedRecord>(
             &[

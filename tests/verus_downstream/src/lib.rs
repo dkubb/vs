@@ -1883,7 +1883,172 @@ pub fn witness_prod_unicode_printable(raw: String) -> (res: Result<
     vs::Refined::try_new(raw)
 }
 
+#[cfg(feature = "downstream_all")]
+/// Downstream Verus witness exercising `vs::date!` end-to-end (`ARC-L3-03`).
+pub fn witness_prod_date_macro<D>(raw: D) -> (res: Result<
+    vs::Refined<D, vs::date!(2020 - 01 - 01..=2030 - 12 - 31)>,
+    vs::DateError,
+>) where
+    D: vs::StableModel,
+    vs::date!(2020 - 01 - 01..=2030 - 12 - 31): vs::Rule<D, Error = vs::DateError>,
+    requires
+        <vs::date!(2020 - 01 - 01..=2030 - 12 - 31) as vs::SpecRule<D>>::rule_wf(),
+    ensures
+        res.is_ok() <==> <vs::date!(2020 - 01 - 01..=2030 - 12 - 31) as vs::SpecRule<
+            D,
+        >>::spec_admits(raw.model()),
+{
+    vs::Refined::try_new(raw)
+}
+
+#[cfg(feature = "downstream_all")]
+/// Downstream Verus witness exercising `vs::decimal!` end-to-end (`ARC-L3-03`).
+pub fn witness_prod_decimal_macro<D>(raw: D) -> (res: Result<
+    vs::Refined<D, vs::decimal!(0.01..=999.99)>,
+    vs::DecimalError,
+>) where
+    D: vs::StableModel,
+    vs::decimal!(0.01..=999.99): vs::Rule<D, Error = vs::DecimalError>,
+    requires
+        <vs::decimal!(0.01..=999.99) as vs::SpecRule<D>>::rule_wf(),
+    ensures
+        res.is_ok() <==> <vs::decimal!(0.01..=999.99) as vs::SpecRule<D>>::spec_admits(
+            raw.model(),
+        ),
+{
+    vs::Refined::try_new(raw)
+}
+
+/// Error returned by [`ProdMultipleOf`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verifier::allow(autoderive_clone_without_spec)]
+pub struct ProdNotMultiple;
+
+impl vs::Model for ProdNotMultiple {
+    type M = Self;
+
+    open spec fn model(&self) -> Self {
+        *self
+    }
+}
+
+impl vs::StableModel for ProdNotMultiple {
+
+}
+
+/// Downstream custom rule accepting `u64` values divisible by `N > 0`, used to
+/// exercise both `vs::deserialize_rule!` and `vs::admitted_set!` opaque fallback.
+pub struct ProdMultipleOf<const N: u64>;
+
+impl<const N: u64> vs::SpecRule<u64> for ProdMultipleOf<N> {
+    type Error = ProdNotMultiple;
+
+    open spec fn rule_wf() -> bool {
+        N > 0
+    }
+
+    open spec fn is_pure_filter() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: int) -> bool {
+        N > 0 && raw % (N as int) == 0
+    }
+
+    open spec fn spec_canon(raw: int) -> int {
+        raw
+    }
+
+    open spec fn spec_carried(val: int) -> bool {
+        N > 0 && val % (N as int) == 0
+    }
+
+    open spec fn spec_error(_raw: int) -> ProdNotMultiple {
+        ProdNotMultiple
+    }
+
+    proof fn lemma_canon_carried(_raw: int) {
+    }
+
+    proof fn lemma_carried_admits(_val: int) {
+    }
+
+    proof fn lemma_carried_idempotent(_val: int) {
+    }
+}
+
+impl<const N: u64> vs::Rule<u64> for ProdMultipleOf<N> {
+    fn refine(raw: u64) -> (res: Result<u64, ProdNotMultiple>) {
+        if raw % N == 0 {
+            Ok(raw)
+        } else {
+            Err(ProdNotMultiple)
+        }
+    }
+}
+
+/// Downstream Verus witness proving `ProdMultipleOf<5>` accepts exact multiples of 5.
+pub fn witness_prod_multiple_of_five(raw: u64) -> (res: Result<
+    vs::Refined<u64, ProdMultipleOf<5>>,
+    ProdNotMultiple,
+>)
+    ensures
+        res.is_ok() <==> (raw as int) % 5 == 0,
+{
+    vs::Refined::try_new(raw)
+}
+
+#[cfg(feature = "downstream_codecs")]
+/// Downstream carrier exercising `vs::serialize_flat!` without mirrored features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[verifier::allow(autoderive_clone_without_spec)]
+pub struct ProdFlatRecord {
+    /// Packed `(id, weight)` tuple serialized as flat JSON object fields.
+    pub parts: (u64, u32),
+}
+
+#[cfg(feature = "downstream_codecs")]
+impl ProdFlatRecord {
+    /// Construct a [`ProdFlatRecord`] preserving both coordinates.
+    #[must_use]
+    pub const fn new(id: u64, weight: u32) -> (out: Self)
+        ensures
+            out.parts.0 == id && out.parts.1 == weight,
+    {
+        Self { parts: (id, weight) }
+    }
+}
+
 } // verus!
+
+impl core::fmt::Display for ProdNotMultiple {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("value is not a multiple of N")
+    }
+}
+
+/// Downstream witness exercising `vs::admitted_set!` on both a `SchemaRule`
+/// (`Within`) and an opaque custom rule (`ProdMultipleOf`).
+#[must_use]
+pub fn witness_prod_admitted_set() -> (String, String) {
+    (
+        vs::admitted_set!(u16, vs::primitive::Within<1, 60_000>),
+        vs::admitted_set!(u64, ProdMultipleOf<5>),
+    )
+}
+
+#[cfg(feature = "downstream_codecs")]
+vs::deserialize_rule! {
+    impl[const N: u64] DeserializeRule<u64> for ProdMultipleOf<N>
+}
+
+#[cfg(feature = "downstream_codecs")]
+vs::serialize_flat! {
+    impl Serialize for ProdFlatRecord as |rec| {
+        "id" => rec.parts.0,
+        "weight" => rec.parts.1,
+    }
+}
 
 #[cfg(feature = "downstream_all")]
 vs::define_pattern!(
@@ -2051,6 +2216,21 @@ mod tests {
         assert_eq!(weakened.into_inner().to_bits(), 0.5_f64.to_bits());
         assert!(l3_production::witness_prod_float_weaken(2.0).is_err());
 
+        // Downstream `vs::admitted_set!` (schema + opaque fallback) & custom `ProdMultipleOf<5>`.
+        let (schema_desc, opaque_desc) = l3_production::witness_prod_admitted_set();
+        assert_eq!(schema_desc, "int in 1..=60000");
+        assert_eq!(opaque_desc, "opaque (hand-written refine)");
+        assert_eq!(
+            *l3_production::witness_prod_multiple_of_five(25)
+                .expect("25 divisible by 5")
+                .as_inner(),
+            25,
+        );
+        assert_eq!(
+            l3_production::witness_prod_multiple_of_five(26),
+            Err(l3_production::ProdNotMultiple),
+        );
+
         #[cfg(feature = "downstream_all")]
         {
             let ranged =
@@ -2082,6 +2262,32 @@ mod tests {
                 .expect("valid regex pattern");
             assert_eq!(pat.as_inner(), "BA2490");
             assert!(l3_production::witness_prod_pattern(String::from("ba2490")).is_err());
+
+            // Downstream `vs::date!` end-to-end (Verus witness + serde decode/reject).
+            let ok_date: vs::Refined<_, vs::date!(2020 - 01 - 01..=2030 - 12 - 31)> =
+                serde_json::from_str(r#""2024-05-28""#).expect("valid date in window");
+            assert!(l3_production::witness_prod_date_macro(ok_date.into_inner()).is_ok());
+            let late_date: vs::Refined<_, vs::date!(2031 - 01 - 01..=2031 - 12 - 31)> =
+                serde_json::from_str(r#""2031-01-01""#).expect("valid 2031 date");
+            assert!(l3_production::witness_prod_date_macro(late_date.into_inner()).is_err());
+            assert!(
+                serde_json::from_str::<vs::Refined<_, vs::date!(2020 - 01 - 01..=2030 - 12 - 31)>>(
+                    r#""2031-01-01""#,
+                )
+                .is_err()
+            );
+
+            // Downstream `vs::decimal!` end-to-end (Verus witness + serde decode/reject).
+            let ok_dec: vs::Refined<_, vs::decimal!(0.01..=999.99)> =
+                serde_json::from_str(r#""19.99""#).expect("valid decimal in range");
+            assert!(l3_production::witness_prod_decimal_macro(ok_dec.into_inner()).is_ok());
+            let hi_dec: vs::Refined<_, vs::decimal!(1000.00..=2000.00)> =
+                serde_json::from_str(r#""1000.00""#).expect("valid 1000.00 decimal");
+            assert!(l3_production::witness_prod_decimal_macro(hi_dec.into_inner()).is_err());
+            assert!(
+                serde_json::from_str::<vs::Refined<_, vs::decimal!(0.01..=999.99)>>(r#""0.00""#)
+                    .is_err()
+            );
         }
     }
 
@@ -2240,6 +2446,23 @@ mod tests {
         let bad_state =
             serde_json::from_str::<ProdState>(r#""state_d""#).expect_err("reject unknown state");
         assert!(bad_state.to_string().contains(r#"invalid value "state_d""#));
+
+        // `vs::serialize_flat!` without mirrored `serde` feature.
+        let flat = l3_production::ProdFlatRecord::new(7, 42);
+        assert_eq!(
+            serde_json::to_string(&flat).expect("serialize flat record"),
+            r#"{"id":7,"weight":42}"#,
+        );
+
+        // `vs::deserialize_rule!` without mirrored `serde` feature.
+        let mult: vs::Refined<u64, l3_production::ProdMultipleOf<5>> =
+            serde_json::from_str("25").expect("25 is a multiple of 5");
+        assert_eq!(*mult.as_inner(), 25);
+        let not_mult = serde_json::from_str::<vs::Refined<u64, l3_production::ProdMultipleOf<5>>>(
+            "26",
+        )
+        .expect_err("26 is not a multiple of 5");
+        assert!(not_mult.to_string().contains("value is not a multiple of N"));
     }
 
     #[cfg(feature = "downstream_props")]

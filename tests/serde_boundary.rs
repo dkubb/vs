@@ -103,7 +103,7 @@ impl Check<Opaque<ForeignId>> for NonZeroForeign {
 static ELEMENT_DEC_COUNT: AtomicUsize = AtomicUsize::new(0);
 static MAP_VAL_DEC_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 struct CountedItem(i32);
 
 impl Model for CountedItem {
@@ -277,6 +277,50 @@ fn streaming_len_items_and_and_collection_abort_at_max_plus_one() {
     let sorted: Refined<Vec<i32>, And<LenItems<1, 4>, Sorted>> =
         serde_json::from_str("[1, 2, 3]").unwrap();
     assert_eq!(sorted.as_inner(), &[1, 2, 3]);
+
+    // `refinement!` with an `error` block over `LenItems<1, 4>` keeps the exact
+    // same `MAX = 4` streaming materialization bound and emits the mapped error.
+    vs::refinement! {
+        /// Counted bounded list verifying error-block streaming DoS protection.
+        #[derive(Debug, PartialEq, Eq)]
+        CountedBatch: Vec<CountedItem>, LenItems<1, 4>;
+        no_proptest;
+
+        /// Flat domain error for [`CountedBatch`].
+        #[derive(Clone, Copy)]
+        error vs::primitive::CollectionError<core::convert::Infallible> => CountedBatchError {
+            /// Count outside `1..=4`.
+            vs::primitive::CollectionError::LenOutOfRange { actual } => OutOfRange {
+                /// Observed count at abort.
+                actual: usize,
+            }: "counted batch length {actual} outside 1..=4",
+            unreachable vs::primitive::CollectionError::BadItem { .. }
+                | vs::primitive::CollectionError::DuplicateKey { .. }
+                | vs::primitive::CollectionError::Unsorted { .. }
+                | vs::primitive::CollectionError::ForbiddenItem { .. }
+                | vs::primitive::CollectionError::NoneMatched,
+        }
+    }
+
+    ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let batch_err = serde_json::from_str::<CountedBatch>(&huge).unwrap_err();
+    assert!(
+        batch_err
+            .to_string()
+            .contains("counted batch length 5 outside 1..=4"),
+        "unexpected error: {batch_err}",
+    );
+    assert_eq!(ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 4);
+    assert_eq!(
+        CountedBatch::try_new(vec![CountedItem(1)])
+            .unwrap()
+            .as_inner(),
+        &[CountedItem(1)],
+    );
+    assert_eq!(
+        CountedBatch::try_new(Vec::new()).unwrap_err(),
+        CountedBatchError::OutOfRange { actual: 0 },
+    );
 }
 
 #[test]

@@ -218,3 +218,33 @@ fn scoped_and_max_arity_records_enforce_invariants() {
         Err(MonotoneOctetError::NotMonotone),
     );
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn record_visit_seq_rejects_trailing_elements_on_lenient_seq_access() {
+    serde_test::assert_de_tokens_error::<YearWindow>(
+        &[
+            serde_test::Token::Seq { len: Some(3) },
+            serde_test::Token::U16(2020),
+            serde_test::Token::U16(2025),
+            serde_test::Token::U16(2030),
+        ],
+        "invalid length 3, expected struct YearWindow",
+    );
+
+    serde_test::assert_de_tokens_error::<MonotoneOctet>(
+        &[
+            serde_test::Token::Seq { len: Some(9) },
+            serde_test::Token::U8(0),
+            serde_test::Token::U8(1),
+            serde_test::Token::U8(1),
+            serde_test::Token::U8(2),
+            serde_test::Token::U8(3),
+            serde_test::Token::U8(5),
+            serde_test::Token::U8(8),
+            serde_test::Token::U8(13),
+            serde_test::Token::U8(21),
+        ],
+        "invalid length 9, expected struct MonotoneOctet",
+    );
+}

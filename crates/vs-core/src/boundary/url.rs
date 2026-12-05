@@ -476,10 +476,14 @@ const fn parse_error(parsed_error: ParseError) -> HttpUrlError {
 }
 
 #[cfg(feature = "serde")]
-struct HttpUrlVisitor;
+struct HttpUrlVisitor<F>(F);
 
 #[cfg(feature = "serde")]
-impl serde::de::Visitor<'_> for HttpUrlVisitor {
+impl<Out, F> serde::de::Visitor<'_> for HttpUrlVisitor<F>
+where
+    Out: Display,
+    F: FnMut(HttpUrlError) -> Out,
+{
     type Value = Refined<Url, HttpUrl>;
 
     fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
@@ -487,11 +491,11 @@ impl serde::de::Visitor<'_> for HttpUrlVisitor {
     }
 
     #[inline]
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    fn visit_str<E>(mut self, value: &str) -> Result<Self::Value, E>
     where
         E: serde::de::Error,
     {
-        HttpUrl::parse(value).map_err(E::custom)
+        HttpUrl::parse(value).map_err(|err| E::custom((self.0)(err)))
     }
 }
 
@@ -502,7 +506,21 @@ impl<'de> crate::boundary::serde::DeserializeRule<'de, Url> for HttpUrl {
     where
         D: serde::Deserializer<'de>,
     {
-        deserializer.deserialize_str(HttpUrlVisitor)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<Url, Self>, D::Error>
+    where
+        Url: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        deserializer.deserialize_str(HttpUrlVisitor(map_err))
     }
 }
 
@@ -915,6 +933,36 @@ mod tests {
         assert!(
             msg.contains("HTTP or HTTPS URL"),
             "visitor expecting text missing: {msg}",
+        );
+
+        // `deserialize_refined_with_err` enforces the pre-parse 2048-byte cap
+        // and maps `HttpUrlError` through the caller's mapper.
+        let map_err = |err| alloc::format!("mapped:{err}");
+        let oversized = alloc::format!(r#""https://example.com/{}""#, "a".repeat(2_048));
+        let mut de = serde_json::Deserializer::from_str(&oversized);
+        let mapped_err =
+            <HttpUrl as crate::boundary::serde::DeserializeRule<'_, Url>>::deserialize_refined_with_err(
+                &mut de,
+                map_err,
+            )
+            .unwrap_err();
+        assert!(
+            mapped_err
+                .to_string()
+                .contains("mapped:url byte length 2068 exceeds maximum 2048"),
+            "unexpected mapped error: {mapped_err}",
+        );
+
+        let mut ok_de = serde_json::Deserializer::from_str(json);
+        let ok_mapped =
+            <HttpUrl as crate::boundary::serde::DeserializeRule<'_, Url>>::deserialize_refined_with_err(
+                &mut ok_de,
+                map_err,
+            )
+            .unwrap();
+        assert_eq!(
+            ok_mapped.as_inner().as_str(),
+            "https://example.com/hook?ok=1"
         );
     }
 

@@ -395,7 +395,7 @@ fn pure_and_split_records_with_nested_refinements_round_trip_and_gate_wire_shape
         );
     }
 
-    // Flat struct serde rejects unknown, duplicate, and missing fields.
+    // Flat struct serde rejects unknown, duplicate, missing fields, and trailing seq elements.
     let unknown =
         serde_json::from_str::<YearWindow>(r#"{"start":2020,"end":2025,"extra":1}"#).unwrap_err();
     assert!(unknown.to_string().contains("unknown field `extra`"));
@@ -406,6 +406,222 @@ fn pure_and_split_records_with_nested_refinements_round_trip_and_gate_wire_shape
 
     let missing = serde_json::from_str::<YearWindow>(r#"{"start":2020}"#).unwrap_err();
     assert!(missing.to_string().contains("missing field `end`"));
+
+    let trailing = serde_json::from_str::<YearWindow>("[2020,2025,2030]").unwrap_err();
+    assert!(
+        trailing
+            .to_string()
+            .contains("invalid length 3, expected struct YearWindow"),
+        "unexpected trailing error: {trailing}",
+    );
+}
+
+#[test]
+fn refinement_error_block_preserves_len_items_streaming_cap_and_domain_error() {
+    use core::cell::Cell;
+    use core::convert::Infallible;
+    use vs::primitive::{CollectionError, LenItems};
+
+    refinement! {
+        /// 1..=4 integer tags with flat domain error mapping.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub TagBatch: Vec<i32>, LenItems<1, 4>;
+        no_proptest;
+
+        /// Flat domain error for [`TagBatch`].
+        #[derive(Clone, Copy)]
+        error CollectionError<Infallible> => pub TagBatchError {
+            /// Tag count fell outside `1..=4`.
+            CollectionError::LenOutOfRange { actual } => OutOfRange {
+                /// Observed tag count (or `MAX + 1` on streaming abort).
+                actual: usize,
+            }: "tag batch length {actual} not in 1..=4",
+            unreachable CollectionError::BadItem { .. }
+                | CollectionError::DuplicateKey { .. }
+                | CollectionError::Unsorted { .. }
+                | CollectionError::ForbiddenItem { .. }
+                | CollectionError::NoneMatched,
+        }
+    }
+
+    struct InfiniteSeq<'cell> {
+        pulled: &'cell Cell<usize>,
+    }
+
+    impl<'de> serde::de::SeqAccess<'de> for InfiniteSeq<'_> {
+        type Error = serde::de::value::Error;
+
+        fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+        where
+            T: serde::de::DeserializeSeed<'de>,
+        {
+            self.pulled
+                .set(self.pulled.get().checked_add(1).expect("bounded"));
+            seed.deserialize(serde::de::value::I32Deserializer::new(7))
+                .map(Some)
+        }
+
+        fn size_hint(&self) -> Option<usize> {
+            Some(usize::MAX)
+        }
+    }
+
+    impl<'de> serde::Deserializer<'de> for InfiniteSeq<'_> {
+        type Error = serde::de::value::Error;
+
+        fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+        where
+            V: serde::de::Visitor<'de>,
+        {
+            visitor.visit_seq(self)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    let ok: TagBatch = serde_json::from_str("[10, 20]").unwrap();
+    assert_eq!(ok.as_inner(), &[10, 20]);
+    assert_eq!(serde_json::to_string(&ok).unwrap(), "[10,20]");
+
+    let empty = serde_json::from_str::<TagBatch>("[]").unwrap_err();
+    assert_eq!(
+        empty.to_string(),
+        "tag batch length 0 not in 1..=4 at line 1 column 2",
+    );
+
+    // Infinite stream with forged `usize::MAX` size_hint must stop at `MAX + 1 = 5`
+    // AND emit the mapped flat domain error message!
+    let pulled = Cell::new(0);
+    let err = TagBatch::deserialize(InfiniteSeq { pulled: &pulled }).unwrap_err();
+    assert_eq!(err.to_string(), "tag batch length 5 not in 1..=4");
+    assert_eq!(pulled.get(), 5);
+}
+
+#[cfg(feature = "url")]
+#[test]
+fn refinement_error_block_preserves_http_url_pre_parse_cap_and_domain_error() {
+    use url::{ParseError, Url};
+    use vs::{HttpUrl, HttpUrlError};
+
+    refinement! {
+        /// Total error-block HTTP(S) webhook URL.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub WebhookUrl: Url, HttpUrl;
+        impl Display;
+
+        /// Flat domain error for [`WebhookUrl`].
+        #[derive(Clone, Copy)]
+        error HttpUrlError => pub WebhookUrlError {
+            /// Empty URL string.
+            HttpUrlError::Empty => Empty: "webhook url must not be empty",
+            /// URL exceeded the 2048-byte DoS cap.
+            HttpUrlError::TooLong { actual, max } => TooLong {
+                /// Observed byte length.
+                actual: usize,
+                /// Cap in bytes.
+                max: usize,
+            }: "webhook url length {actual} exceeds cap {max}",
+            /// Malformed URL syntax.
+            HttpUrlError::Parse(err) => Syntax {
+                /// Underlying URL parser failure.
+                err: ParseError,
+            }: "webhook url syntax invalid: {err}",
+            /// Non-HTTP(S) scheme.
+            HttpUrlError::UnsupportedScheme => BadScheme: "webhook url must use http or https",
+            /// Missing host.
+            HttpUrlError::MissingHost => MissingHost: "webhook url missing host",
+            /// Disallowed userinfo.
+            HttpUrlError::HasUserinfo => Userinfo: "webhook url must not carry userinfo",
+            /// Disallowed fragment.
+            HttpUrlError::HasFragment => Fragment: "webhook url must not carry fragment",
+        }
+    }
+
+    refinement! {
+        /// Partial error-block HTTP(S) endpoint URL where `HttpUrlError::Parse`
+        /// is unreachable on `Rule::refine(Url)` but reachable at string wire ingress.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub EndpointUrl: Url, HttpUrl;
+        impl Display;
+
+        /// Flat domain error for [`EndpointUrl`].
+        #[derive(Clone, Copy)]
+        error HttpUrlError => pub EndpointUrlError {
+            /// Empty URL string.
+            HttpUrlError::Empty => Empty: "endpoint url must not be empty",
+            /// URL exceeded the 2048-byte DoS cap.
+            HttpUrlError::TooLong { actual, max } => TooLong {
+                /// Observed byte length.
+                actual: usize,
+                /// Cap in bytes.
+                max: usize,
+            }: "endpoint url length {actual} exceeds cap {max}",
+            /// Non-HTTP(S) scheme.
+            HttpUrlError::UnsupportedScheme => BadScheme: "endpoint url must use http or https",
+            /// Missing host.
+            HttpUrlError::MissingHost => MissingHost: "endpoint url missing host",
+            /// Disallowed userinfo.
+            HttpUrlError::HasUserinfo => Userinfo: "endpoint url must not carry userinfo",
+            /// Disallowed fragment.
+            HttpUrlError::HasFragment => Fragment: "endpoint url must not carry fragment",
+            unreachable HttpUrlError::Parse(..),
+        }
+    }
+
+    let ok: WebhookUrl = serde_json::from_str(r#""https://example.com/hook""#).unwrap();
+    assert_eq!(ok.to_string(), "https://example.com/hook");
+    assert_eq!(
+        serde_json::to_string(&ok).unwrap(),
+        r#""https://example.com/hook""#,
+    );
+
+    // Oversized **malformed** string (> 2048 bytes, not even a valid URL) proves
+    // the 2048-byte pre-parse DoS guard fires BEFORE `url::Url::parse` AND emits
+    // the mapped domain `TooLong` error (not a `url::ParseError`).
+    let oversized_malformed = format!(r#""not-a-url-{}""#, "x".repeat(2_048));
+    let total_over = serde_json::from_str::<WebhookUrl>(&oversized_malformed).unwrap_err();
+    assert!(
+        total_over
+            .to_string()
+            .starts_with("webhook url length 2058 exceeds cap 2048"),
+        "unexpected error: {total_over}",
+    );
+    let partial_over = serde_json::from_str::<EndpointUrl>(&oversized_malformed).unwrap_err();
+    assert!(
+        partial_over
+            .to_string()
+            .starts_with("endpoint url length 2058 exceeds cap 2048"),
+        "unexpected error: {partial_over}",
+    );
+
+    // Short malformed URL: total error block emits mapped `Syntax`, while partial
+    // error block falls back safely to `HttpUrlError::Parse` without panicking.
+    let total_syntax = serde_json::from_str::<WebhookUrl>(r#""not a url""#).unwrap_err();
+    assert!(
+        total_syntax
+            .to_string()
+            .contains("webhook url syntax invalid:"),
+        "unexpected error: {total_syntax}",
+    );
+    let partial_syntax = serde_json::from_str::<EndpointUrl>(r#""not a url""#).unwrap_err();
+    assert!(
+        partial_syntax.to_string().contains("url parse error:"),
+        "unexpected error: {partial_syntax}",
+    );
+
+    // Policy rejection maps cleanly on both forms.
+    let bad_scheme =
+        serde_json::from_str::<EndpointUrl>(r#""ftp://example.com/file""#).unwrap_err();
+    assert!(
+        bad_scheme
+            .to_string()
+            .starts_with("endpoint url must use http or https"),
+        "unexpected error: {bad_scheme}",
+    );
 }
 
 #[test]

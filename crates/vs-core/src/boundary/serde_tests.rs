@@ -1,6 +1,7 @@
 use super::{
-    DeserializeRule, DisjunctionErrors, closed_set, deserialize_closed_set,
-    fmt_closed_set_expecting, fmt_disjunction_errors, serialize_closed_set,
+    DeserializeRule, DisjunctionErrors, MappedWireError, closed_set, deserialize_closed_set,
+    fmt_closed_set_expecting, fmt_disjunction_errors, parse_then_refine_with_err,
+    serialize_closed_set,
 };
 use crate::algebra::total_map::TotalMap;
 use crate::composition::{All, AllLift, And, AndLift, Any, IdLift, LiftErr, MapErr, Or};
@@ -1509,4 +1510,374 @@ fn direct_deserialize_rule_trait_entry_point_works() {
     let refined = <Within<0, 100> as DeserializeRule<'_, i32>>::deserialize_refined(&mut de)
         .expect("direct trait call");
     assert_eq!(*refined.as_inner(), 42);
+}
+
+#[test]
+fn mapped_wire_error_and_parse_then_refine_with_err_render_exact_messages() {
+    let mapped: MappedWireError<&str, &str> = MappedWireError::Mapped("domain err");
+    let source: MappedWireError<&str, &str> = MappedWireError::Source("raw err");
+    assert_eq!(mapped.to_string(), "domain err");
+    assert_eq!(source.to_string(), "raw err");
+
+    let mut ok_de = serde_json::Deserializer::from_str("5");
+    let ok = parse_then_refine_with_err::<i32, Within<1, 10>, _, _, _>(&mut ok_de, |err| {
+        format!("mapped:{err}")
+    })
+    .expect("valid within");
+    assert_eq!(*ok.as_inner(), 5);
+
+    let mut bad_de = serde_json::Deserializer::from_str("99");
+    let err = parse_then_refine_with_err::<i32, Within<1, 10>, _, _, _>(&mut bad_de, |e| {
+        format!("mapped:{e}")
+    })
+    .expect_err("reject 99");
+    assert!(err.to_string().contains("mapped:"));
+    assert!(err.to_string().contains("not in admissible range"));
+
+    // Default `DeserializeRule::deserialize_refined_with_err` on `Within` and `Or`.
+    let mut def_de = serde_json::Deserializer::from_str("99");
+    let def_err = <Within<1, 10> as DeserializeRule<'_, i32>>::deserialize_refined_with_err(
+        &mut def_de,
+        |e| format!("def:{e}"),
+    )
+    .expect_err("default reject");
+    assert!(def_err.to_string().contains("def:"));
+
+    let mut disj_de = serde_json::Deserializer::from_str("99");
+    let or_err =
+        <Or<EqualTo<1>, EqualTo<2>> as DeserializeRule<'_, i32>>::deserialize_refined_with_err(
+            &mut disj_de,
+            |errs| format!("or-mapped:{}:{}", errs[0], errs[1]),
+        )
+        .expect_err("or reject");
+    assert!(or_err.to_string().contains("or-mapped:"));
+}
+
+fn prefix_mapped<E: Display>(err: E) -> String {
+    format!("mapped:{err}")
+}
+
+fn assert_mapped_ok<T, R>(json: &str) -> Refined<T, R>
+where
+    T: crate::kernel::traits::StableModel + DeserializeOwned,
+    R: for<'de> DeserializeRule<'de, T>,
+    R::Error: Display,
+{
+    let mut de = serde_json::Deserializer::from_str(json);
+    R::deserialize_refined_with_err(&mut de, prefix_mapped).expect("expected ok")
+}
+
+fn assert_mapped_err<T, R>(json: &str, needle: &str)
+where
+    T: crate::kernel::traits::StableModel + DeserializeOwned + Debug,
+    R: for<'de> DeserializeRule<'de, T>,
+    R::Error: Display,
+{
+    let mut de = serde_json::Deserializer::from_str(json);
+    let err = R::deserialize_refined_with_err(&mut de, prefix_mapped)
+        .expect_err("expected mapped rejection");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("mapped:") && msg.contains(needle),
+        "input {json}: expected mapped + {needle:?} in {msg}",
+    );
+}
+
+#[test]
+fn streaming_len_items_len_entries_and_all_map_preserve_bounds_with_err() {
+    type M3 = AllMap<(
+        LenEntries<1, 2>,
+        AllKeys<Within<1, 5>>,
+        AllValues<Trim<NonEmpty>>,
+    )>;
+    type M2k = AllMap<(LenEntries<1, 2>, AllKeys<Within<1, 5>>)>;
+    type M2v = AllMap<(LenEntries<1, 2>, AllValues<Trim<NonEmpty>>)>;
+
+    assert_eq!(
+        assert_mapped_ok::<Vec<i32>, LenItems<1, 2>>("[1,2]").as_inner(),
+        &[1, 2]
+    );
+    assert_mapped_err::<Vec<i32>, LenItems<1, 2>>("[]", "collection length 0");
+    let pulled = Cell::new(0);
+    let seq_err = <LenItems<1, 2> as DeserializeRule<'_, Vec<i32>>>::deserialize_refined_with_err(
+        InfiniteSeqDeserializer {
+            hint: Some(usize::MAX),
+            pulled: &pulled,
+        },
+        |e| format!("seq-mapped:{e}"),
+    )
+    .expect_err("infinite seq abort");
+    assert_eq!(
+        seq_err.to_string(),
+        "seq-mapped:collection length 3 is out of allowed range",
+    );
+    assert_eq!(pulled.get(), 3);
+
+    assert_eq!(
+        assert_mapped_ok::<BTreeMap<i32, i32>, LenEntries<1, 2>>(r#"{"1":10}"#)
+            .as_inner()
+            .len(),
+        1,
+    );
+    assert_mapped_err::<BTreeMap<i32, i32>, LenEntries<1, 2>>("{}", "map length 0");
+    let keys_pulled = Cell::new(0);
+    let vals_pulled = Cell::new(0);
+    let map_err =
+        <LenEntries<1, 2> as DeserializeRule<'_, BTreeMap<i32, i32>>>::deserialize_refined_with_err(
+            InfiniteMapDeserializer {
+                keys_pulled: &keys_pulled,
+                vals_pulled: &vals_pulled,
+            },
+            |e| format!("map-mapped:{e}"),
+        )
+        .expect_err("infinite map abort");
+    assert_eq!(map_err.to_string(), "map-mapped:map length 3 out of range");
+    assert_eq!(keys_pulled.get(), 3);
+    assert_eq!(vals_pulled.get(), 2);
+
+    assert_eq!(
+        assert_mapped_ok::<BTreeMap<i32, String>, M3>(r#"{"1":" ok "}"#)
+            .as_inner()
+            .get(&1)
+            .map(String::as_str),
+        Some("ok"),
+    );
+    assert_mapped_err::<BTreeMap<i32, String>, M3>(
+        r#"{"1":"a","2":"b","3":"c"}"#,
+        "map length 3 out of range",
+    );
+    assert_mapped_err::<BTreeMap<i32, String>, M3>(r#"{"9":"a"}"#, "invalid map key");
+
+    assert_eq!(
+        assert_mapped_ok::<BTreeMap<i32, i32>, M2k>(r#"{"2":10}"#)
+            .as_inner()
+            .get(&2),
+        Some(&10),
+    );
+    assert_mapped_err::<BTreeMap<i32, i32>, M2k>("{}", "map length 0 out of range");
+    assert_mapped_err::<BTreeMap<i32, i32>, M2k>(r#"{"9":10}"#, "invalid map key");
+
+    assert_eq!(
+        assert_mapped_ok::<BTreeMap<i32, String>, M2v>(r#"{"1":" ok "}"#)
+            .as_inner()
+            .get(&1)
+            .map(String::as_str),
+        Some("ok"),
+    );
+    assert_mapped_err::<BTreeMap<i32, String>, M2v>("{}", "map length 0 out of range");
+    assert_mapped_err::<BTreeMap<i32, String>, M2v>(r#"{"1":"   "}"#, "invalid map value");
+}
+
+#[test]
+fn and_lift_err_and_lift_preserve_streaming_bounds_with_err() {
+    type StreamingAnd = And<LenItems<1, 2>, Distinct>;
+    type Lifted = LiftErr<LenItems<1, 2>, CollectionLenLift, CollectionError<NumericError>>;
+    type Col = AndCollection<LenItems<1, 2>, AllItems<Within<1, 5>>, NumericError>;
+
+    assert_eq!(
+        assert_mapped_ok::<Vec<i32>, StreamingAnd>("[1,2]").as_inner(),
+        &[1, 2]
+    );
+    assert_mapped_err::<Vec<i32>, StreamingAnd>("[1,1]", "duplicate");
+    let pulled = Cell::new(0);
+    let and_err = <StreamingAnd as DeserializeRule<'_, Vec<i32>>>::deserialize_refined_with_err(
+        InfiniteSeqDeserializer {
+            hint: None,
+            pulled: &pulled,
+        },
+        |e| format!("and-mapped:{e}"),
+    )
+    .expect_err("and infinite abort");
+    assert_eq!(
+        and_err.to_string(),
+        "and-mapped:collection length 3 is out of allowed range",
+    );
+    assert_eq!(pulled.get(), 3);
+
+    assert_eq!(assert_mapped_ok::<Vec<i32>, Lifted>("[7]").as_inner(), &[7]);
+    assert_mapped_err::<Vec<i32>, Lifted>("[]", "collection length 0");
+    let pulled = Cell::new(0);
+    let lift_err = <Lifted as DeserializeRule<'_, Vec<i32>>>::deserialize_refined_with_err(
+        InfiniteSeqDeserializer {
+            hint: None,
+            pulled: &pulled,
+        },
+        |e| format!("lift-mapped:{e}"),
+    )
+    .expect_err("lift infinite abort");
+    assert_eq!(
+        lift_err.to_string(),
+        "lift-mapped:collection length 3 is out of allowed range",
+    );
+    assert_eq!(pulled.get(), 3);
+
+    assert_eq!(
+        assert_mapped_ok::<Vec<i32>, Col>("[1,5]").as_inner(),
+        &[1, 5]
+    );
+    assert_mapped_err::<Vec<i32>, Col>("[]", "collection length 0");
+    assert_mapped_err::<Vec<i32>, Col>("[1,9]", "index 1");
+    let pulled = Cell::new(0);
+    let col_err = <Col as DeserializeRule<'_, Vec<i32>>>::deserialize_refined_with_err(
+        InfiniteSeqDeserializer {
+            hint: None,
+            pulled: &pulled,
+        },
+        |e| format!("col-mapped:{e}"),
+    )
+    .expect_err("and_lift infinite abort");
+    assert_eq!(
+        col_err.to_string(),
+        "col-mapped:collection length 3 is out of allowed range",
+    );
+    assert_eq!(pulled.get(), 3);
+}
+
+#[test]
+fn all_arities_2_through_8_map_errors_in_deserialize_refined_with_err() {
+    type R2 = All<(AtLeast<1>, AtMost<10>)>;
+    type R3 = All<(AtLeast<1>, AtMost<10>, NotEqualTo<2>)>;
+    type R4 = All<(AtLeast<1>, AtMost<10>, NotEqualTo<2>, NotEqualTo<3>)>;
+    type R5 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+    )>;
+    type R6 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+        NotEqualTo<5>,
+    )>;
+    type R7 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+        NotEqualTo<5>,
+        NotEqualTo<6>,
+    )>;
+    type R8 = All<(
+        AtLeast<1>,
+        AtMost<10>,
+        NotEqualTo<2>,
+        NotEqualTo<3>,
+        NotEqualTo<4>,
+        NotEqualTo<5>,
+        NotEqualTo<6>,
+        NotEqualTo<7>,
+    )>;
+
+    macro_rules! check_all_mapped {
+        ($R:ty, $trailing_bad:literal) => {
+            assert_eq!(*assert_mapped_ok::<i32, $R>("8").as_inner(), 8);
+            assert_mapped_err::<i32, $R>("0", "not in admissible range");
+            assert_mapped_err::<i32, $R>($trailing_bad, "not in admissible range");
+        };
+    }
+    check_all_mapped!(R2, "11");
+    check_all_mapped!(R3, "2");
+    check_all_mapped!(R4, "3");
+    check_all_mapped!(R5, "4");
+    check_all_mapped!(R6, "5");
+    check_all_mapped!(R7, "6");
+    check_all_mapped!(R8, "7");
+}
+
+#[test]
+fn all_lift_arities_2_through_8_map_errors_in_deserialize_refined_with_err() {
+    type E = CollectionError<NumericError>;
+    type L2 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+        ),
+        E,
+    >;
+    type L3 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L4 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L5 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L6 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+            (NoneOf<EqPred<3>>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L7 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+            (NoneOf<EqPred<3>>, CollectionLenLift),
+            (NoneOf<EqPred<4>>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L8 = AllLift<
+        (
+            (LenItems<1, 3>, CollectionLenLift),
+            (AllItems<Within<1, 9>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted, CollectionLenLift),
+            (NoneOf<EqPred<2>>, CollectionLenLift),
+            (NoneOf<EqPred<3>>, CollectionLenLift),
+            (NoneOf<EqPred<4>>, CollectionLenLift),
+            (NoneOf<EqPred<5>>, CollectionLenLift),
+        ),
+        E,
+    >;
+
+    macro_rules! check_all_lift_mapped {
+        ($L:ty, $trailing_bad:literal, $needle:literal) => {
+            assert_eq!(
+                assert_mapped_ok::<Vec<i32>, $L>("[6,7,8]").as_inner(),
+                &[6, 7, 8]
+            );
+            assert_mapped_err::<Vec<i32>, $L>("[6,7,8,9]", "collection length 4");
+            assert_mapped_err::<Vec<i32>, $L>($trailing_bad, $needle);
+        };
+    }
+    check_all_lift_mapped!(L2, "[99]", "index 0");
+    check_all_lift_mapped!(L3, "[6,6]", "duplicate");
+    check_all_lift_mapped!(L4, "[8,7]", "unsorted");
+    check_all_lift_mapped!(L5, "[2,7]", "forbidden");
+    check_all_lift_mapped!(L6, "[3,7]", "forbidden");
+    check_all_lift_mapped!(L7, "[4,7]", "forbidden");
+    check_all_lift_mapped!(L8, "[5,7]", "forbidden");
 }
