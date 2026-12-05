@@ -1020,13 +1020,41 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs
   git_base_revision: be0badcfba27e4ea2174ecb5f80acd2209e31ac2
   git_head_revision: be0badcfba27e4ea2174ecb5f80acd2209e31ac2
+- id: FIX-14
+  title: Harden scripts/verify against raw identifiers, assume_, and assume_termination (Q-01..Q-03)
+  description: 'Close Q-01 (normalize/unraw every AST identifier before matching in scripts/verify), Q-02 (ban verus_builtin::assume_, assume_new_fallback, inline_air_stmt in FORBIDDEN_CALLS), and Q-03 (ban #[verifier::assume_termination] in ALWAYS_FORBIDDEN_VERIFIER_ATTRS), plus unit tests, tests/verify_gate.rs live negative controls, and docs/verification.md sync.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-16
+- id: DM-17
+  title: Update data-modelling skill to 2026-12-v7 with DM-15 and FIX-14 learnings
+  description: Fold the approved DM-15 refinement (normalize raw identifiers and derive banned calls/attributes from desugared verifier builtins and modern successor attributes in static proof-hygiene gates) into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v7, verify mado check and just validate-skills).
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FIX-14
+- id: DM-18
+  title: Confirmation data-modelling (2026-12-v7) audit of vs and full offline gate confirmation
+  description: Spawn a fresh read-only Audit-mode subagent loading data-modelling 2026-12-v7 to confirm Q-01..Q-03 closure, check scripts/verify and the workspace for any remaining bypasses, and confirm all offline gates exit 0.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-17
+- id: DM-19
+  title: 'Push verified main (post-FIX-14 / DM-18) to Draft PR #1 before starting FM-01..FM-04'
+  description: 'Push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1) cleanly before starting the formal-verification wave FM-01..FM-04.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - DM-18
 - id: FM-01
   title: Run cargo-verus-mutants exec and spec-redundancy sweep on core verified modules
   description: Execute cargo-verus-mutants across kernel/, algebra/{schema,char_set,total_map}.rs, and boundary/float.rs (both exec-body mutations and contract/redundancy operators), triage all survivors, and tighten any weak ensures/requires or under-constrained bodies.
   status: pending
   assignee: https://github.com/dkubb
   depends_on:
-  - DM-16
+  - DM-19
 - id: FM-02
   title: Prove Schema normal-form/idempotence invariants in Verus and lift pure Layer 4 helpers into verus!
   description: Define and prove explicit Schema is_canonical normal-form preservation and idempotence theorems in algebra/schema.rs, and lift pure Layer 4 decision procedures (UTF-8 width-reachability DP and Pattern strip_outer_anchors) into verified verus! functions.
