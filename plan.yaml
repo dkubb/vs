@@ -786,12 +786,14 @@ tasks:
 - id: FIX-04
   title: Fix F-09 refinement! error-block serde streaming, F-14 record! visit_seq trailing elements, and F-07 downstream macros
   description: 'Preserve DeserializeRule streaming DoS guards on refinement! with error blocks (via streaming error-mapping hook in boundary/serde.rs and macros/feature_dispatch.rs), reject trailing elements in record! visit_seq via IgnoredAny, and add dual-mode Verus+runtime consumer fixtures in tests/verus_downstream/src/lib.rs (zero mirrored features) for all 5 remaining public macros: date!, decimal!, serialize_flat!, deserialize_rule!, and admitted_set!. Verify 0 missed mutants on boundary/serde.rs, 100% 4-axis coverage, just ci, and just verify-gate.'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-07
   git_branch: dkubb/fix/fix-04-macro-serde-downstream
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-04
+  git_base_revision: a675d5aa31a6a3aadc23ba98394c2ef2573d11c2
+  git_head_revision: af5ec140f3a5203e11651a757a73139d25c80eab
 - id: FIX-05
   title: Fix F-11 enable cargo-mutants on crates/vs-macros/src/*.rs and close all survivors
   description: Add crates/vs-macros/src/*.rs to examine_globs in .cargo/mutants.toml, run lint-capped cargo-mutants over all 156 vs-macros mutants, triage and kill every non-equivalent survivor with targeted unit/compile-fail tests in crates/vs-macros, and verify 0 missed mutants, 100% 4-axis coverage, and just ci.
