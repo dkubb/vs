@@ -37,6 +37,7 @@ use crate::algebra::char_set::{
 };
 use crate::algebra::len_bound::LenBound;
 use crate::kernel::carrier::Refined;
+use crate::kernel::laws::unwrap_proved_some;
 use crate::kernel::traits::{Model, SpecRule, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd};
 use crate::primitive::float_bits::{FloatBitsError, NonNanCanonicalF64, total_order_key};
 #[cfg(verus_only)]
@@ -899,17 +900,34 @@ proof fn lemma_spec_checked_mul_pow10_val(val: int, steps: u8)
     ensures
         match spec_checked_mul_pow10(val, steps) {
             Some(scaled) => scaled == val * spec_pow10(steps as nat),
-            None => true,
+            None => (val > 0 && val * spec_pow10(steps as nat) > (i128::MAX as int)) || (val < 0
+                && val * spec_pow10(steps as nat) < (i128::MIN as int)),
         },
     decreases steps,
 {
     if steps > 0 {
         let next = val * 10;
+        let prev = spec_pow10((steps - 1) as nat);
+        lemma_pow10_pos((steps - 1) as nat);
+        assert(spec_pow10(steps as nat) == 10 * prev);
+        assert((val * 10) * prev == val * (10 * prev)) by (nonlinear_arith);
         if (i128::MIN as int) <= next && next <= (i128::MAX as int) {
             lemma_spec_checked_mul_pow10_val(next, (steps - 1) as u8);
-            let prev = spec_pow10((steps - 1) as nat);
-            assert(spec_pow10(steps as nat) == 10 * prev);
-            assert((val * 10) * prev == val * (10 * prev)) by (nonlinear_arith);
+        } else if next > (i128::MAX as int) {
+            assert(val > 0);
+            assert(next * prev >= next) by (nonlinear_arith)
+                requires
+                    next > 0,
+                    prev >= 1,
+            ;
+        } else {
+            assert(next < (i128::MIN as int));
+            assert(val < 0);
+            assert(next * prev <= next) by (nonlinear_arith)
+                requires
+                    next < 0,
+                    prev >= 1,
+            ;
         }
     }
 }
@@ -1126,6 +1144,138 @@ pub enum SpecIntFuseOutcome {
     Fused(SpecIntInterval),
 }
 
+/// Spec helper: optional mathematical integer within `i128` representable bounds.
+pub open spec fn spec_opt_in_i128(opt: Option<int>) -> bool {
+    match opt {
+        None => true,
+        Some(x) => (i128::MIN as int) <= x && x <= (i128::MAX as int),
+    }
+}
+
+/// Abstract outcome of scaling an optional decimal endpoint by `10^diff`.
+pub enum SpecScaledDecimalBound {
+    /// Unbounded endpoint (`None`).
+    Unbounded,
+    /// Negative endpoint whose scaled value falls strictly below `i128::MIN`.
+    BelowMin,
+    /// Scaled endpoint fits exactly in `i128`.
+    Exact(int),
+    /// Positive endpoint whose scaled value falls strictly above `i128::MAX`.
+    AboveMax,
+}
+
+/// Specification of scaling an optional decimal endpoint `bound` by `10^diff`.
+#[verifier::opaque]
+pub open spec fn spec_scale_decimal_bound(bound: Option<int>, diff: u8) -> SpecScaledDecimalBound {
+    match bound {
+        None => SpecScaledDecimalBound::Unbounded,
+        Some(x) => match spec_checked_mul_pow10(x, diff) {
+            Some(scaled) => SpecScaledDecimalBound::Exact(scaled),
+            None => if x > 0 {
+                SpecScaledDecimalBound::AboveMax
+            } else {
+                SpecScaledDecimalBound::BelowMin
+            },
+        },
+    }
+}
+
+/// Abstract outcome of resolving a cross-scale decimal lower bound against `wide.lo`.
+pub enum SpecResolvedDecimalLo {
+    /// Narrow lower bound exceeds `i128::MAX` at `wide`'s scale.
+    AboveMax,
+    /// Narrow lower bound falls below `i128::MIN` at `wide`'s scale while `wide.lo` is `None`.
+    BelowMinUnboundedWide,
+    /// Effective lower bound at `wide`'s scale fits in `Option<i128>`.
+    Bounded(Option<int>),
+}
+
+/// Specification of resolving `n_lo` against `w_lo` at `wide`'s scale.
+#[verifier::opaque]
+pub open spec fn spec_resolve_decimal_lo(
+    n_lo: SpecScaledDecimalBound,
+    w_lo: Option<int>,
+) -> SpecResolvedDecimalLo {
+    match n_lo {
+        SpecScaledDecimalBound::Unbounded => SpecResolvedDecimalLo::Bounded(w_lo),
+        SpecScaledDecimalBound::Exact(nl) => SpecResolvedDecimalLo::Bounded(
+            match w_lo {
+                Some(wl) => Some(
+                    if nl >= wl {
+                        nl
+                    } else {
+                        wl
+                    },
+                ),
+                None => Some(nl),
+            },
+        ),
+        SpecScaledDecimalBound::AboveMax => SpecResolvedDecimalLo::AboveMax,
+        SpecScaledDecimalBound::BelowMin => match w_lo {
+            Some(wl) => SpecResolvedDecimalLo::Bounded(Some(wl)),
+            None => SpecResolvedDecimalLo::BelowMinUnboundedWide,
+        },
+    }
+}
+
+/// Abstract outcome of resolving a cross-scale decimal upper bound against `wide.hi`.
+pub enum SpecResolvedDecimalHi {
+    /// Narrow upper bound falls below `i128::MIN` at `wide`'s scale.
+    BelowMin,
+    /// Narrow upper bound exceeds `i128::MAX` at `wide`'s scale while `wide.hi` is `None`.
+    AboveMaxUnboundedWide,
+    /// Effective upper bound at `wide`'s scale fits in `Option<i128>`.
+    Bounded(Option<int>),
+}
+
+/// Specification of resolving `n_hi` against `w_hi` at `wide`'s scale.
+#[verifier::opaque]
+pub open spec fn spec_resolve_decimal_hi(
+    n_hi: SpecScaledDecimalBound,
+    w_hi: Option<int>,
+) -> SpecResolvedDecimalHi {
+    match n_hi {
+        SpecScaledDecimalBound::Unbounded => SpecResolvedDecimalHi::Bounded(w_hi),
+        SpecScaledDecimalBound::Exact(nh) => SpecResolvedDecimalHi::Bounded(
+            match w_hi {
+                Some(wh) => Some(
+                    if nh <= wh {
+                        nh
+                    } else {
+                        wh
+                    },
+                ),
+                None => Some(nh),
+            },
+        ),
+        SpecScaledDecimalBound::BelowMin => SpecResolvedDecimalHi::BelowMin,
+        SpecScaledDecimalBound::AboveMax => match w_hi {
+            Some(wh) => SpecResolvedDecimalHi::Bounded(Some(wh)),
+            None => SpecResolvedDecimalHi::AboveMaxUnboundedWide,
+        },
+    }
+}
+
+/// Spec helper: construct a canonical decimal interval from resolved `hi_scale` bounds.
+#[verifier::opaque]
+pub open spec fn spec_decimal_interval_from_bounds(
+    hi_scale: u8,
+    lo: Option<int>,
+    hi: Option<int>,
+) -> SpecIntFuseOutcome {
+    match (lo, hi) {
+        (Some(l), Some(h)) if l > h => SpecIntFuseOutcome::Disjoint,
+        _ => {
+            let (kind, c_lo, c_hi) = spec_canon_int_interval(
+                IntScalarKind::Decimal { scale: hi_scale },
+                lo,
+                hi,
+            );
+            SpecIntFuseOutcome::Fused(SpecIntInterval { kind, lo: c_lo, hi: c_hi })
+        },
+    }
+}
+
 /// Specification of [`fuse_int_intervals`] matching the executable algorithm.
 #[verifier::opaque]
 pub open spec fn spec_fuse_int_intervals(
@@ -1154,31 +1304,46 @@ pub open spec fn spec_fuse_int_intervals(
                 } else {
                     (s1, (s1 - s2) as u8, b, a)
                 };
-                let narrow_lo_opt = match narrow.lo {
-                    Some(x) => match spec_checked_mul_pow10(x, diff) {
-                        Some(s) => Some(Some(s)),
-                        None => None,
-                    },
-                    None => Some(None),
-                };
-                let narrow_hi_opt = match narrow.hi {
-                    Some(x) => match spec_checked_mul_pow10(x, diff) {
-                        Some(s) => Some(Some(s)),
-                        None => None,
-                    },
-                    None => Some(None),
-                };
-                match (narrow_lo_opt, narrow_hi_opt) {
-                    (Some(n_lo), Some(n_hi)) => {
-                        let target = IntScalarKind::Decimal { scale: hi_scale };
-                        let a_aligned = SpecIntInterval { kind: target, lo: n_lo, hi: n_hi };
-                        let b_aligned = SpecIntInterval { kind: target, lo: wide.lo, hi: wide.hi };
-                        match spec_int_interval_intersect_same_kind(a_aligned, b_aligned) {
-                            Some(iv) => SpecIntFuseOutcome::Fused(iv),
-                            None => SpecIntFuseOutcome::Disjoint,
-                        }
-                    },
-                    _ => SpecIntFuseOutcome::Incompatible,
+                if !(spec_opt_in_i128(wide.lo) && spec_opt_in_i128(wide.hi)) {
+                    SpecIntFuseOutcome::Incompatible
+                } else {
+                    let n_lo = spec_scale_decimal_bound(narrow.lo, diff);
+                    let n_hi = spec_scale_decimal_bound(narrow.hi, diff);
+                    match (
+                        spec_resolve_decimal_lo(n_lo, wide.lo),
+                        spec_resolve_decimal_hi(n_hi, wide.hi),
+                    ) {
+                        (SpecResolvedDecimalLo::AboveMax, _) => {
+                            if wide.hi.is_some() {
+                                SpecIntFuseOutcome::Disjoint
+                            } else {
+                                SpecIntFuseOutcome::Fused(narrow)
+                            }
+                        },
+                        (_, SpecResolvedDecimalHi::BelowMin) => {
+                            if wide.lo.is_some() {
+                                SpecIntFuseOutcome::Disjoint
+                            } else {
+                                SpecIntFuseOutcome::Fused(narrow)
+                            }
+                        },
+                        (
+                            SpecResolvedDecimalLo::Bounded(lo),
+                            SpecResolvedDecimalHi::Bounded(hi),
+                        ) => spec_decimal_interval_from_bounds(hi_scale, lo, hi),
+                        (SpecResolvedDecimalLo::BelowMinUnboundedWide, _) => match (n_hi, wide.hi) {
+                            (SpecScaledDecimalBound::Exact(nh), Some(wh)) if nh <= wh => {
+                                SpecIntFuseOutcome::Fused(narrow)
+                            },
+                            _ => SpecIntFuseOutcome::Incompatible,
+                        },
+                        (_, SpecResolvedDecimalHi::AboveMaxUnboundedWide) => match (n_lo, wide.lo) {
+                            (SpecScaledDecimalBound::Exact(nl), Some(wl)) if nl >= wl => {
+                                SpecIntFuseOutcome::Fused(narrow)
+                            },
+                            _ => SpecIntFuseOutcome::Incompatible,
+                        },
+                    }
                 }
             }
         },
@@ -1291,6 +1456,10 @@ pub proof fn lemma_spec_fuse_int_intervals_denotes(
         },
 {
     reveal(spec_fuse_int_intervals);
+    reveal(spec_scale_decimal_bound);
+    reveal(spec_resolve_decimal_lo);
+    reveal(spec_resolve_decimal_hi);
+    reveal(spec_decimal_interval_from_bounds);
     match (a.kind, b.kind) {
         (IntScalarKind::Integer, IntScalarKind::Integer)
         | (IntScalarKind::Duration, IntScalarKind::Duration)
@@ -1334,30 +1503,143 @@ pub proof fn lemma_spec_fuse_int_intervals_denotes(
                             val_scale,
                         );
                     }
-                    let narrow_lo_opt = match narrow.lo {
-                        Some(x) => match spec_checked_mul_pow10(x, diff) {
-                            Some(s) => Some(Some(s)),
-                            None => None,
-                        },
-                        None => Some(None),
-                    };
-                    let narrow_hi_opt = match narrow.hi {
-                        Some(x) => match spec_checked_mul_pow10(x, diff) {
-                            Some(s) => Some(Some(s)),
-                            None => None,
-                        },
-                        None => Some(None),
-                    };
-                    if let (Some(n_lo), Some(n_hi)) = (narrow_lo_opt, narrow_hi_opt) {
-                        lemma_decimal_same_scale_intersect_denotes(
-                            hi_scale,
-                            n_lo,
-                            n_hi,
-                            wide.lo,
-                            wide.hi,
-                            mantissa,
-                            val_scale,
-                        );
+                    if spec_opt_in_i128(wide.lo) && spec_opt_in_i128(wide.hi) {
+                        lemma_pow10_pos(val_scale);
+                        let p_val = spec_pow10(val_scale);
+                        let n_lo = spec_scale_decimal_bound(narrow.lo, diff);
+                        let n_hi = spec_scale_decimal_bound(narrow.hi, diff);
+                        match (
+                            spec_resolve_decimal_lo(n_lo, wide.lo),
+                            spec_resolve_decimal_hi(n_hi, wide.hi),
+                        ) {
+                            (SpecResolvedDecimalLo::AboveMax, _) => {
+                                let nl_s = narrow.lo.unwrap() * spec_pow10(diff as nat);
+                                if let Some(wh) = wide.hi {
+                                    assert(nl_s * p_val > wh * p_val) by (nonlinear_arith)
+                                        requires
+                                            nl_s > wh,
+                                            p_val >= 1,
+                                    ;
+                                } else if let Some(wl) = wide.lo {
+                                    assert(nl_s * p_val > wl * p_val) by (nonlinear_arith)
+                                        requires
+                                            nl_s > wl,
+                                            p_val >= 1,
+                                    ;
+                                }
+                            },
+                            (_, SpecResolvedDecimalHi::BelowMin) => {
+                                let nh_s = narrow.hi.unwrap() * spec_pow10(diff as nat);
+                                if let Some(wl) = wide.lo {
+                                    assert(nh_s * p_val < wl * p_val) by (nonlinear_arith)
+                                        requires
+                                            nh_s < wl,
+                                            p_val >= 1,
+                                    ;
+                                } else if let Some(wh) = wide.hi {
+                                    assert(nh_s * p_val < wh * p_val) by (nonlinear_arith)
+                                        requires
+                                            nh_s < wh,
+                                            p_val >= 1,
+                                    ;
+                                }
+                            },
+                            (
+                                SpecResolvedDecimalLo::Bounded(lo),
+                                SpecResolvedDecimalHi::Bounded(hi),
+                            ) => {
+                                if let (SpecScaledDecimalBound::Exact(nl), Some(wl)) = (
+                                    n_lo,
+                                    wide.lo,
+                                ) {
+                                    assert(nl >= wl ==> nl * p_val >= wl * p_val)
+                                        by (nonlinear_arith)
+                                        requires
+                                            p_val >= 1,
+                                    ;
+                                    assert(wl >= nl ==> wl * p_val >= nl * p_val)
+                                        by (nonlinear_arith)
+                                        requires
+                                            p_val >= 1,
+                                    ;
+                                } else if let (SpecScaledDecimalBound::BelowMin, Some(wl)) = (
+                                    n_lo,
+                                    wide.lo,
+                                ) {
+                                    let nl_s = narrow.lo.unwrap() * spec_pow10(diff as nat);
+                                    assert(nl_s * p_val < wl * p_val) by (nonlinear_arith)
+                                        requires
+                                            nl_s < wl,
+                                            p_val >= 1,
+                                    ;
+                                }
+                                if let (SpecScaledDecimalBound::Exact(nh), Some(wh)) = (
+                                    n_hi,
+                                    wide.hi,
+                                ) {
+                                    assert(nh <= wh ==> nh * p_val <= wh * p_val)
+                                        by (nonlinear_arith)
+                                        requires
+                                            p_val >= 1,
+                                    ;
+                                    assert(wh <= nh ==> wh * p_val <= nh * p_val)
+                                        by (nonlinear_arith)
+                                        requires
+                                            p_val >= 1,
+                                    ;
+                                } else if let (SpecScaledDecimalBound::AboveMax, Some(wh)) = (
+                                    n_hi,
+                                    wide.hi,
+                                ) {
+                                    let nh_s = narrow.hi.unwrap() * spec_pow10(diff as nat);
+                                    assert(wh * p_val < nh_s * p_val) by (nonlinear_arith)
+                                        requires
+                                            wh < nh_s,
+                                            p_val >= 1,
+                                    ;
+                                }
+                                match (lo, hi) {
+                                    (Some(l), Some(h)) if l > h => {
+                                        assert(l * p_val > h * p_val) by (nonlinear_arith)
+                                            requires
+                                                l > h,
+                                                p_val >= 1,
+                                        ;
+                                    },
+                                    _ => {
+                                        lemma_reduce_decimal_props(hi_scale, lo, hi);
+                                    },
+                                }
+                            },
+                            (SpecResolvedDecimalLo::BelowMinUnboundedWide, _) => {
+                                if let (SpecScaledDecimalBound::Exact(nh), Some(wh)) = (
+                                    n_hi,
+                                    wide.hi,
+                                ) {
+                                    if nh <= wh {
+                                        assert(nh * p_val <= wh * p_val) by (nonlinear_arith)
+                                            requires
+                                                nh <= wh,
+                                                p_val >= 1,
+                                        ;
+                                    }
+                                }
+                            },
+                            (_, SpecResolvedDecimalHi::AboveMaxUnboundedWide) => {
+                                if let (SpecScaledDecimalBound::Exact(nl), Some(wl)) = (
+                                    n_lo,
+                                    wide.lo,
+                                ) {
+                                    if nl >= wl {
+                                        assert(nl * p_val >= wl * p_val) by (nonlinear_arith)
+                                            requires
+                                                nl >= wl,
+                                                p_val >= 1,
+                                        ;
+                                    }
+                                }
+                            },
+                        }
                     }
                 }
             }
@@ -1652,16 +1934,129 @@ impl IntInterval {
     }
 }
 
+/// Runtime outcome of scaling an optional decimal endpoint by `10^diff`.
+#[derive(Clone, Copy)]
+enum ScaledDecimalBound {
+    Unbounded,
+    BelowMin,
+    Exact(i128),
+    AboveMax,
+}
+
+impl ScaledDecimalBound {
+    closed spec fn spec_model(self) -> SpecScaledDecimalBound {
+        match self {
+            Self::Unbounded => SpecScaledDecimalBound::Unbounded,
+            Self::BelowMin => SpecScaledDecimalBound::BelowMin,
+            Self::Exact(x) => SpecScaledDecimalBound::Exact(x as int),
+            Self::AboveMax => SpecScaledDecimalBound::AboveMax,
+        }
+    }
+}
+
+/// Runtime outcome of resolving a cross-scale decimal lower bound against `wide.lo`.
+#[derive(Clone, Copy)]
+enum ResolvedDecimalLo {
+    AboveMax,
+    BelowMinUnboundedWide,
+    Bounded(Option<i128>),
+}
+
+impl ResolvedDecimalLo {
+    closed spec fn spec_model(self) -> SpecResolvedDecimalLo {
+        match self {
+            Self::AboveMax => SpecResolvedDecimalLo::AboveMax,
+            Self::BelowMinUnboundedWide => SpecResolvedDecimalLo::BelowMinUnboundedWide,
+            Self::Bounded(opt) => SpecResolvedDecimalLo::Bounded(spec_opt_i128_model(opt)),
+        }
+    }
+}
+
+/// Runtime outcome of resolving a cross-scale decimal upper bound against `wide.hi`.
+#[derive(Clone, Copy)]
+enum ResolvedDecimalHi {
+    BelowMin,
+    AboveMaxUnboundedWide,
+    Bounded(Option<i128>),
+}
+
+impl ResolvedDecimalHi {
+    closed spec fn spec_model(self) -> SpecResolvedDecimalHi {
+        match self {
+            Self::BelowMin => SpecResolvedDecimalHi::BelowMin,
+            Self::AboveMaxUnboundedWide => SpecResolvedDecimalHi::AboveMaxUnboundedWide,
+            Self::Bounded(opt) => SpecResolvedDecimalHi::Bounded(spec_opt_i128_model(opt)),
+        }
+    }
+}
+
+const fn scale_decimal_bound(bound: Option<i128>, diff: u8) -> (out: ScaledDecimalBound)
+    ensures
+        out.spec_model() == spec_scale_decimal_bound(spec_opt_i128_model(bound), diff),
+{
+    proof {
+        reveal(spec_scale_decimal_bound);
+    }
+    match bound {
+        None => ScaledDecimalBound::Unbounded,
+        Some(x) => match checked_mul_pow10(x, diff) {
+            Some(scaled) => ScaledDecimalBound::Exact(scaled),
+            None => if x > 0 {
+                ScaledDecimalBound::AboveMax
+            } else {
+                ScaledDecimalBound::BelowMin
+            },
+        },
+    }
+}
+
+const fn resolve_decimal_lo(n_lo: ScaledDecimalBound, w_lo: Option<i128>) -> (out:
+    ResolvedDecimalLo)
+    ensures
+        out.spec_model() == spec_resolve_decimal_lo(n_lo.spec_model(), spec_opt_i128_model(w_lo)),
+{
+    proof {
+        reveal(spec_resolve_decimal_lo);
+    }
+    match n_lo {
+        ScaledDecimalBound::Unbounded => ResolvedDecimalLo::Bounded(w_lo),
+        ScaledDecimalBound::Exact(nl) => ResolvedDecimalLo::Bounded(max_opt_i128(Some(nl), w_lo)),
+        ScaledDecimalBound::AboveMax => ResolvedDecimalLo::AboveMax,
+        ScaledDecimalBound::BelowMin => match w_lo {
+            Some(wl) => ResolvedDecimalLo::Bounded(Some(wl)),
+            None => ResolvedDecimalLo::BelowMinUnboundedWide,
+        },
+    }
+}
+
+const fn resolve_decimal_hi(n_hi: ScaledDecimalBound, w_hi: Option<i128>) -> (out:
+    ResolvedDecimalHi)
+    ensures
+        out.spec_model() == spec_resolve_decimal_hi(n_hi.spec_model(), spec_opt_i128_model(w_hi)),
+{
+    proof {
+        reveal(spec_resolve_decimal_hi);
+    }
+    match n_hi {
+        ScaledDecimalBound::Unbounded => ResolvedDecimalHi::Bounded(w_hi),
+        ScaledDecimalBound::Exact(nh) => ResolvedDecimalHi::Bounded(min_opt_i128(Some(nh), w_hi)),
+        ScaledDecimalBound::BelowMin => ResolvedDecimalHi::BelowMin,
+        ScaledDecimalBound::AboveMax => match w_hi {
+            Some(wh) => ResolvedDecimalHi::Bounded(Some(wh)),
+            None => ResolvedDecimalHi::AboveMaxUnboundedWide,
+        },
+    }
+}
+
 /// Fuse two [`IntInterval`]s when they belong to the same domain family
 /// (aligning differing decimal scales via overflow-checked multiplication by
-/// `10^diff`).
+/// `10^diff`, resolving disjointness and subsumption even on `i128` overflow).
 #[expect(
     clippy::arithmetic_side_effects,
-    clippy::single_match_else,
-    clippy::too_many_lines,
-    reason = "Verus proves s1 < s2 or s2 <= s1 before u8 subtraction and erases inline proof blocks"
+    clippy::option_if_let_else,
+    reason = "Verus proves s1 < s2 or s2 <= s1 before u8 subtraction and cannot use Option::map_or"
 )]
-const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOutcome)
+fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOutcome)
     ensures
         res.spec_model() == spec_fuse_int_intervals(a.model(), b.model()),
         match res {
@@ -1680,8 +2075,12 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
 {
     proof {
         reveal(spec_fuse_int_intervals);
+        reveal(spec_scale_decimal_bound);
+        reveal(spec_resolve_decimal_lo);
+        reveal(spec_resolve_decimal_hi);
+        reveal(spec_decimal_interval_from_bounds);
     }
-    match (a.kind(), b.kind()) {
+    let out = match (a.kind(), b.kind()) {
         (IntScalarKind::Integer, IntScalarKind::Integer)
         | (IntScalarKind::Duration, IntScalarKind::Duration)
         | (IntScalarKind::Date, IntScalarKind::Date)
@@ -1695,138 +2094,70 @@ const fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOu
             } else {
                 (s1, s1 - s2, b, a)
             };
-            let narrow_lo = match narrow.lo() {
-                Some(x) => match checked_mul_pow10(x, diff) {
-                    Some(scaled) => Some(scaled),
-                    None => return IntFuseOutcome::Incompatible,
-                },
-                None => None,
-            };
-            let narrow_hi = match narrow.hi() {
-                Some(x) => match checked_mul_pow10(x, diff) {
-                    Some(scaled) => Some(scaled),
-                    None => return IntFuseOutcome::Incompatible,
-                },
-                None => None,
-            };
-            let lo = max_opt_i128(narrow_lo, wide.lo());
-            let hi = min_opt_i128(narrow_hi, wide.hi());
-            let target_kind = IntScalarKind::Decimal { scale: hi_scale };
-            match IntInterval::try_new(target_kind, lo, hi) {
-                Ok(iv) => {
-                    proof {
-                        let narrow_scale = if s1 < s2 {
-                            s1
-                        } else {
-                            s2
-                        };
-                        assert forall|v: SpecSchemaValue|
-                            spec_int_interval_denotes(iv.model(), v) <==> (
-                            spec_int_interval_denotes(a.model(), v) && spec_int_interval_denotes(
-                                b.model(),
-                                v,
-                            )) by {
-                            if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                                lemma_pow10_pos(val_scale);
-                                if let Some(x) = narrow.model().lo {
-                                    lemma_mul_pow10_preserves_decimal_le(
-                                        x,
-                                        narrow_scale as nat,
-                                        diff as nat,
-                                        mantissa,
-                                        val_scale,
-                                    );
-                                }
-                                if let Some(x) = narrow.model().hi {
-                                    lemma_mul_pow10_preserves_decimal_le(
-                                        x,
-                                        narrow_scale as nat,
-                                        diff as nat,
-                                        mantissa,
-                                        val_scale,
-                                    );
-                                }
-                                let p_val = spec_pow10(val_scale);
-                                if let (Some(x), Some(y)) = (
-                                    spec_opt_i128_model(narrow_lo),
-                                    wide.model().lo,
-                                ) {
-                                    assert(x >= y ==> x * p_val >= y * p_val) by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                    assert(y >= x ==> y * p_val >= x * p_val) by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                }
-                                if let (Some(x), Some(y)) = (
-                                    spec_opt_i128_model(narrow_hi),
-                                    wide.model().hi,
-                                ) {
-                                    assert(x <= y ==> x * p_val <= y * p_val) by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                    assert(y <= x ==> y * p_val <= x * p_val) by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                }
-                            }
-                        };
-                    }
-                    IntFuseOutcome::Fused(iv)
-                },
-                Err(_) => {
-                    proof {
-                        let narrow_scale = if s1 < s2 {
-                            s1
-                        } else {
-                            s2
-                        };
-                        assert forall|v: SpecSchemaValue|
-                            !(spec_int_interval_denotes(a.model(), v) && spec_int_interval_denotes(
-                                b.model(),
-                                v,
-                            )) by {
-                            if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                                lemma_pow10_pos(val_scale);
-                                if let Some(x) = narrow.model().lo {
-                                    lemma_mul_pow10_preserves_decimal_le(
-                                        x,
-                                        narrow_scale as nat,
-                                        diff as nat,
-                                        mantissa,
-                                        val_scale,
-                                    );
-                                }
-                                if let Some(x) = narrow.model().hi {
-                                    lemma_mul_pow10_preserves_decimal_le(
-                                        x,
-                                        narrow_scale as nat,
-                                        diff as nat,
-                                        mantissa,
-                                        val_scale,
-                                    );
-                                }
-                                let l = lo.unwrap();
-                                let h = hi.unwrap();
-                                let p_val = spec_pow10(val_scale);
-                                assert((l as int) * p_val > (h as int) * p_val) by (nonlinear_arith)
-                                    requires
-                                        l > h,
-                                        p_val >= 1,
-                                ;
-                            }
-                        };
-                    }
+            proof {
+                wide.lemma_wf();
+            }
+            let n_lo = scale_decimal_bound(narrow.lo(), diff);
+            let n_hi = scale_decimal_bound(narrow.hi(), diff);
+            match (resolve_decimal_lo(n_lo, wide.lo()), resolve_decimal_hi(n_hi, wide.hi())) {
+                (ResolvedDecimalLo::AboveMax, _) => if wide.hi().is_some() {
                     IntFuseOutcome::Disjoint
+                } else {
+                    IntFuseOutcome::Fused(*narrow)
+                },
+                (_, ResolvedDecimalHi::BelowMin) => if wide.lo().is_some() {
+                    IntFuseOutcome::Disjoint
+                } else {
+                    IntFuseOutcome::Fused(*narrow)
+                },
+                (ResolvedDecimalLo::Bounded(lo), ResolvedDecimalHi::Bounded(hi)) => {
+                    let target_kind = IntScalarKind::Decimal { scale: hi_scale };
+                    match IntInterval::try_new(target_kind, lo, hi) {
+                        Ok(iv) => IntFuseOutcome::Fused(iv),
+                        Err(_) => IntFuseOutcome::Disjoint,
+                    }
+                },
+                (ResolvedDecimalLo::BelowMinUnboundedWide, _) => {
+                    let wh = unwrap_proved_some(wide.hi());
+                    if let ScaledDecimalBound::Exact(nh) = n_hi {
+                        if nh <= wh {
+                            IntFuseOutcome::Fused(*narrow)
+                        } else {
+                            IntFuseOutcome::Incompatible
+                        }
+                    } else {
+                        IntFuseOutcome::Incompatible
+                    }
+                },
+                (_, ResolvedDecimalHi::AboveMaxUnboundedWide) => {
+                    let wl = unwrap_proved_some(wide.lo());
+                    if let ScaledDecimalBound::Exact(nl) = n_lo {
+                        if nl >= wl {
+                            IntFuseOutcome::Fused(*narrow)
+                        } else {
+                            IntFuseOutcome::Incompatible
+                        }
+                    } else {
+                        IntFuseOutcome::Incompatible
+                    }
                 },
             }
         },
         _ => IntFuseOutcome::Disjoint,
+    };
+    proof {
+        assert forall|v: SpecSchemaValue|
+            match out {
+                IntFuseOutcome::Incompatible => true,
+                IntFuseOutcome::Disjoint => !(spec_int_interval_denotes(a.model(), v)
+                    && spec_int_interval_denotes(b.model(), v)),
+                IntFuseOutcome::Fused(iv) => spec_int_interval_denotes(iv.model(), v) <==> (
+                spec_int_interval_denotes(a.model(), v) && spec_int_interval_denotes(b.model(), v)),
+            } by {
+            lemma_spec_fuse_int_intervals_denotes(a.model(), b.model(), v);
+        };
     }
+    out
 }
 
 /// Abstract model for [`FloatInterval`].
@@ -8060,7 +8391,7 @@ proof fn lemma_schemas_incompatible_sym(a: SpecSchema, b: SpecSchema)
     clippy::unneeded_field_pattern,
     reason = "explicit field wildcards satisfy rest_pattern_accessible_field"
 )]
-const fn schemas_incompatible_exec(a: &Schema, b: &Schema) -> (incompatible: bool)
+fn schemas_incompatible_exec(a: &Schema, b: &Schema) -> (incompatible: bool)
     ensures
         incompatible <==> spec_schemas_incompatible(a.model(), b.model()),
 {
@@ -10135,6 +10466,10 @@ proof fn lemma_spec_fuse_int_intervals_valid(a: SpecIntInterval, b: SpecIntInter
         },
 {
     reveal(spec_fuse_int_intervals);
+    reveal(spec_scale_decimal_bound);
+    reveal(spec_resolve_decimal_lo);
+    reveal(spec_resolve_decimal_hi);
+    reveal(spec_decimal_interval_from_bounds);
     match (a.kind, b.kind) {
         (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => {
             if s1 == s2 {
@@ -10171,50 +10506,26 @@ proof fn lemma_spec_fuse_int_intervals_valid(a: SpecIntInterval, b: SpecIntInter
                 } else {
                     (s1, (s1 - s2) as u8, b, a)
                 };
-                let narrow_lo_opt = match narrow.lo {
-                    Some(x) => match spec_checked_mul_pow10(x, diff) {
-                        Some(s) => Some(Some(s)),
-                        None => None,
-                    },
-                    None => Some(None),
-                };
-                let narrow_hi_opt = match narrow.hi {
-                    Some(x) => match spec_checked_mul_pow10(x, diff) {
-                        Some(s) => Some(Some(s)),
-                        None => None,
-                    },
-                    None => Some(None),
-                };
-                if let (Some(n_lo), Some(n_hi)) = (narrow_lo_opt, narrow_hi_opt) {
-                    let target = IntScalarKind::Decimal { scale: hi_scale };
-                    let a_aligned = SpecIntInterval { kind: target, lo: n_lo, hi: n_hi };
-                    let b_aligned = SpecIntInterval { kind: target, lo: wide.lo, hi: wide.hi };
-                    if let Some(_) = spec_int_interval_intersect_same_kind(a_aligned, b_aligned) {
-                        let lo = match (a_aligned.lo, b_aligned.lo) {
-                            (Some(x), Some(y)) => Some(
-                                if x >= y {
-                                    x
-                                } else {
-                                    y
-                                },
-                            ),
-                            (Some(x), None) => Some(x),
-                            (None, Some(y)) => Some(y),
-                            (None, None) => None,
-                        };
-                        let hi = match (a_aligned.hi, b_aligned.hi) {
-                            (Some(x), Some(y)) => Some(
-                                if x <= y {
-                                    x
-                                } else {
-                                    y
-                                },
-                            ),
-                            (Some(x), None) => Some(x),
-                            (None, Some(y)) => Some(y),
-                            (None, None) => None,
-                        };
-                        lemma_reduce_decimal_props(hi_scale, lo, hi);
+                if spec_opt_in_i128(wide.lo) && spec_opt_in_i128(wide.hi) {
+                    reveal(spec_scale_decimal_bound);
+                    reveal(spec_resolve_decimal_lo);
+                    reveal(spec_resolve_decimal_hi);
+                    reveal(spec_decimal_interval_from_bounds);
+                    let n_lo = spec_scale_decimal_bound(narrow.lo, diff);
+                    let n_hi = spec_scale_decimal_bound(narrow.hi, diff);
+                    if let (
+                        SpecResolvedDecimalLo::Bounded(lo),
+                        SpecResolvedDecimalHi::Bounded(hi),
+                    ) = (
+                        spec_resolve_decimal_lo(n_lo, wide.lo),
+                        spec_resolve_decimal_hi(n_hi, wide.hi),
+                    ) {
+                        match (lo, hi) {
+                            (Some(l), Some(h)) if l > h => {},
+                            _ => {
+                                lemma_reduce_decimal_props(hi_scale, lo, hi);
+                            },
+                        }
                     }
                 }
             }
@@ -13141,12 +13452,195 @@ mod tests {
         let d_big_hi =
             Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(i128::MAX))
                 .expect("ok");
+        // `[i128::MAX, +inf)@s0` lies strictly above `[2.25, 4.75]@s2` -> disjoint (`Empty`),
+        // while `(-inf, i128::MAX]@s0` strictly contains `[2.25, 4.75]@s2` -> fuses to `d_s2`.
+        assert_eq!(Schema::intersect(d_big_lo, d_s2.clone()), Schema::empty());
         assert_eq!(
-            view_tag(&Schema::intersect(d_big_lo, d_s2.clone()).view()),
+            Schema::intersect(d_big_hi, d_s2),
+            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(225), Some(475),)
+                .expect("ok")
+        );
+    }
+
+    #[test]
+    fn schema_intersect_decimal_cross_scale_overflow_disjoint_and_associative() {
+        // Exact counterexample surfaced by `fuzz_schema_proptest` (`FM-04`):
+        // cross-scale decimal `i128` alignment overflow previously returned
+        // `Incompatible` instead of `Disjoint`, breaking associativity.
+        let a = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 1 },
+            Some(85_404_201_893_882_594_751_592_058_335_816_335_424),
+            Some(85_404_201_893_882_594_751_592_058_335_816_335_424),
+        )
+        .expect("ok");
+        let b = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 4 },
+            Some(-6),
+            Some(145_454_031_350_518_580_846_454_704_124_408_643_648),
+        )
+        .expect("ok");
+        let c =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(7)).expect("ok");
+        assert_eq!(Schema::intersect(a.clone(), b.clone()), Schema::empty());
+        assert_eq!(
+            Schema::intersect(Schema::intersect(a.clone(), b.clone()), c.clone()),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::intersect(a, Schema::intersect(b, c)),
+            Schema::empty()
+        );
+
+        // Positive overflow with open-above wide interval subsumes narrow (`Fused(narrow)`).
+        let hi_pos =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MAX), None)
+                .expect("ok");
+        let wide_lo_only =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(1), None).expect("ok");
+        assert_eq!(
+            Schema::intersect(hi_pos.clone(), wide_lo_only.clone()),
+            hi_pos
+        );
+
+        // Negative `hi` overflow: disjoint when `wide.lo.is_some()`, subsumes `narrow` when `None`.
+        let lo_neg =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(i128::MIN))
+                .expect("ok");
+        let wide_hi_only =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, None, Some(475)).expect("ok");
+        assert_eq!(
+            Schema::intersect(lo_neg.clone(), wide_lo_only.clone()),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::intersect(lo_neg.clone(), wide_hi_only.clone()),
+            lo_neg
+        );
+
+        // Negative `lo` overflow: fuses when `wide.lo.is_some()`, incompatible when `wide.lo.is_none()`.
+        let open_from_min =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MIN), None)
+                .expect("ok");
+        assert_eq!(
+            Schema::intersect(open_from_min.clone(), wide_lo_only.clone()),
+            wide_lo_only
+        );
+        assert_eq!(
+            view_tag(&Schema::intersect(open_from_min, wide_hi_only).view()),
+            "intersection"
+        );
+
+        // Positive `hi` overflow with open-above wide interval stays genuinely incompatible.
+        let open_to_max =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(i128::MAX))
+                .expect("ok");
+        assert_eq!(
+            view_tag(&Schema::intersect(open_to_max, wide_lo_only).view()),
+            "intersection"
+        );
+
+        // Real 96-bit `rust_decimal::Decimal` range extremes across scales 0 and 10.
+        let max_dec = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_i128;
+        let d_max_s0 = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            Some(max_dec),
+            Some(max_dec),
+        )
+        .expect("ok");
+        let d_small_s10 = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 10 },
+            Some(1),
+            Some(10_000_000_001),
+        )
+        .expect("ok");
+        assert_eq!(Schema::intersect(d_max_s0, d_small_s10), Schema::empty());
+    }
+
+    #[test]
+    fn schema_intersect_decimal_cross_scale_overflow_subsumption() {
+        // Subsumption regression (second `fuzz_schema_proptest` counterexample):
+        // overflowing `narrow.lo` / `narrow.hi` with exact opposite endpoint inside
+        // half-open `wide` fuses cleanly to `narrow` and stays associative.
+        let sub_a = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 1 },
+            None,
+            Some(i128::from(i64::MAX)),
+        )
+        .expect("ok");
+        let sub_b = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            None,
+            Some(i128::from(i64::MIN)),
+        )
+        .expect("ok");
+        let sub_c = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            Some(i128::MIN),
+            Some(5),
+        )
+        .expect("ok");
+        let sub_expected = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            Some(i128::MIN),
+            Some(i128::from(i64::MIN)),
+        )
+        .expect("ok");
+        assert_eq!(
+            Schema::intersect(
+                Schema::intersect(sub_a.clone(), sub_b.clone()),
+                sub_c.clone()
+            ),
+            sub_expected
+        );
+        assert_eq!(
+            Schema::intersect(sub_a, Schema::intersect(sub_b, sub_c)),
+            sub_expected
+        );
+
+        // Cover `nh <= wh` (Fused) vs `nh > wh` (Incompatible) and `nl >= wl` (Fused)
+        // vs `nl < wl` (Incompatible) for both half-open subsumption arms.
+        let wide_hi_s2 =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, None, Some(201)).expect("ok");
+        let wide_lo_s2 =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(201), None).expect("ok");
+        let narrow_sub_hi = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            Some(i128::MIN),
+            Some(2),
+        )
+        .expect("ok");
+        let narrow_over_hi = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            Some(i128::MIN),
+            Some(5),
+        )
+        .expect("ok");
+        let narrow_sub_lo = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            Some(3),
+            Some(i128::MAX),
+        )
+        .expect("ok");
+        let narrow_under_lo = Schema::try_interval(
+            IntScalarKind::Decimal { scale: 0 },
+            Some(1),
+            Some(i128::MAX),
+        )
+        .expect("ok");
+        assert_eq!(
+            Schema::intersect(narrow_sub_hi.clone(), wide_hi_s2.clone()),
+            narrow_sub_hi
+        );
+        assert_eq!(
+            view_tag(&Schema::intersect(narrow_over_hi, wide_hi_s2).view()),
             "intersection"
         );
         assert_eq!(
-            view_tag(&Schema::intersect(d_big_hi, d_s2).view()),
+            Schema::intersect(narrow_sub_lo.clone(), wide_lo_s2.clone()),
+            narrow_sub_lo
+        );
+        assert_eq!(
+            view_tag(&Schema::intersect(narrow_under_lo, wide_lo_s2).view()),
             "intersection"
         );
     }
@@ -13944,11 +14438,11 @@ mod tests {
     fn branch_list_intersection_enforces_pairwise_incompatibility() {
         let int_a = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
         let int_b = Schema::try_interval(IntScalarKind::Integer, Some(5), Some(15)).expect("ok");
-        let dec_max =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MAX), None)
+        let dec_min =
+            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MIN), None)
                 .expect("ok");
         let dec_s2 =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(1), None).expect("ok");
+            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, None, Some(1)).expect("ok");
         let flt_a = Schema::try_float_interval(Some(0.0), Some(2.0)).expect("ok");
         let flt_b = Schema::try_float_interval(Some(1.0), Some(3.0)).expect("ok");
         let enum_a = Schema::try_enumerated(vec!["a".into(), "b".into()]).expect("ok");
@@ -13986,10 +14480,11 @@ mod tests {
             );
         }
 
-        // Accepted incompatible pairs (decimal overflow, opposite-unit Str hi>0,
-        // same-domain Str+Regex, combinator+leaf, combinator+combinator).
+        // Accepted incompatible pairs (unrepresentable half-open decimal overflow,
+        // opposite-unit Str hi>0, same-domain Str+Regex, combinator+leaf,
+        // combinator+combinator).
         let accepted = [
-            (dec_max, dec_s2),
+            (dec_min, dec_s2),
             (str_chars_a.clone(), str_bytes_a.clone()),
             (str_chars_a, rx_a.clone()),
             (rx_a.clone(), u_ab.clone()),
