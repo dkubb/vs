@@ -1135,3 +1135,10 @@ tasks:
   - FIX-15
   - DM-20
   - FM-04
+- id: FM-06
+  title: Test Rust Test Isolator (RTI aacd9ae8) on vs and report findings to RTI owner
+  description: Verify RTI candidate aacd9ae8 and pinned RTI_MUTANTS SHA-256s, read RTI SKILL.md/README.md, exercise RTI in --function and diff modes across vs (both Verus and non-Verus functions, vs-core and vs-macros), inspect isolated per-method coverage/mutation attribution gaps, and send structured feedback + return address to RTI owner conversation f8561f7a-1f89-425c-a582-ff920009d396 via agy.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-02
