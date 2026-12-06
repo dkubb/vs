@@ -42,7 +42,9 @@ use verus_syn::{
     ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType, Ident, ImplItem, ImplItemConst,
     ImplItemFn, ImplItemType, Item, ItemImpl, LitBool, Macro, Member, Meta, Pat, Path as SynPath,
     Publish, Signature, Token, TraitItem, TraitItemConst, TraitItemFn, TraitItemType, Type,
-    TypeParamBound, UseTree, parenthesized,
+    TypeParamBound, UseTree,
+    buffer::{Cursor, TokenBuffer},
+    parenthesized,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
     visit::{self, Visit},
@@ -51,36 +53,53 @@ use verus_syn::{
 /// Default bounded worker count for concurrent Verus verification jobs.
 const DEFAULT_VERIFY_JOBS: usize = 4;
 
-/// Feature profiles verified for `vs-core` per `docs/ARCHITECTURE.md` (`ARC-TC-01`).
-const VERIFY_PROFILES: &[(&str, &[&str])] = &[
-    ("default", &["--no-default-features"]),
-    ("hex", &["--no-default-features", "--features", "hex"]),
-    ("serde", &["--no-default-features", "--features", "serde"]),
+/// Feature profiles verified for `vs-core` per `docs/ARCHITECTURE.md` (`ARC-TC-01`):
+/// `(label, cargo_flags, min_verified_bodies)`.
+const VERIFY_PROFILES: &[(&str, &[&str], usize)] = &[
+    ("default", &["--no-default-features"], 3_000),
+    ("hex", &["--no-default-features", "--features", "hex"], 3_000),
+    (
+        "serde",
+        &["--no-default-features", "--features", "serde"],
+        3_000,
+    ),
     (
         "proptest",
         &["--no-default-features", "--features", "proptest"],
+        3_000,
     ),
-    ("url", &["--no-default-features", "--features", "url"]),
-    ("chrono", &["--no-default-features", "--features", "chrono"]),
+    ("url", &["--no-default-features", "--features", "url"], 3_000),
+    (
+        "chrono",
+        &["--no-default-features", "--features", "chrono"],
+        3_000,
+    ),
     (
         "decimal",
         &["--no-default-features", "--features", "decimal"],
+        3_000,
     ),
     (
         "unicode",
         &["--no-default-features", "--features", "unicode"],
+        3_000,
     ),
     (
         "regex,literals",
         &["--no-default-features", "--features", "regex,literals"],
+        3_000,
     ),
-    ("all-features", &["--all-features"]),
+    ("all-features", &["--all-features"], 3_300),
 ];
 
-/// Feature profiles verified for `tests/verus_downstream` when present (`ARC-L3-01`).
-const DOWNSTREAM_PROFILES: &[(&str, &[&str])] = &[
-    ("default", &["--no-default-features"]),
-    ("all-features", &["--all-features"]),
+/// Minimum verified bodies required for the active verbatim `docs/ARCHITECTURE.md` harness.
+const ARCH_BLOCKS_MIN_VERIFIED_BODIES: usize = 10;
+
+/// Feature profiles verified for `tests/verus_downstream` (`ARC-L3-01`):
+/// `(label, cargo_flags, min_verified_bodies)`.
+const DOWNSTREAM_PROFILES: &[(&str, &[&str], usize)] = &[
+    ("default", &["--no-default-features"], 200),
+    ("all-features", &["--all-features"], 200),
 ];
 
 /// Verifier attributes forbidden everywhere (including inside TCB modules).
@@ -168,6 +187,34 @@ const FORBIDDEN_VERUS_ATTRS: &[&str] = &[
     "verus_enum_synthesize",
     "verus_spec",
     "verus_verify",
+];
+
+/// Identifiers forbidden unconditionally inside `macro_rules!` bodies and
+/// non-`verus!` macro argument token streams (`H1`).
+const FORBIDDEN_MACRO_IDENTS: &[&str] = &[
+    "admit",
+    "assume",
+    "assume_",
+    "assume_new",
+    "assume_new_fallback",
+    "assume_specification",
+    "assume_termination",
+    "assume_unsupported_attributes",
+    "axiom",
+    "coverage",
+    "exec_allows_no_decreases_clause",
+    "external",
+    "external_body",
+    "external_fn_specification",
+    "external_trait_extension",
+    "external_trait_specification",
+    "external_type_specification",
+    "inline_air_stmt",
+    "no_unwind",
+    "no_unwind_when",
+    "uninterp",
+    "unsafe",
+    "verus_builtin_macros",
 ];
 
 /// Single audited file and function allowed to carry `coverage(off)`.
@@ -353,15 +400,18 @@ enum VerifyJob {
     VsCoreProfile {
         label: &'static str,
         flags: &'static [&'static str],
+        min_bodies: usize,
         target_dir: PathBuf,
     },
     ArchBlocks {
+        min_bodies: usize,
         target_dir: PathBuf,
     },
     DownstreamProfile {
         downstream_dir: PathBuf,
         label: &'static str,
         flags: &'static [&'static str],
+        min_bodies: usize,
         target_dir: PathBuf,
     },
 }
@@ -378,8 +428,16 @@ impl VerifyJob {
     fn target_dir(&self) -> &Path {
         match self {
             Self::VsCoreProfile { target_dir, .. }
-            | Self::ArchBlocks { target_dir }
+            | Self::ArchBlocks { target_dir, .. }
             | Self::DownstreamProfile { target_dir, .. } => target_dir,
+        }
+    }
+
+    fn min_bodies(&self) -> usize {
+        match self {
+            Self::VsCoreProfile { min_bodies, .. }
+            | Self::ArchBlocks { min_bodies, .. }
+            | Self::DownstreamProfile { min_bodies, .. } => *min_bodies,
         }
     }
 }
@@ -431,8 +489,59 @@ fn resolve_verify_jobs(raw: Option<&str>, job_count: usize) -> Result<usize, Scr
     Ok(requested.clamp(1, job_count))
 }
 
+/// Parse optional `VS_VERIFY_MIN_BODIES_OVERRIDE` (for tiny synthetic test
+/// fixtures). Rejects zero, non-numeric, or non-UTF-8 values fail-closed.
+fn resolve_min_bodies_override(raw: Option<&str>) -> Result<Option<usize>, ScriptError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    let parsed = trimmed.parse::<usize>().map_err(|_| {
+        io::Error::other(format!(
+            "invalid VS_VERIFY_MIN_BODIES_OVERRIDE `{value}`: expected a positive integer >= 1"
+        ))
+    })?;
+    if parsed == 0 {
+        return Err(io::Error::other(format!(
+            "invalid VS_VERIFY_MIN_BODIES_OVERRIDE `{value}`: expected a positive integer >= 1"
+        ))
+        .into());
+    }
+    Ok(Some(parsed))
+}
+
+/// Parse optional `VS_VERIFY_ALLOW_MISSING_DOWNSTREAM` (explicitly enabled only
+/// by isolated sentinel fixtures that omit `tests/verus_downstream`).
+/// Any value other than unset or `"1"` fails closed.
+fn resolve_allow_missing_downstream(raw: Option<&str>) -> Result<bool, ScriptError> {
+    match raw {
+        None => Ok(false),
+        Some(value) if value.trim() == "1" => Ok(true),
+        Some(value) => Err(io::Error::other(format!(
+            "invalid VS_VERIFY_ALLOW_MISSING_DOWNSTREAM `{value}`: expected `1` or unset"
+        ))
+        .into()),
+    }
+}
+
+/// Read an optional UTF-8 environment variable, failing closed on invalid UTF-8.
+fn read_optional_env_utf8(name: &str) -> Result<Option<String>, ScriptError> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(io::Error::other(format!(
+            "invalid {name}: environment variable is not valid UTF-8"
+        ))
+        .into()),
+    }
+}
+
 /// Assemble the deterministic ordered list of isolated Verus verification jobs.
-fn build_verify_jobs(target_dir: &Path, downstream_dir: Option<&Path>) -> Vec<VerifyJob> {
+fn build_verify_jobs(
+    target_dir: &Path,
+    downstream_dir: Option<&Path>,
+    min_bodies_override: Option<usize>,
+) -> Vec<VerifyJob> {
     let mut jobs = Vec::with_capacity(
         VERIFY_PROFILES.len()
             + 1
@@ -442,24 +551,27 @@ fn build_verify_jobs(target_dir: &Path, downstream_dir: Option<&Path>) -> Vec<Ve
                 0
             },
     );
-    for &(label, flags) in VERIFY_PROFILES {
+    for &(label, flags, floor) in VERIFY_PROFILES {
         let dir_name = format!("profile-{}", sanitize_profile_label(label));
         jobs.push(VerifyJob::VsCoreProfile {
             label,
             flags,
+            min_bodies: min_bodies_override.unwrap_or(floor),
             target_dir: target_dir.join(dir_name),
         });
     }
     jobs.push(VerifyJob::ArchBlocks {
+        min_bodies: min_bodies_override.unwrap_or(ARCH_BLOCKS_MIN_VERIFIED_BODIES),
         target_dir: target_dir.join("arch-blocks"),
     });
     if let Some(ds_dir) = downstream_dir {
-        for &(label, flags) in DOWNSTREAM_PROFILES {
+        for &(label, flags, floor) in DOWNSTREAM_PROFILES {
             let dir_name = format!("downstream-{}", sanitize_profile_label(label));
             jobs.push(VerifyJob::DownstreamProfile {
                 downstream_dir: ds_dir.to_path_buf(),
                 label,
                 flags,
+                min_bodies: min_bodies_override.unwrap_or(floor),
                 target_dir: target_dir.join(dir_name),
             });
         }
@@ -507,8 +619,15 @@ fn verify() -> Result<(), ScriptError> {
         return Err(io::Error::other("run scripts/bootstrap-verus first").into());
     }
 
-    // 1. Confirm `vs-core` (and `verus_downstream`, if present) explicitly opt
-    //    into Verus verification before launching any worker threads.
+    let allow_missing_downstream = resolve_allow_missing_downstream(
+        read_optional_env_utf8("VS_VERIFY_ALLOW_MISSING_DOWNSTREAM")?.as_deref(),
+    )?;
+    let min_bodies_override = resolve_min_bodies_override(
+        read_optional_env_utf8("VS_VERIFY_MIN_BODIES_OVERRIDE")?.as_deref(),
+    )?;
+
+    // 1. Confirm `vs-core` and `tests/verus_downstream` exist and explicitly
+    //    opt into Verus verification before launching any worker threads.
     let vs_core_manifest = root.join("crates/vs-core/Cargo.toml");
     check_crate_verus_opt_in(&vs_core_manifest, "vs-core")?;
 
@@ -517,13 +636,22 @@ fn verify() -> Result<(), ScriptError> {
     let active_downstream = if downstream_manifest.is_file() {
         check_crate_verus_opt_in(&downstream_manifest, "verus_downstream")?;
         Some(downstream_dir.as_path())
-    } else {
+    } else if allow_missing_downstream {
         None
+    } else {
+        return Err(io::Error::other(format!(
+            "required downstream verification crate manifest `{}` does not exist",
+            downstream_manifest.display()
+        ))
+        .into());
     };
 
-    // 2. AST hygiene + layer-import audit across all `vs-core` (and downstream)
-    //    Rust sources.
-    let audit_errors = audit_repository(&root)?;
+    // 2. AST hygiene + layer-import audit across all `vs-core`, workspace,
+    //    `tests/verus_downstream`, and active `docs/ARCHITECTURE.md` blocks.
+    let mut audit_errors = audit_repository(&root, !allow_missing_downstream)?;
+    let arch_md = fs::read_to_string(root.join("docs/ARCHITECTURE.md"))?;
+    let active_arch_blocks = extract_active_architecture_blocks(&arch_md)?;
+    audit_errors.extend(audit_architecture_blocks(&active_arch_blocks));
     if !audit_errors.is_empty() {
         let joined = audit_errors.join("\n");
         return Err(io::Error::other(format!(
@@ -540,18 +668,9 @@ fn verify() -> Result<(), ScriptError> {
     }
     let path = env::join_paths(paths).map_err(io::Error::other)?;
     let target_dir = root.join("target/verus");
-    let jobs = build_verify_jobs(&target_dir, active_downstream);
+    let jobs = build_verify_jobs(&target_dir, active_downstream, min_bodies_override);
     ensure_unique_target_dirs(&jobs)?;
-    let raw_jobs_env = match env::var("VS_VERIFY_JOBS") {
-        Ok(value) => Some(value),
-        Err(env::VarError::NotPresent) => None,
-        Err(env::VarError::NotUnicode(_)) => {
-            return Err(io::Error::other(
-                "invalid VS_VERIFY_JOBS: environment variable is not valid UTF-8",
-            )
-            .into());
-        }
-    };
+    let raw_jobs_env = read_optional_env_utf8("VS_VERIFY_JOBS")?;
     let worker_count = resolve_verify_jobs(raw_jobs_env.as_deref(), jobs.len())?;
 
     // 4. Run all isolated Verus jobs (`vs-core` profiles, active verbatim
@@ -639,11 +758,13 @@ fn verify() -> Result<(), ScriptError> {
 /// Execute a single isolated `VerifyJob`, capturing stdout/stderr without
 /// interleaving across concurrent workers.
 fn execute_verify_job(job: &VerifyJob, root: &Path, verus_dir: &Path, path: &OsStr) -> JobOutcome {
+    let min_bodies = job.min_bodies();
     match job {
         VerifyJob::VsCoreProfile {
             label,
             flags,
             target_dir,
+            ..
         } => run_cargo_verus_job(
             root,
             path,
@@ -651,17 +772,19 @@ fn execute_verify_job(job: &VerifyJob, root: &Path, verus_dir: &Path, path: &OsS
             "vs-core",
             &["-p", "vs-core"],
             flags,
+            min_bodies,
             &format!("vs-core profile `{label}`"),
             "Verus library verification failed",
         ),
-        VerifyJob::ArchBlocks { target_dir } => {
-            verify_architecture_blocks(root, verus_dir, target_dir)
+        VerifyJob::ArchBlocks { target_dir, .. } => {
+            verify_architecture_blocks(root, verus_dir, target_dir, min_bodies)
         }
         VerifyJob::DownstreamProfile {
             downstream_dir,
             label,
             flags,
             target_dir,
+            ..
         } => run_cargo_verus_job(
             downstream_dir,
             path,
@@ -669,6 +792,7 @@ fn execute_verify_job(job: &VerifyJob, root: &Path, verus_dir: &Path, path: &OsS
             "verus_downstream",
             &[],
             flags,
+            min_bodies,
             &format!("tests/verus_downstream profile `{label}`"),
             "Verus verification failed",
         ),
@@ -676,8 +800,8 @@ fn execute_verify_job(job: &VerifyJob, root: &Path, verus_dir: &Path, path: &OsS
 }
 
 /// Clean `clean_package` in `target_dir` to guarantee fresh verification, then
-/// run `cargo verus verify --locked --offline` and reject failures or zero
-/// verified project bodies.
+/// run `cargo verus verify --locked --offline` and reject failures or
+/// verified-body counts below `min_bodies`.
 #[allow(clippy::too_many_arguments)]
 fn run_cargo_verus_job(
     work_dir: &Path,
@@ -686,6 +810,7 @@ fn run_cargo_verus_job(
     clean_package: &str,
     package_args: &[&str],
     feature_flags: &[&str],
+    min_bodies: usize,
     subject: &str,
     fail_prefix: &str,
 ) -> JobOutcome {
@@ -741,12 +866,8 @@ fn run_cargo_verus_job(
 
     let error = if !output.status.success() {
         Some(format!("{fail_prefix} for {subject}"))
-    } else if !has_verified_project_body(&output.stdout) {
-        Some(format!(
-            "Verus reported no verified project library bodies for {subject}"
-        ))
     } else {
-        None
+        check_verified_project_bodies(&output.stdout, min_bodies, subject).err()
     };
 
     JobOutcome {
@@ -794,21 +915,44 @@ fn check_crate_verus_opt_in(manifest_path: &Path, label: &str) -> Result<(), Scr
     Ok(())
 }
 
-/// Require the final verifier summary for the library to report at least one verified body.
-fn has_verified_project_body(output: &[u8]) -> bool {
-    let Ok(output) = std::str::from_utf8(output) else {
-        return false;
-    };
-    output
+/// Parse the final `verification results:: <N> verified, 0 errors` count from Verus stdout.
+fn parse_verified_project_body_count(output: &[u8]) -> Option<usize> {
+    let output = std::str::from_utf8(output).ok()?;
+    let (count, errors) = output
         .lines()
         .filter_map(|line| {
             line.strip_prefix("verification results:: ")?
                 .split_once(" verified, ")
         })
-        .last()
-        .is_some_and(|(count, errors)| {
-            count.parse::<usize>().is_ok_and(|count| count > 0) && errors == "0 errors"
-        })
+        .last()?;
+    if errors != "0 errors" {
+        return None;
+    }
+    count.parse::<usize>().ok()
+}
+
+/// Require the final verifier summary to report at least `min_bodies` verified
+/// bodies with zero errors.
+fn check_verified_project_bodies(
+    output: &[u8],
+    min_bodies: usize,
+    subject: &str,
+) -> Result<usize, String> {
+    match parse_verified_project_body_count(output) {
+        Some(count) if count >= min_bodies && count > 0 => Ok(count),
+        Some(0) | None => Err(format!(
+            "Verus reported no verified project library bodies for {subject}"
+        )),
+        Some(count) => Err(format!(
+            "Verus verified only {count} bodies for {subject}, below required minimum floor of {min_bodies}"
+        )),
+    }
+}
+
+/// Require the final verifier summary for the library to report at least one verified body.
+#[cfg(test)]
+fn has_verified_project_body(output: &[u8]) -> bool {
+    check_verified_project_bodies(output, 1, "test").is_ok()
 }
 
 /// Stratification rank for a `vs-core` source file or top-level module name.
@@ -875,27 +1019,32 @@ impl TcbSite {
 /// Audit all Rust files under `crates/`, root `src/`, and `tests/verus_downstream/src`,
 /// and reconcile the live `vs-core` TCB site set 1:1 against `TCB_MANIFEST` and
 /// `docs/verification.md`.
-fn audit_repository(root: &Path) -> Result<Vec<String>, ScriptError> {
+fn audit_repository(root: &Path, require_downstream: bool) -> Result<Vec<String>, ScriptError> {
     let mut violations = Vec::new();
     let mut live_tcb_sites = Vec::new();
 
     let vs_core_src = root.join("crates/vs-core/src");
-    if vs_core_src.is_dir() {
-        let mut files = Vec::new();
-        collect_rs_files(&vs_core_src, &mut files)?;
-        files.sort();
-        for file_path in files {
-            let rel = file_path
-                .strip_prefix(&vs_core_src)
-                .map_err(io::Error::other)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let source = fs::read_to_string(&file_path)?;
-            audit_source_file(&rel, &source, true, &mut violations, Some(&mut live_tcb_sites));
-        }
-        let verification_md = fs::read_to_string(root.join("docs/verification.md"))?;
-        reconcile_tcb_ledger(&live_tcb_sites, TCB_MANIFEST, &verification_md, &mut violations);
+    if !vs_core_src.is_dir() {
+        return Err(io::Error::other(format!(
+            "required source directory `{}` does not exist",
+            vs_core_src.display()
+        ))
+        .into());
     }
+    let mut files = Vec::new();
+    collect_rs_files(&vs_core_src, &mut files)?;
+    files.sort();
+    for file_path in files {
+        let rel = file_path
+            .strip_prefix(&vs_core_src)
+            .map_err(io::Error::other)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = fs::read_to_string(&file_path)?;
+        audit_source_file(&rel, &source, true, &mut violations, Some(&mut live_tcb_sites));
+    }
+    let verification_md = fs::read_to_string(root.join("docs/verification.md"))?;
+    reconcile_tcb_ledger(&live_tcb_sites, TCB_MANIFEST, &verification_md, &mut violations);
 
     // Audit every other Rust file under `crates/` (e.g., `crates/vs-macros/src`,
     // `crates/vs-core/tests`) plus root `src/` so `coverage(off)`, `unsafe`, and
@@ -952,6 +1101,12 @@ fn audit_repository(root: &Path) -> Result<Vec<String>, ScriptError> {
             let source = fs::read_to_string(&file_path)?;
             audit_source_file(&rel, &source, false, &mut violations, None);
         }
+    } else if require_downstream {
+        return Err(io::Error::other(format!(
+            "required downstream source directory `{}` does not exist",
+            downstream_src.display()
+        ))
+        .into());
     }
     Ok(violations)
 }
@@ -1000,25 +1155,25 @@ fn reconcile_tcb_ledger(
     }
 
     for &(rel_path, kind, symbol) in manifest {
-        if !markdown_mentions_symbol(verification_md, symbol) {
+        if !markdown_mentions_symbol(verification_md, rel_path, symbol) {
             violations.push(format!(
-                "docs/verification.md: missing TCB inventory mention for `{symbol}` ({rel_path}, {kind})"
+                "docs/verification.md: missing file-scoped TCB inventory mention for `{symbol}` ({rel_path}, {kind})"
             ));
         }
     }
 }
 
-/// Check whether `markdown` contains `symbol` as a standalone identifier token
+/// Check whether `text` contains `symbol` as a standalone identifier token
 /// (not embedded inside a longer identifier or `::`-qualified path).
-fn markdown_mentions_symbol(markdown: &str, symbol: &str) -> bool {
-    let bytes = markdown.as_bytes();
+fn text_mentions_symbol(text: &str, symbol: &str) -> bool {
+    let bytes = text.as_bytes();
     let needle = symbol.as_bytes();
     if needle.is_empty() || needle.len() > bytes.len() {
         return false;
     }
     let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b':';
     let mut start = 0;
-    while let Some(offset) = markdown[start..].find(symbol) {
+    while let Some(offset) = text[start..].find(symbol) {
         let idx = start + offset;
         let end = idx + needle.len();
         let left_ok = idx == 0 || !is_ident_char(bytes[idx - 1]);
@@ -1028,6 +1183,216 @@ fn markdown_mentions_symbol(markdown: &str, symbol: &str) -> bool {
         }
         start = idx + 1;
     }
+    false
+}
+
+/// Check whether any inline backticked code span on `line` contains `symbol`
+/// as a standalone identifier token.
+fn line_backticked_mentions_symbol(line: &str, symbol: &str) -> bool {
+    let mut rest = line;
+    while let Some(open) = rest.find('`') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('`') else {
+            break;
+        };
+        let span = &after_open[..close];
+        if text_mentions_symbol(span, symbol) {
+            return true;
+        }
+        rest = &after_open[close + 1..];
+    }
+    false
+}
+
+/// Extract normalized `vs-core/src`-relative `.rs` file paths mentioned on `line`.
+fn extract_rs_paths_from_line(line: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let trim_chars: &[char] = &[
+        '`', '(', ')', '[', ']', '{', '}', ',', '.', ':', ';', '*', '_', '\'', '"', '|',
+    ];
+    for raw_token in line.split_whitespace() {
+        let token = raw_token.trim_matches(trim_chars);
+        if !token.ends_with(".rs") {
+            continue;
+        }
+        if !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'\\' | b'.'))
+        {
+            continue;
+        }
+        let normalized = token.replace('\\', "/");
+        let stripped = normalized
+            .strip_prefix("./")
+            .unwrap_or(&normalized);
+        let rel = stripped
+            .strip_prefix("crates/vs-core/src/")
+            .unwrap_or(stripped)
+            .to_string();
+        if !paths.contains(&rel) {
+            paths.push(rel);
+        }
+    }
+    paths
+}
+
+fn first_owner_vec(paths: &[String]) -> Vec<String> {
+    paths.first().cloned().into_iter().collect()
+}
+
+/// Parse a markdown heading (`# ...` .. `###### ...`) and return its level.
+fn markdown_heading_level(trimmed: &str) -> Option<usize> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+        Some(hashes)
+    } else {
+        None
+    }
+}
+
+/// Detect whether `line` opens a markdown bullet or numbered list item, returning
+/// its leading-space indentation.
+fn markdown_list_item_indent(line: &str) -> Option<usize> {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let rest = &line[indent..];
+    if rest.starts_with("- ") || rest.starts_with("* ") {
+        return Some(indent);
+    }
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 && rest[digits..].starts_with(". ") {
+        return Some(indent);
+    }
+    None
+}
+
+/// Scope `markdown` to its level-2 TCB Inventory section when present.
+fn slice_tcb_inventory_section(markdown: &str) -> &str {
+    let mut in_fenced_code = false;
+    let mut start_byte = None;
+    let mut end_byte = markdown.len();
+    let mut offset = 0;
+
+    for segment in markdown.split_inclusive('\n') {
+        let line = segment.trim_end_matches(['\r', '\n']);
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fenced_code = !in_fenced_code;
+        } else if !in_fenced_code {
+            if let Some(level) = markdown_heading_level(trimmed) {
+                if start_byte.is_none() {
+                    if level == 2
+                        && (trimmed.contains("Trusted Computing Base")
+                            || trimmed.contains("TCB Inventory"))
+                    {
+                        start_byte = Some(offset);
+                    }
+                } else if level <= 2 {
+                    end_byte = offset;
+                    break;
+                }
+            }
+        }
+        offset += segment.len();
+    }
+
+    match start_byte {
+        Some(start) => &markdown[start..end_byte],
+        None => markdown,
+    }
+}
+
+/// Check whether `markdown` documents `symbol` inside an inline backticked code
+/// span associated with its owning file `rel_path` (either on the same line /
+/// table row or within an enclosing list item or heading section owning
+/// `rel_path`).
+fn markdown_mentions_symbol(markdown: &str, rel_path: &str, symbol: &str) -> bool {
+    let normalized_rel = rel_path.replace('\\', "/");
+    let section = slice_tcb_inventory_section(markdown);
+
+    let mut in_fenced_code = false;
+    let mut heading_files: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut list_stack: Vec<(usize, Vec<String>)> = Vec::new();
+
+    for line in section.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fenced_code = !in_fenced_code;
+            continue;
+        }
+        if in_fenced_code {
+            continue;
+        }
+
+        let line_files = extract_rs_paths_from_line(line);
+
+        if let Some(level) = markdown_heading_level(trimmed) {
+            while heading_files
+                .last()
+                .is_some_and(|(existing, _)| *existing >= level)
+            {
+                heading_files.pop();
+            }
+            list_stack.clear();
+            heading_files.push((level, first_owner_vec(&line_files)));
+        } else if trimmed.is_empty() {
+            continue;
+        } else if let Some(indent) = markdown_list_item_indent(line) {
+            while list_stack
+                .last()
+                .is_some_and(|(existing, _)| *existing >= indent)
+            {
+                list_stack.pop();
+            }
+            list_stack.push((indent, first_owner_vec(&line_files)));
+        } else if !trimmed.starts_with('|') {
+            let indent = line.bytes().take_while(|&b| b == b' ').count();
+            let is_continuation = list_stack
+                .last()
+                .is_some_and(|(top_indent, _)| indent > *top_indent);
+            if is_continuation {
+                let any_list_owner = list_stack.iter().any(|(_, files)| !files.is_empty());
+                if !any_list_owner && !line_files.is_empty() {
+                    if let Some((_, top_files)) = list_stack.last_mut() {
+                        *top_files = first_owner_vec(&line_files);
+                    }
+                }
+            } else {
+                while list_stack
+                    .last()
+                    .is_some_and(|(existing, _)| *existing >= indent)
+                {
+                    list_stack.pop();
+                }
+                if indent == 0 {
+                    list_stack.clear();
+                }
+                if list_stack.is_empty() && !line_files.is_empty() {
+                    if let Some((_, top_heading_files)) = heading_files.last_mut() {
+                        if top_heading_files.is_empty() {
+                            *top_heading_files = first_owner_vec(&line_files);
+                        }
+                    }
+                }
+            }
+        }
+
+        let active_files: &[String] = if trimmed.starts_with('|') && !line_files.is_empty() {
+            &line_files
+        } else if let Some((_, files)) = list_stack.iter().rev().find(|(_, f)| !f.is_empty()) {
+            files
+        } else if let Some((_, files)) = heading_files.iter().rev().find(|(_, f)| !f.is_empty()) {
+            files
+        } else {
+            &line_files
+        };
+
+        if active_files.iter().any(|path| path == &normalized_rel)
+            && line_backticked_mentions_symbol(line, symbol)
+        {
+            return true;
+        }
+    }
+
     false
 }
 
@@ -1115,6 +1480,7 @@ fn audit_source_file(
         is_vs_core_src: check_layers,
         is_tcb,
         is_boundary,
+        allow_arch_force_gate: normalized.starts_with("docs/ARCHITECTURE.md#ARC-L0-01["),
         source_rank,
         current_mod_path,
         inline_mod_depth: 0,
@@ -1136,6 +1502,7 @@ struct FileAuditor<'a> {
     is_vs_core_src: bool,
     is_tcb: bool,
     is_boundary: bool,
+    allow_arch_force_gate: bool,
     source_rank: Option<LayerRank>,
     current_mod_path: Vec<String>,
     inline_mod_depth: usize,
@@ -1186,6 +1553,13 @@ impl FileAuditor<'_> {
             }
             if allow_gate_valid_external_body && name == "external_body" {
                 self.record_tcb("gate_valid", symbol);
+                continue;
+            }
+            if self.allow_arch_force_gate
+                && name == "external_body"
+                && symbol == "force_gate"
+            {
+                self.record_tcb("external_body", symbol);
                 continue;
             }
             if !self.is_tcb {
@@ -1498,6 +1872,172 @@ impl FileAuditor<'_> {
             }
         }
     }
+
+    /// Recursively audit the token stream of a `macro_rules!` definition or
+    /// non-`verus!` macro invocation (`H1`), normalizing raw `r#` identifiers
+    /// and descending into every delimited group (`(...)`, `[...]`, `{...}`).
+    fn scan_macro_cursor(
+        &mut self,
+        mut cursor: Cursor<'_>,
+        in_macro_rules: bool,
+        in_nested_verus: bool,
+    ) {
+        while !cursor.eof() {
+            if let Some((ident, next)) = cursor.ident() {
+                let name = ident_name(&ident);
+
+                if FORBIDDEN_MACRO_IDENTS.contains(&name.as_str()) {
+                    self.push(format!(
+                        "forbidden identifier `{name}` inside macro token stream"
+                    ));
+                } else if name != "proof" && FORBIDDEN_VERUS_MACROS.contains(&name.as_str()) {
+                    self.push(format!(
+                        "forbidden alternate Verus macro identifier `{name}` inside macro token stream"
+                    ));
+                } else if FORBIDDEN_VERUS_ATTRS.contains(&name.as_str()) {
+                    self.push(format!(
+                        "forbidden alternate Verus attribute identifier `{name}` inside macro token stream"
+                    ));
+                } else if name == "proof" && cursor_strip_punct(next, '!').is_some() {
+                    self.push("forbidden alternate Verus macro `proof!` inside macro token stream");
+                }
+
+                if name == "Refined"
+                    && cursor_group_delim_name(next).is_some_and(|(kind, _, _)| kind == "Brace")
+                {
+                    self.push(
+                        "forbidden `Refined { ... }` struct literal inside macro token stream",
+                    );
+                } else if name == "Self"
+                    && self.inside_refined_impl
+                    && !self.inside_verus
+                    && !in_nested_verus
+                    && !self.inside_cfg_test
+                    && cursor_group_delim_name(next).is_some_and(|(kind, _, _)| kind == "Brace")
+                {
+                    self.push(
+                        "forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+                    );
+                }
+
+                if name == "from_proven" {
+                    if self.is_boundary {
+                        self.push(
+                            "forbidden `from_proven` inside macro in Layer 4 boundary module",
+                        );
+                    } else if !self.is_vs_core_src {
+                        self.push("forbidden `from_proven` inside macro outside `vs-core`");
+                    } else if self.rel_path != "kernel/carrier.rs"
+                        && !self.inside_verus
+                        && !in_nested_verus
+                        && !self.inside_cfg_test
+                    {
+                        self.push(
+                            "forbidden `from_proven` inside non-`verus!` macro outside `kernel/carrier.rs`",
+                        );
+                    }
+                }
+
+                if (name == "vstd" || name == "__vstd")
+                    && cursor_strip_path_sep(next).is_some_and(|after_sep| {
+                        after_sep
+                            .ident()
+                            .is_some_and(|(seg, _)| ident_eq(&seg, "contrib"))
+                    })
+                {
+                    self.push(format!(
+                        "forbidden `{name}::contrib` reference inside macro token stream"
+                    ));
+                }
+
+                if matches!(
+                    name.as_str(),
+                    "vstd" | "__vstd" | "verus_builtin" | "verus" | "prelude"
+                ) && next
+                    .ident()
+                    .is_some_and(|(kw, _)| ident_eq(&kw, "as"))
+                {
+                    self.push(format!(
+                        "forbidden renaming of Verus identifier `{name}` (`{name} as ...`) inside macro token stream"
+                    ));
+                }
+
+                if name == "verifier" {
+                    if let Some(after_sep) = cursor_strip_path_sep(next) {
+                        if let Some((attr_ident, after_attr)) = after_sep.ident() {
+                            let attr_name = ident_name(&attr_ident);
+                            if attr_name == "allow" {
+                                if let Some(("Parenthesis", allow_inner, after_allow)) =
+                                    cursor_group_delim_name(after_attr)
+                                {
+                                    self.scan_macro_cursor(
+                                        allow_inner,
+                                        in_macro_rules,
+                                        in_nested_verus,
+                                    );
+                                    cursor = after_allow;
+                                    continue;
+                                }
+                            }
+                            self.push(format!(
+                                "forbidden verifier directive `verifier::{attr_name}` inside macro token stream (only `verifier::allow(...)` is permitted)"
+                            ));
+                        } else {
+                            self.push(
+                                "forbidden dynamic `verifier::...` directive inside macro token stream (only `verifier::allow(...)` is permitted)",
+                            );
+                        }
+                    } else {
+                        self.push(
+                            "forbidden non-canonical `verifier` directive inside macro token stream (only `verifier::allow(...)` is permitted)",
+                        );
+                    }
+                }
+
+                if name == "verus" {
+                    if cursor_strip_path_sep(next).is_some() {
+                        self.push(
+                            "forbidden `verus::...` tool attribute/path inside macro token stream",
+                        );
+                    } else if let Some(after_bang) = cursor_strip_punct(next, '!') {
+                        if let Some((_, inner, rest)) = cursor_group_delim_name(after_bang) {
+                            self.scan_macro_cursor(inner, in_macro_rules, true);
+                            if !cursor_contains_dollar(inner) {
+                                if let Ok(inner_file) =
+                                    verus_syn::parse2::<File>(inner.token_stream())
+                                {
+                                    let prev_verus = self.inside_verus;
+                                    let prev_tcb = self.is_tcb;
+                                    self.inside_verus = true;
+                                    self.is_tcb = false;
+                                    self.visit_file(&inner_file);
+                                    self.is_tcb = prev_tcb;
+                                    self.inside_verus = prev_verus;
+                                }
+                            }
+                            cursor = rest;
+                            continue;
+                        }
+                    }
+                }
+
+                cursor = next;
+                continue;
+            }
+
+            if let Some((_, inner, rest)) = cursor_group_delim_name(cursor) {
+                self.scan_macro_cursor(inner, in_macro_rules, in_nested_verus);
+                cursor = rest;
+                continue;
+            }
+
+            if let Some((_, rest)) = cursor.token_tree() {
+                cursor = rest;
+            } else {
+                break;
+            }
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for FileAuditor<'_> {
@@ -1539,6 +2079,13 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
         if let Some(reason) = forbidden_verus_macro_reason(&mac.path) {
             self.push(reason);
         }
+        let is_macro_rules = mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| ident_eq(&seg.ident, "macro_rules"));
+        let buffer = TokenBuffer::new2(mac.tokens.clone());
+        self.scan_macro_cursor(buffer.begin(), is_macro_rules, self.inside_verus);
         visit::visit_macro(self, mac);
     }
 
@@ -2183,6 +2730,52 @@ fn is_refined_type(ty: &verus_syn::Type) -> bool {
     false
 }
 
+fn cursor_strip_punct(cursor: Cursor<'_>, ch: char) -> Option<Cursor<'_>> {
+    let (punct, next) = cursor.punct()?;
+    (punct.as_char() == ch).then_some(next)
+}
+
+fn cursor_strip_path_sep(cursor: Cursor<'_>) -> Option<Cursor<'_>> {
+    let after_first = cursor_strip_punct(cursor, ':')?;
+    cursor_strip_punct(after_first, ':')
+}
+
+fn cursor_group_delim_name(cursor: Cursor<'_>) -> Option<(&'static str, Cursor<'_>, Cursor<'_>)> {
+    let (inner, delim, _span, rest) = cursor.any_group()?;
+    let kind = match format!("{delim:?}").as_str() {
+        "Brace" => "Brace",
+        "Parenthesis" => "Parenthesis",
+        "Bracket" => "Bracket",
+        _ => "None",
+    };
+    Some((kind, inner, rest))
+}
+
+fn cursor_contains_dollar(mut cursor: Cursor<'_>) -> bool {
+    while !cursor.eof() {
+        if let Some((punct, next)) = cursor.punct() {
+            if punct.as_char() == '$' {
+                return true;
+            }
+            cursor = next;
+            continue;
+        }
+        if let Some((_, inner, rest)) = cursor_group_delim_name(cursor) {
+            if cursor_contains_dollar(inner) {
+                return true;
+            }
+            cursor = rest;
+            continue;
+        }
+        if let Some((_, rest)) = cursor.token_tree() {
+            cursor = rest;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 /// Active `docs/ARCHITECTURE.md` sections whose verbatim Rust blocks are
 /// verified on every `scripts/verify` run (all 7 verbatim blocks active).
 const ACTIVE_ARCH_SECTIONS: &[&str] = &[
@@ -2193,8 +2786,65 @@ const ACTIVE_ARCH_SECTIONS: &[&str] = &[
     "ARC-L2-02",
 ];
 
-/// Extract and Verus-verify the active verbatim Rust blocks in `docs/ARCHITECTURE.md`.
-fn verify_architecture_blocks(root: &Path, verus_dir: &Path, arch_dir: &Path) -> JobOutcome {
+/// Extract the active verbatim Rust blocks from `docs/ARCHITECTURE.md` and
+/// verify that at least all 7 expected blocks are present.
+fn extract_active_architecture_blocks(markdown: &str) -> Result<Vec<ArchRustBlock>, ScriptError> {
+    let active_blocks: Vec<ArchRustBlock> = extract_architecture_rust_blocks(markdown)
+        .into_iter()
+        .filter(|b| ACTIVE_ARCH_SECTIONS.contains(&b.section.as_str()))
+        .collect();
+    if active_blocks.len() < 7 {
+        return Err(io::Error::other(format!(
+            "expected at least 7 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-01, ARC-L1-04, ARC-L2-02) in docs/ARCHITECTURE.md, found {}",
+            active_blocks.len()
+        ))
+        .into());
+    }
+    Ok(active_blocks)
+}
+
+/// Run non-TCB AST proof-hygiene auditing on every extracted `docs/ARCHITECTURE.md`
+/// Rust block (`L6`), permitting at most one verbatim `#[verifier::external_body]`
+/// on `force_gate` in `ARC-L0-01` (matching `crates/vs-core/src/trusted_std.rs`).
+fn audit_architecture_blocks(blocks: &[ArchRustBlock]) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut live_tcb_sites = Vec::new();
+    for block in blocks {
+        let label = format!("docs/ARCHITECTURE.md#{}[{}]", block.section, block.index);
+        audit_source_file(
+            &label,
+            &block.code,
+            false,
+            &mut violations,
+            Some(&mut live_tcb_sites),
+        );
+    }
+    let mut force_gate_seen = false;
+    for site in &live_tcb_sites {
+        let is_expected_force_gate = site
+            .rel_path
+            .starts_with("docs/ARCHITECTURE.md#ARC-L0-01[")
+            && site.kind == "external_body"
+            && site.symbol == "force_gate";
+        if is_expected_force_gate && !force_gate_seen {
+            force_gate_seen = true;
+        } else {
+            violations.push(format!(
+                "{}: unauthorized or duplicate TCB site ({}, `{}`) in docs/ARCHITECTURE.md",
+                site.rel_path, site.kind, site.symbol
+            ));
+        }
+    }
+    violations
+}
+
+/// Extract, hygiene-audit, and Verus-verify the active verbatim Rust blocks in `docs/ARCHITECTURE.md`.
+fn verify_architecture_blocks(
+    root: &Path,
+    verus_dir: &Path,
+    arch_dir: &Path,
+    min_bodies: usize,
+) -> JobOutcome {
     let arch = match fs::read_to_string(root.join("docs/ARCHITECTURE.md")) {
         Ok(content) => content,
         Err(err) => {
@@ -2205,17 +2855,24 @@ fn verify_architecture_blocks(root: &Path, verus_dir: &Path, arch_dir: &Path) ->
             };
         }
     };
-    let active_blocks: Vec<ArchRustBlock> = extract_architecture_rust_blocks(&arch)
-        .into_iter()
-        .filter(|b| ACTIVE_ARCH_SECTIONS.contains(&b.section.as_str()))
-        .collect();
-    if active_blocks.len() < 7 {
+    let active_blocks = match extract_active_architecture_blocks(&arch) {
+        Ok(blocks) => blocks,
+        Err(err) => {
+            return JobOutcome {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                error: Some(err.to_string()),
+            };
+        }
+    };
+    let hygiene_violations = audit_architecture_blocks(&active_blocks);
+    if !hygiene_violations.is_empty() {
         return JobOutcome {
             stdout: Vec::new(),
             stderr: Vec::new(),
             error: Some(format!(
-                "expected at least 7 active verbatim blocks (ARC-L0-01, ARC-L0-02, ARC-L1-01, ARC-L1-04, ARC-L2-02) in docs/ARCHITECTURE.md, found {}",
-                active_blocks.len()
+                "AST hygiene audit failed for docs/ARCHITECTURE.md blocks:\n{}",
+                hygiene_violations.join("\n")
             )),
         };
     }
@@ -2383,12 +3040,13 @@ impl Model for Schema {
         Some(String::from(
             "Verus verification failed for active verbatim docs/ARCHITECTURE.md blocks",
         ))
-    } else if !has_verified_project_body(&output.stdout) {
-        Some(String::from(
-            "Verus reported no verified bodies for active docs/ARCHITECTURE.md blocks",
-        ))
     } else {
-        None
+        check_verified_project_bodies(
+            &output.stdout,
+            min_bodies,
+            "active docs/ARCHITECTURE.md blocks",
+        )
+        .err()
     };
 
     JobOutcome {
@@ -2437,14 +3095,18 @@ fn extract_architecture_rust_blocks(markdown: &str) -> Vec<ArchRustBlock> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_ARCH_SECTIONS, DEFAULT_VERIFY_JOBS, TCB_MANIFEST, TcbSite, VERIFY_PROFILES,
-        VerifyJob, audit_source_file, build_verify_jobs, ensure_unique_target_dirs,
-        extract_architecture_rust_blocks, file_module_path, has_verified_project_body,
-        markdown_mentions_symbol, reconcile_tcb_ledger, resolve_crate_path, resolve_verify_jobs,
-        sanitize_profile_label, verus_dir_name,
+        ACTIVE_ARCH_SECTIONS, ARCH_BLOCKS_MIN_VERIFIED_BODIES, ArchRustBlock, DEFAULT_VERIFY_JOBS,
+        TCB_MANIFEST, TcbSite, VERIFY_PROFILES, VerifyJob, audit_architecture_blocks,
+        audit_repository, audit_source_file, build_verify_jobs, check_verified_project_bodies,
+        ensure_unique_target_dirs, extract_architecture_rust_blocks, file_module_path,
+        has_verified_project_body, markdown_mentions_symbol, reconcile_tcb_ledger,
+        resolve_allow_missing_downstream, resolve_crate_path, resolve_min_bodies_override,
+        resolve_verify_jobs, sanitize_profile_label, verus_dir_name,
     };
     use std::collections::BTreeSet;
+    use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn verus_dir_name_supports_macos_arm64_and_linux_x86_64_only() {
@@ -2476,21 +3138,52 @@ mod tests {
         assert_eq!(VERIFY_PROFILES.len(), 10);
         assert!(VERIFY_PROFILES.contains(&(
             "proptest",
-            &["--no-default-features", "--features", "proptest"][..]
+            &["--no-default-features", "--features", "proptest"][..],
+            3_000,
         )));
         assert_eq!(sanitize_profile_label("default"), "default");
         assert_eq!(sanitize_profile_label("regex,literals"), "regex-literals");
 
         let base = Path::new("/tmp/verus-test");
-        let jobs = build_verify_jobs(base, Some(Path::new("/tmp/repo/tests/verus_downstream")));
+        let jobs = build_verify_jobs(
+            base,
+            Some(Path::new("/tmp/repo/tests/verus_downstream")),
+            None,
+        );
         assert_eq!(jobs.len(), 13);
         ensure_unique_target_dirs(&jobs).expect("built jobs must have distinct target dirs");
 
+        // Verify per-profile default minimum body floors are populated.
+        for job in &jobs {
+            match job {
+                VerifyJob::VsCoreProfile { label, .. } if *label == "all-features" => {
+                    assert_eq!(job.min_bodies(), 3_300);
+                }
+                VerifyJob::VsCoreProfile { .. } => {
+                    assert_eq!(job.min_bodies(), 3_000);
+                }
+                VerifyJob::ArchBlocks { .. } => {
+                    assert_eq!(job.min_bodies(), ARCH_BLOCKS_MIN_VERIFIED_BODIES);
+                }
+                VerifyJob::DownstreamProfile { .. } => {
+                    assert_eq!(job.min_bodies(), 200);
+                }
+            }
+        }
+        let overridden = build_verify_jobs(
+            base,
+            Some(Path::new("/tmp/repo/tests/verus_downstream")),
+            Some(1),
+        );
+        assert!(overridden.iter().all(|j| j.min_bodies() == 1));
+
         let dup = vec![
             VerifyJob::ArchBlocks {
+                min_bodies: ARCH_BLOCKS_MIN_VERIFIED_BODIES,
                 target_dir: PathBuf::from("/tmp/dup"),
             },
             VerifyJob::ArchBlocks {
+                min_bodies: ARCH_BLOCKS_MIN_VERIFIED_BODIES,
                 target_dir: PathBuf::from("/tmp/dup"),
             },
         ];
@@ -2847,15 +3540,27 @@ pub fn unwrap_proved_some<T>(opt: Option<T>) -> T {
             TCB_MANIFEST.windows(2).all(|w| w[0] < w[1]),
             "TCB_MANIFEST must remain strictly sorted and deduplicated"
         );
-        assert!(markdown_mentions_symbol("uses `RuleMarker<R>` and `RuleMarker::new`", "RuleMarker"));
-        assert!(markdown_mentions_symbol("uses `RuleMarker<R>` and `RuleMarker::new`", "RuleMarker::new"));
-        assert!(!markdown_mentions_symbol("uses `RuleMarker::new` only", "RuleMarker"));
+        assert!(markdown_mentions_symbol(
+            "- `trusted_std.rs`: uses `RuleMarker<R>` and `RuleMarker::new`",
+            "trusted_std.rs",
+            "RuleMarker"
+        ));
+        assert!(markdown_mentions_symbol(
+            "- `trusted_std.rs`: uses `RuleMarker<R>` and `RuleMarker::new`",
+            "trusted_std.rs",
+            "RuleMarker::new"
+        ));
+        assert!(!markdown_mentions_symbol(
+            "- `trusted_std.rs`: uses `RuleMarker::new` only",
+            "trusted_std.rs",
+            "RuleMarker"
+        ));
 
         let manifest = &[
             ("boundary/url.rs", "external_body", "parse_raw_url"),
             ("trusted_std.rs", "uninterp", "spec_capacity"),
         ];
-        let docs = "Inventory: `parse_raw_url` and `spec_capacity`.";
+        let docs = "- `boundary/url.rs`: `parse_raw_url`\n- `trusted_std.rs`: `spec_capacity`\n";
 
         // Exact 1:1 match succeeds.
         let exact_live = vec![
@@ -2904,12 +3609,17 @@ pub fn unwrap_proved_some<T>(opt: Option<T>) -> T {
 
         // Missing docs/verification.md symbol mention fails.
         violations.clear();
-        reconcile_tcb_ledger(&exact_live, manifest, "Inventory: `parse_raw_url` only.", &mut violations);
+        reconcile_tcb_ledger(
+            &exact_live,
+            manifest,
+            "- `boundary/url.rs`: `parse_raw_url` only.\n",
+            &mut violations,
+        );
         assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("docs/verification.md: missing TCB inventory mention")
-                    && v.contains("spec_capacity")),
+            violations.iter().any(|v| {
+                v.contains("docs/verification.md: missing file-scoped TCB inventory mention")
+                    && v.contains("spec_capacity")
+            }),
             "expected docs mention violation, got: {violations:?}"
         );
     }
@@ -3820,5 +4530,356 @@ verus! {
                 "kernel/carrier.rs: forbidden `uninterp` spec function outside TCB"
             )]
         );
+    }
+
+    #[test]
+    fn hygiene_audits_macro_rules_bodies_and_non_verus_macro_arguments() {
+        let forbidden_cases = [
+            (
+                "kernel/carrier.rs",
+                "macro_rules! m { () => { verus! { #[verifier::external_body] fn f() {} proof fn g() { admit(); } } }; }\n",
+                "forbidden identifier `external_body` inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! m { () => { verus! { #[verifier::external_body] fn f() {} proof fn g() { admit(); } } }; }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn h() { let _ = vec![{ admit(); 1 }]; }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn h() { let _ = vec![{ r#admit(); 1 }]; }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! forge { ($x:expr) => { Refined { inner: $x, rule: RuleMarker::new() } }; }\n",
+                "forbidden `Refined { ... }` struct literal inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! forge_raw { ($x:expr) => { r#Refined { inner: $x } }; }\n",
+                "forbidden `Refined { ... }` struct literal inside macro token stream",
+            ),
+            (
+                "boundary/url.rs",
+                "macro_rules! sneak { ($x:expr) => { Refined::from_proven($x) }; }\n",
+                "forbidden `from_proven` inside macro in Layer 4 boundary module",
+            ),
+            (
+                "kernel/laws.rs",
+                "macro_rules! sneak_non_verus { ($x:expr) => { Refined::from_proven($x) }; }\n",
+                "forbidden `from_proven` inside non-`verus!` macro outside `kernel/carrier.rs`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! sneak_attr { ($a:ident) => { #[verifier::$a] fn f() {} }; }\n",
+                "forbidden dynamic `verifier::...` directive inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! sneak_list { () => { #[verifier(external_body)] fn f() {} }; }\n",
+                "forbidden non-canonical `verifier` directive inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! sneak_verus_attr { () => { #[verus::internal(verify)] fn f() {} }; }\n",
+                "forbidden `verus::...` tool attribute/path inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! sneak_proof_bang { () => { proof! { assume(false); } }; }\n",
+                "forbidden alternate Verus macro `proof!` inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! sneak_unsafe { () => { unsafe { 1 } }; }\n",
+                "forbidden identifier `unsafe` inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! sneak_bodyless { () => { verus! { pub spec fn hole(x: int) -> bool; } }; }\n",
+                "forbidden bodyless function `hole` without `uninterp`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! sneak_allow_admit { () => { #[verifier::allow(admit)] fn f() {} }; }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "tests/verus_downstream/src/lib.rs",
+                "macro_rules! ds_cheat { () => { verus! { #[verifier::external_body] pub fn f() {} } }; }\n",
+                "forbidden identifier `external_body` inside macro token stream",
+            ),
+        ];
+        for (path, src, expected) in forbidden_cases {
+            let mut violations = Vec::new();
+            let check_layers = !path.starts_with("tests/");
+            audit_source_file(path, src, check_layers, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must reject macro `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+
+        // Benign `macro_rules!` emitting `verus!` with `#[verifier::allow(...)]`
+        // and `proof fn` remains accepted with zero false positives.
+        let benign = r#"
+macro_rules! benign_refinement {
+    ($name:ident) => {
+        $crate::__vstd::prelude::verus! {
+            #[verifier::allow(autoderive_clone_without_spec)]
+            #[derive(Clone)]
+            pub struct $name(pub u32);
+
+            impl $name {
+                pub proof fn lemma_ok() {}
+            }
+        }
+    };
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file(
+            "macros/refinement.rs",
+            benign,
+            true,
+            &mut violations,
+            None,
+        );
+        assert!(
+            violations.is_empty(),
+            "benign macro_rules! with #[verifier::allow(...)] must pass, got: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn verify_floors_and_env_overrides_fail_closed() {
+        assert_eq!(
+            check_verified_project_bodies(
+                b"verification results:: 1950 verified, 0 errors\nverification results:: 3356 verified, 0 errors\n",
+                3_000,
+                "vs-core:default",
+            ),
+            Ok(3_356)
+        );
+        let under_floor = check_verified_project_bodies(
+            b"verification results:: 1950 verified, 0 errors\nverification results:: 42 verified, 0 errors\n",
+            3_000,
+            "vs-core:default",
+        )
+        .expect_err("under-floor count must fail");
+        assert!(
+            under_floor.contains("below required minimum floor of 3000"),
+            "unexpected under-floor error: {under_floor}"
+        );
+        let zero = check_verified_project_bodies(
+            b"verification results:: 0 verified, 0 errors\n",
+            1,
+            "vs-core:default",
+        )
+        .expect_err("zero count must fail");
+        assert!(
+            zero.contains("no verified project library bodies"),
+            "unexpected zero-body error: {zero}"
+        );
+
+        assert_eq!(resolve_min_bodies_override(None).unwrap(), None);
+        assert_eq!(resolve_min_bodies_override(Some(" 1 ")).unwrap(), Some(1));
+        assert!(resolve_min_bodies_override(Some("0")).is_err());
+        assert!(resolve_min_bodies_override(Some("abc")).is_err());
+
+        assert!(!resolve_allow_missing_downstream(None).unwrap());
+        assert!(resolve_allow_missing_downstream(Some("1")).unwrap());
+        assert!(resolve_allow_missing_downstream(Some("true")).is_err());
+        assert!(resolve_allow_missing_downstream(Some("0")).is_err());
+    }
+
+    #[test]
+    fn audit_repository_fails_closed_when_required_directories_are_missing() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!(
+            "vs-verify-missing-paths-{pid}-{}",
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Missing `crates/vs-core/src` always fails hard.
+        let err_missing_core = audit_repository(&dir, false)
+            .expect_err("missing crates/vs-core/src must fail hard")
+            .to_string();
+        assert!(
+            err_missing_core.contains("crates/vs-core/src"),
+            "unexpected error for missing vs-core/src: {err_missing_core}"
+        );
+
+        // Present `crates/vs-core/src` but missing `tests/verus_downstream/src`
+        // fails hard when `require_downstream == true`.
+        let vs_core_src = dir.join("crates/vs-core/src");
+        let docs_dir = dir.join("docs");
+        fs::create_dir_all(&vs_core_src).expect("create vs-core/src");
+        fs::create_dir_all(&docs_dir).expect("create docs");
+        fs::write(vs_core_src.join("lib.rs"), "pub const OK: u8 = 1;\n").expect("write lib.rs");
+        fs::write(docs_dir.join("verification.md"), "## 3. Trusted Computing Base (TCB) Inventory\n")
+            .expect("write verification.md");
+
+        let err_missing_ds = audit_repository(&dir, true)
+            .expect_err("missing tests/verus_downstream/src must fail hard when required")
+            .to_string();
+        assert!(
+            err_missing_ds.contains("tests/verus_downstream/src"),
+            "unexpected error for missing downstream/src: {err_missing_ds}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_architecture_blocks_rejects_admit_and_unauthorized_external_body() {
+        let ok_blocks = vec![
+            ArchRustBlock {
+                section: String::from("ARC-L0-01"),
+                index: 0,
+                code: String::from(
+                    "verus! {\n#[verifier::external_body]\npub(crate) const fn force_gate() {}\n}\n",
+                ),
+            },
+            ArchRustBlock {
+                section: String::from("ARC-L0-02"),
+                index: 1,
+                code: String::from("verus! {\npub proof fn ok() {}\n}\n"),
+            },
+        ];
+        assert!(
+            audit_architecture_blocks(&ok_blocks).is_empty(),
+            "expected clean architecture blocks to pass"
+        );
+
+        let admit_block = vec![ArchRustBlock {
+            section: String::from("ARC-L0-02"),
+            index: 1,
+            code: String::from("verus! {\npub proof fn cheat() { admit(); }\n}\n"),
+        }];
+        let admit_violations = audit_architecture_blocks(&admit_block);
+        assert!(
+            admit_violations
+                .iter()
+                .any(|v| v.contains("forbidden call `admit(...)`")),
+            "expected admit violation in architecture block, got: {admit_violations:?}"
+        );
+
+        let ext_body_block = vec![ArchRustBlock {
+            section: String::from("ARC-L0-02"),
+            index: 1,
+            code: String::from(
+                "verus! {\n#[verifier::external_body]\npub fn sneaky() {}\n}\n",
+            ),
+        }];
+        let ext_violations = audit_architecture_blocks(&ext_body_block);
+        assert!(
+            ext_violations
+                .iter()
+                .any(|v| v.contains("forbidden verifier attribute `#[verifier::external_body]`")),
+            "expected external_body violation in architecture block, got: {ext_violations:?}"
+        );
+
+        let dup_force_gate = vec![
+            ArchRustBlock {
+                section: String::from("ARC-L0-01"),
+                index: 0,
+                code: String::from(
+                    "verus! {\n#[verifier::external_body]\npub(crate) const fn force_gate() {}\n}\n",
+                ),
+            },
+            ArchRustBlock {
+                section: String::from("ARC-L0-01"),
+                index: 1,
+                code: String::from(
+                    "verus! {\n#[verifier::external_body]\npub(crate) const fn force_gate() {}\n}\n",
+                ),
+            },
+        ];
+        let dup_violations = audit_architecture_blocks(&dup_force_gate);
+        assert!(
+            dup_violations
+                .iter()
+                .any(|v| v.contains("unauthorized or duplicate TCB site")),
+            "expected duplicate force_gate violation, got: {dup_violations:?}"
+        );
+    }
+
+    #[test]
+    fn markdown_mentions_symbol_requires_backticks_and_owning_file_context() {
+        // Bare prose without backticks or owning file must be rejected.
+        assert!(!markdown_mentions_symbol(
+            "This prose introduces a new helper without code spans or file path.",
+            "trusted_std.rs",
+            "new"
+        ));
+        assert!(!markdown_mentions_symbol(
+            "Inventory mentions `parse_raw_url` without owning file path.",
+            "boundary/url.rs",
+            "parse_raw_url"
+        ));
+        // Wrong owning file must be rejected.
+        assert!(!markdown_mentions_symbol(
+            "- `boundary/date.rs`: `parse_raw_url`",
+            "boundary/url.rs",
+            "parse_raw_url"
+        ));
+        // Mention outside the `## 3. Trusted Computing Base` section must be rejected.
+        let outside_tcb_section = "\
+## 2. Verified Executable Code
+
+- `boundary/url.rs`: `parse_raw_url`
+
+## 3. Trusted Computing Base (TCB) Inventory
+
+- `trusted_std.rs`: `spec_capacity`
+";
+        assert!(!markdown_mentions_symbol(
+            outside_tcb_section,
+            "boundary/url.rs",
+            "parse_raw_url"
+        ));
+        assert!(markdown_mentions_symbol(
+            outside_tcb_section,
+            "trusted_std.rs",
+            "spec_capacity"
+        ));
+        // Table row mentioning file path + backticked symbol must be accepted.
+        assert!(markdown_mentions_symbol(
+            "| `crates/vs-core/src/boundary/url.rs` | `external_body` | `parse_raw_url` |",
+            "boundary/url.rs",
+            "parse_raw_url"
+        ));
+        // Subsection heading + intro paragraph owning file must be accepted.
+        let subsection = "\
+### Pattern TCB
+
+`crates/vs-core/src/boundary/pattern.rs` quarantines regex execution:
+
+- **Engine bridge (`spec_regex_valid`, `check_anchored`):** bridge details.
+";
+        assert!(markdown_mentions_symbol(
+            subsection,
+            "boundary/pattern.rs",
+            "spec_regex_valid"
+        ));
+        assert!(markdown_mentions_symbol(
+            subsection,
+            "boundary/pattern.rs",
+            "check_anchored"
+        ));
+        assert!(!markdown_mentions_symbol(
+            subsection,
+            "trusted_std.rs",
+            "check_anchored"
+        ));
     }
 }

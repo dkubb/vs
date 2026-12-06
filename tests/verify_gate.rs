@@ -269,8 +269,22 @@ impl VerifyGateFixture {
         CommandResult::run(
             Command::new(self.repo.join("scripts/verify"))
                 .current_dir(&self.repo)
-                .env_remove("CARGO_TARGET_DIR"),
+                .env_remove("CARGO_TARGET_DIR")
+                .env("VS_VERIFY_ALLOW_MISSING_DOWNSTREAM", "1")
+                .env("VS_VERIFY_MIN_BODIES_OVERRIDE", "1"),
         )
+    }
+
+    fn verify_with_env(&self, extra_env: &[(&str, &str)]) -> CommandResult {
+        let mut cmd = Command::new(self.repo.join("scripts/verify"));
+        cmd.current_dir(&self.repo)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("VS_VERIFY_ALLOW_MISSING_DOWNSTREAM")
+            .env_remove("VS_VERIFY_MIN_BODIES_OVERRIDE");
+        for &(key, val) in extra_env {
+            cmd.env(key, val);
+        }
+        CommandResult::run(&mut cmd)
     }
 
     fn cargo_check_vs_core_in_verus_target(&self) -> CommandResult {
@@ -415,13 +429,15 @@ impl DownstreamFixture {
         CommandResult::run(
             Command::new(self.repo.join("scripts/verify"))
                 .current_dir(&self.repo)
-                .env_remove("CARGO_TARGET_DIR"),
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("VS_VERIFY_ALLOW_MISSING_DOWNSTREAM")
+                .env_remove("VS_VERIFY_MIN_BODIES_OVERRIDE"),
         )
     }
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (21 tests)
+// VerifyGate controls (27 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -739,6 +755,86 @@ fn verify_gate_rejects_legacy_bodyless_spec_fn_free_and_impl() {
     result.assert_stderr_contains("lib.rs: forbidden bodyless function `foo` without `uninterp`");
     result
         .assert_stderr_contains("lib.rs: forbidden bodyless function `S::bar` without `uninterp`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_macro_rules_hiding_external_body_and_admit() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nmacro_rules! m {{\n    () => {{\n        verus! {{\n            #[verifier::external_body]\n            pub fn f() {{}}\n            pub proof fn g() {{ admit(); }}\n        }}\n    }};\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on macro_rules! hiding external_body and admit");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden identifier `external_body` inside macro token stream",
+    );
+    result.assert_stderr_contains("lib.rs: forbidden identifier `admit` inside macro token stream");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_non_verus_macro_argument_admit() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nextern crate alloc;\npub fn h() -> alloc::vec::Vec<u32> {{\n    alloc::vec![{{ admit(); 1 }}]\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on vec![{ admit(); 1 }] non-verus! macro argument");
+    result.assert_stderr_contains("lib.rs: forbidden identifier `admit` inside macro token stream");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_macro_rules_forging_refined_struct_literal() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nmacro_rules! forge {{\n    ($x:expr) => {{\n        Refined {{ inner: $x, rule: RuleMarker::new() }}\n    }};\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on macro_rules! forging Refined { ... } struct literal");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden `Refined { ... }` struct literal inside macro token stream",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_missing_downstream_crate_without_override() {
+    let fixture = VerifyGateFixture::new();
+    let result = fixture.verify_with_env(&[]);
+    result.assert_failure("scripts/verify without tests/verus_downstream and without override");
+    result.assert_stderr_contains("required downstream verification crate manifest");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_under_floor_verified_body_count() {
+    let fixture = VerifyGateFixture::new();
+    let result = fixture.verify_with_env(&[("VS_VERIFY_ALLOW_MISSING_DOWNSTREAM", "1")]);
+    result.assert_failure("scripts/verify when 1-body sentinel is below vs-core body floor");
+    result.assert_stderr_contains("below required minimum floor of 3000");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_admit_in_architecture_md_block() {
+    let fixture = VerifyGateFixture::new();
+    let arch_path = fixture.repo.join("docs/ARCHITECTURE.md");
+    let orig = fs::read_to_string(&arch_path).expect("read docs/ARCHITECTURE.md");
+    let mutated = replace_unique(
+        &orig,
+        "proof { use_type_invariant(&self); }\n        self.inner",
+        "proof { admit(); use_type_invariant(&self); }\n        self.inner",
+    );
+    fs::write(&arch_path, mutated).expect("write mutated docs/ARCHITECTURE.md");
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on admit() inside docs/ARCHITECTURE.md block");
+    result.assert_stderr_contains("docs/ARCHITECTURE.md#ARC-L0-01");
+    result.assert_stderr_contains("forbidden call `admit(...)`");
 }
 
 // ---------------------------------------------------------------------------
