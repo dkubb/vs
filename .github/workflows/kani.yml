@@ -1,0 +1,47 @@
+# Kani/CBMC bounded model checking over vs-core TCB bridges: a scheduled deep
+# checker, not a per-push gate (`FM-03`). Harnesses live in the workspace-
+# excluded `kani-proofs/` crate so `scripts/verify`, `just coverage`, and
+# `just ci` remain isolated and unaffected.
+name: Kani TCB Harnesses
+
+on:
+  schedule:
+    # Weekly, Monday 10:00 UTC.
+    - cron: "0 10 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kani:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0
+      - name: Install pinned kani-verifier
+        run: cargo install --locked kani-verifier --version 0.68.0
+      - name: Cache Kani CBMC bundle and toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.kani
+          key: kani-0.68.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Setup pinned Kani toolchain and CBMC
+        run: |
+          if [ ! -d "$HOME/.kani/kani-0.68.0" ]; then
+            cargo kani setup
+          fi
+      - name: Prefetch kani-proofs dependencies
+        run: cargo fetch --locked --manifest-path kani-proofs/Cargo.toml
+      - name: Run Kani TCB proof harnesses
+        run: just kani --output-format terse

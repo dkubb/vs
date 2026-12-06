@@ -93,6 +93,17 @@ verus-mutants *args:
     fi
     exec env -u CARGO_TARGET_DIR TMPDIR="$MUTANTS_TMP" cargo verus-mutants "$subcmd" "$@"
 
+# Opt-in Kani/CBMC MIR proof harnesses auditing vs-core TCB bridges (excluded
+# from `ci` and `pre-push`). Requires `kani-verifier` 0.68.0
+# (`cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup`).
+[positional-arguments]
+kani *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    KANI_TARGET="$PWD/target/kani"
+    mkdir -p "$KANI_TARGET"
+    exec env CARGO_TARGET_DIR="$KANI_TARGET" cargo kani --manifest-path "$PWD/kani-proofs/Cargo.toml" "$@"
+
 # Unit, doc, and integration tests across the workspace.
 test:
     cargo test --workspace --all-features

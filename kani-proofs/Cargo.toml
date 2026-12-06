@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name         = "kani-proofs"
+version      = "0.0.0"
+edition      = "2024"
+rust-version = "1.99.1"
+publish      = false
+description  = "Opt-in Kani/CBMC MIR proof harnesses auditing vs-core TCB bridges."
+
+[dependencies]
+chrono       = { version = "0.4", default-features = false }
+rust_decimal = { version = "1", default-features = false }
+vs-core      = { path = "../crates/vs-core", features = ["chrono", "decimal", "literals", "proptest", "regex", "unicode", "url"] }
+
+[lints.rust]
+unsafe_code     = "forbid"
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(kani)'] }

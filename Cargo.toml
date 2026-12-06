@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members  = ["crates/vs-core", "crates/vs-macros"]
-exclude  = ["tests/verus_downstream"]
+exclude  = ["tests/verus_downstream", "kani-proofs"]
 
 [workspace.package]
 edition      = "2024"

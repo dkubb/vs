@@ -165,6 +165,41 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   rlimit sensitivity was fixed; a `compile_fail` doctest was added for
   `InClosedRange::schema`; and the remaining `8` provably equivalent exec
   survivors were recorded in `.verus-mutants-baseline.toml`.
+- **Opt-in Kani/CBMC TCB MIR verification (`just kani`, `FM-03`):**
+  independently audits the compiled Rust MIR of `vs-core`'s high-risk
+  `#[verifier::external_body]` TCB bridges without trusting Verus axioms, via
+  pinned `kani-verifier 0.68.0` (`CBMC 6.11.0`, bundled Kani toolchain
+  `nightly-2026-08-21` / `rustc 1.100.0-nightly (8925ea358 2026-08-20)`). The
+  harness crate lives in workspace-excluded `kani-proofs/` (with its own
+  committed `Cargo.lock`) so `scripts/verify`'s `assume` ban, `just coverage`'s
+  100.00% 4-axis gate, `just ci`, and `pre-push` stay strictly isolated.
+  `just kani` runs `cargo kani --manifest-path kani-proofs/Cargo.toml`
+  against an isolated `target/kani` directory, and `.github/workflows/kani.yml`
+  runs the suite weekly (`cron: "0 10 * * 1"`) and on `workflow_dispatch` on
+  pinned `ubuntu-24.04`. All **17/17** harnesses verify (`0` failures across
+  `3,478` CBMC checks, zero `vs-core` bugs found): IEEE-754 `f32`/`f64` bit
+  predicates (`NotNan`, `NotInfinite`, `Finite`, `NonNanCanonicalF64`,
+  `InClosedRange`), `f32 -> f64` widening axioms (`lemma_f32_finite_range`,
+  `lemma_f32_normal_or_zero_into_f64`, `FINITE_MAX`, pairwise order),
+  high-precision ratios (`> 2^24` / `> 2^53` and `i64::MIN`/`i64::MAX`),
+  `NaiveDate` (`naive_date_days_from_ce`, `DateAtLeast`/`AtMost`/`InRange`,
+  `VerifiedEq`/`VerifiedOrd`), `DateTime<Utc>` (`datetime_secs`,
+  `datetime_subsec_nanos` including leap seconds `1_000_000_000..2_000_000_000`,
+  `DateTimeTicksBound`, `VerifiedEq`/`VerifiedOrd`), `Decimal` (full 96-bit
+  `decimal_to_scaled` bounds, `DecimalPositive`, `DecimalScale`,
+  `DecimalPrecision`, cross-scale `DecimalInRange`), `IpAddr`/`SocketAddr`
+  (`VerifiedEq`/`VerifiedOrd`, `NonLoopback`/`NonUnspecified`/`NonMulticast`,
+  `HostPort`), `Duration` (`VerifiedEq`/`VerifiedOrd`, bounds,
+  `nanos_to_secs_subsec`), Unicode scalar `char_succ`/`char_pred` +
+  `PrintableChar`, UTF-8 `RelativePath`/`Trim`/`LenChars`/`LenBytes`, and
+  `IndexBelow`. Two upstream Kani/CBMC 0.68.0 / 6.11.0 tool limitations are
+  explicitly documented in `kani-proofs/src/lib.rs`: CBMC 6.11.0's constant
+  folder mis-evaluates `2^116_u128 / (2^64 - 2)_u128` (`from_ratio(1, i64::MAX)`),
+  and Kani 0.68.0's `GotocCtx::codegen_get_discriminant` panics with
+  `TryFromIntError(PosOverflow)` on `Result<(), DateTimeCheckError>` (which
+  wraps `RangeBoundError<i128>`), so `verify_datetime_leap_second_and_bounds`
+  audits `chrono` projections and `timestamp_to_ticks` /
+  `DateTimeTicksBound::contains` directly.
 - **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
   `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
   (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100.00%
