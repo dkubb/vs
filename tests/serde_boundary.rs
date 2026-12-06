@@ -14,15 +14,15 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 use vs::primitive::{
     AllItems, AllKeys, AllMap, AllValues, AndCollection, AtLeast, AtMost, BoundedLine, BoundedText,
-    Distinct, DurationAtLeast, DurationAtMost, DurationInRange, EachChar, EqualTo, FirstChar,
-    GreaterThan, HostPort, IdentChar, IdentStart, LenBytes, LenChars, LenEntries, LenItems,
-    LessThan, Negative, NonEmpty, NonEmptyVec, NonLoopback, NonMulticast, NonUnspecified, NonZero,
-    NotEqualTo, NumericError, Positive, RelativePath, Sorted, Within,
+    CollectionError, CollectionLenLift, Distinct, DurationAtLeast, DurationAtMost, DurationInRange,
+    EachChar, EqualTo, FirstChar, GreaterThan, HostPort, IdentChar, IdentStart, LenBytes, LenChars,
+    LenEntries, LenItems, LessThan, Negative, NonEmpty, NonEmptyVec, NonLoopback, NonMulticast,
+    NonUnspecified, NonZero, NotEqualTo, NumericError, Positive, RelativePath, Sorted, Within,
 };
 use vs::transform::{AsciiLowercase, AsciiUppercase, Trim};
 use vs::{
-    All, And, Check, ClosedSet, Filter, Model, Opaque, Or, Refined, StableModel, TotalMap,
-    deserialize_closed_set, serialize_closed_set,
+    All, And, AndLift, Check, ClosedSet, Filter, IdLift, Model, Opaque, Or, Refined, StableModel,
+    TotalMap, deserialize_closed_set, serialize_closed_set,
 };
 
 // ─── Handwritten `ClosedSet` for macro-free `ClosedSet` + `TotalMap` serde ──
@@ -478,4 +478,81 @@ mod or_unreachable_serde {
                 .contains("expected 40 or 64 lowercase hex characters")
         );
     }
+}
+
+#[test]
+fn order_independent_streaming_caps_abort_at_max_plus_one() {
+    struct PositiveCounted;
+
+    impl Check<CountedItem> for PositiveCounted {
+        type Error = OddError;
+
+        fn check(v: &CountedItem) -> Result<(), OddError> {
+            if v.0 >= 0 { Ok(()) } else { Err(OddError) }
+        }
+    }
+
+    struct EvenLenCounted;
+
+    impl Check<Vec<CountedItem>> for EvenLenCounted {
+        type Error = CollectionError<core::convert::Infallible>;
+
+        fn check(v: &Vec<CountedItem>) -> Result<(), Self::Error> {
+            if v.len().is_multiple_of(2) {
+                Ok(())
+            } else {
+                Err(CollectionError::LenOutOfRange { actual: v.len() })
+            }
+        }
+    }
+
+    type ReversedAndLift = AndLift<
+        AllItems<Filter<PositiveCounted>>,
+        IdLift,
+        LenItems<0, 3>,
+        CollectionLenLift,
+        CollectionError<OddError>,
+    >;
+    type ReversedAll = All<(Filter<EvenLenCounted>, LenItems<0, 3>)>;
+
+    let huge = format!(
+        "[{}]",
+        (1..=500)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+
+    ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let err =
+        serde_json::from_str::<Refined<Vec<CountedItem>, ReversedAndLift>>(&huge).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("collection length 4 is out of allowed range"),
+        "unexpected error: {err}",
+    );
+    assert_eq!(ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 3);
+
+    let ok: Refined<Vec<CountedItem>, ReversedAndLift> = serde_json::from_str("[1,2,3]").unwrap();
+    assert_eq!(
+        ok.as_inner(),
+        &[CountedItem(1), CountedItem(2), CountedItem(3)]
+    );
+    assert!(
+        serde_json::from_str::<Refined<Vec<CountedItem>, ReversedAndLift>>("[1,-2]")
+            .unwrap_err()
+            .to_string()
+            .contains("index 1")
+    );
+
+    ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let all_err =
+        serde_json::from_str::<Refined<Vec<CountedItem>, ReversedAll>>(&huge).unwrap_err();
+    assert!(
+        all_err
+            .to_string()
+            .contains("collection length 4 is out of allowed range"),
+        "unexpected error: {all_err}",
+    );
+    assert_eq!(ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 3);
 }

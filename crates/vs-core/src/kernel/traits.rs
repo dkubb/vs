@@ -89,9 +89,36 @@ pub trait VerifiedOrd: VerifiedEq {
 /// foreign types (such as `uuid::Uuid`) without hitting Rust's orphan rule
 /// (`VS-CORE-04`).
 ///
-/// Supplies [`VerifiedClone`] ONLY when `T: Copy` (bitwise `Copy` preserves
-/// exact identity). Non-`Copy` foreign types needing verified cloning,
-/// equality, or ordering should use a local newtype with per-type evidence.
+/// Supplies [`StableModel`] and [`VerifiedClone`] ONLY when `T: Copy`: Rust
+/// structurally forbids [`Copy`] on interior-mutability types (`UnsafeCell`,
+/// `Cell`, `RefCell`, `Mutex`, atomics), enforcing [`StableModel`]'s
+/// immutability-through-`&self` contract in ordinary Rust builds while bitwise
+/// `Copy` preserves exact identity. Non-`Copy` foreign types needing verified
+/// persistence, cloning, equality, or ordering should use a local newtype with
+/// per-type evidence.
+///
+/// Interior-mutability types (such as [`core::cell::Cell`]) cannot implement
+/// [`Copy`], so wrapping them in `Opaque` fails to satisfy [`StableModel`] at
+/// compile time:
+///
+/// ```compile_fail
+/// use core::cell::Cell;
+/// use vs_core::{Check, Filter, Model, Opaque, Refined};
+///
+/// #[derive(Debug, PartialEq, Eq)]
+/// struct BadErr;
+/// impl Model for BadErr { type M = Self; }
+///
+/// struct Positive;
+/// impl Check<Opaque<Cell<i32>>> for Positive {
+///     type Error = BadErr;
+///     fn check(v: &Opaque<Cell<i32>>) -> Result<(), BadErr> {
+///         if v.0.get() > 0 { Ok(()) } else { Err(BadErr) }
+///     }
+/// }
+///
+/// let _ = Refined::<Opaque<Cell<i32>>, Filter<Positive>>::try_new(Opaque(Cell::new(1)));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[verifier::allow(autoderive_clone_without_spec)]
 #[repr(transparent)]
@@ -105,7 +132,7 @@ impl<T> Model for Opaque<T> {
     }
 }
 
-impl<T> StableModel for Opaque<T> {
+impl<T: Copy> StableModel for Opaque<T> {
 
 }
 

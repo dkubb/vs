@@ -382,6 +382,12 @@ mod tests {
 
     struct DropCounter<'counter>(&'counter AtomicUsize);
 
+    impl Model for DropCounter<'_> {
+        type M = ();
+    }
+
+    impl StableModel for DropCounter<'_> {}
+
     impl Drop for DropCounter<'_> {
         fn drop(&mut self) {
             self.0.fetch_add(1, AtomicOrdering::SeqCst);
@@ -390,7 +396,7 @@ mod tests {
 
     struct DropRule;
 
-    impl SpecRule<Opaque<DropCounter<'_>>> for DropRule {
+    impl SpecRule<DropCounter<'_>> for DropRule {
         type Error = WitnessErr;
     }
 
@@ -514,9 +520,8 @@ mod tests {
 
         // Drop-check executes inner `Drop` exactly once when Refined goes out of scope.
         let drops = AtomicUsize::new(0);
-        let refined: Refined<Opaque<DropCounter<'_>>, DropRule> =
-            Refined::from_proven(Opaque(DropCounter(&drops)));
-        assert_eq!(refined.as_inner().0.0.load(AtomicOrdering::SeqCst), 0);
+        let refined: Refined<DropCounter<'_>, DropRule> = Refined::from_proven(DropCounter(&drops));
+        assert_eq!(refined.as_inner().0.load(AtomicOrdering::SeqCst), 0);
         drop(refined);
         assert_eq!(drops.load(AtomicOrdering::SeqCst), 1);
 
