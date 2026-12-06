@@ -1146,14 +1146,14 @@ tasks:
 - id: FAB-01
   title: Harden scripts/verify macro-body scanning and silent-skip/floor guards (H1, L6)
   description: Close H1 (audit macro_rules! bodies and non-verus! macro arguments in scripts/verify so hidden external_body/admit/assume/Refined {} escapes cannot pass) and L6 (fail hard if tests/verus_downstream or crates/vs-core/src is missing, pin per-profile minimum verified body counts, hygiene-audit ARCHITECTURE.md blocks, and require path+symbol context in docs/verification.md TCB reconciliation). Add unit tests and tests/verify_gate.rs live negative controls.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FM-05
   git_branch: dkubb/fix/fab-01-verify-macros-and-floors
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FAB-01
   git_base_revision: b9903b58c2e02928e42a561092c5942d7d4833a0
-  git_head_revision: b9903b58c2e02928e42a561092c5942d7d4833a0
+  git_head_revision: d0033f2c8259d2b4455bfebdfaeb78d3bd2594eb
 - id: FAB-02
   title: Harden serde size_hint pre-alloc, order-independent streaming caps, and Opaque StableModel (M2, M3, L2)
   description: 'Close M2 (clamp serde.rs Vec::with_capacity by a cautious byte budget 1 MiB / size_of::<T>()), M3 (make And/AndLift/All streaming DoS caps order-independent and preserve streaming cap under MapErr without excessive complexity), and L2 (bound impl<T: Copy> StableModel for Opaque<T> with compile-fail witness rejecting Opaque<Cell<i32>>). Verify 100.00% 4-axis coverage, 0 missed mutants, and 13/13 Verus jobs.'
