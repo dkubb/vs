@@ -1111,14 +1111,14 @@ tasks:
 - id: FM-03
   title: Add and run Kani bounded model checking harnesses on external_body TCB bridges
   description: Install kani-verifier and write symbolic Kani proof harnesses checking compiled Rust MIR and bit-exact IEEE-754 semantics for boundary/float.rs (u128 single-rounding ratio conversion, subnormals/NaN/signed-zero), date/datetime/decimal model bijections, and UTF-8 DP overflow/panic freedom.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FM-02
   git_branch: dkubb/formal/fm-03-kani-tcb-harnesses
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FM-03
-  git_base_revision: 525488b78141dd465e5e6c660a4fbc9bdab66b6e
-  git_head_revision: 525488b78141dd465e5e6c660a4fbc9bdab66b6e
+  git_base_revision: 525488b43404f5bb44437f9292e647ef9c16c709
+  git_head_revision: 9ca75ca5de116e190d1631ea432d829ed5ea1e87
 - id: FM-04
   title: Add and run cargo-fuzz differential harnesses for boundary/serde.rs and scripts/verify
   description: Build and run coverage-guided differential cargo-fuzz targets comparing streaming DeserializeRule against raw parse + Refined::try_new (plus allocation caps) in boundary/serde.rs, and differential Rust/Verus AST syntax fuzzing against scripts/verify + pinned Verus.
