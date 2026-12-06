@@ -1067,14 +1067,14 @@ tasks:
 - id: FIX-15
   title: Fail closed on syn Verbatim AST drops and legacy bodyless spec fn in scripts/verify (R-01, R-02)
   description: Close R-01 (fail closed on Item::Verbatim, ImplItem::Verbatim, TraitItem::Verbatim, ForeignItem::Verbatim, Expr::Verbatim in FileAuditor) and R-02 (reject semi_token.is_some() on Item::Fn and ImplItem::Fn unless Publish::Uninterp or FnMode::ProofAxiom) in scripts/verify, plus unit tests, live subprocess negative controls in tests/verify_gate.rs, and docs/verification.md sync.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - DM-19
   git_branch: dkubb/fix/fix-15-verify-verbatim-and-bodyless-spec
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FIX-15
   git_base_revision: 87fd3ab250ba0c7d2fa2c1f53303f13a8e3705b7
-  git_head_revision: 87fd3ab250ba0c7d2fa2c1f53303f13a8e3705b7
+  git_head_revision: e334819de53a4a38b99537dfdc7260d7e552ff3e
 - id: FM-01
   title: Run cargo-verus-mutants exec and spec-redundancy sweep on core verified modules
   description: Execute cargo-verus-mutants across kernel/, algebra/{schema,char_set,total_map}.rs, and boundary/float.rs (both exec-body mutations and contract/redundancy operators), triage all survivors, and tighten any weak ensures/requires or under-constrained bodies.
