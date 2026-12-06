@@ -2584,3 +2584,17 @@ mod tests {
         );
     }
 }
+
+/// Regression fixture verifying `vs::closed_set!` compiles and Verus-verifies
+/// cleanly when `vstd::prelude::*` is NOT imported in the invoking module.
+pub mod closed_set_without_vstd_prelude {
+    vs::closed_set! {
+        /// Target kind without `use vstd::prelude::*;` in scope.
+        pub enum NoPreludeTargetKind {
+            /// Function target.
+            Function = "function",
+            /// Diff target.
+            Diff = "diff",
+        }
+    }
+}

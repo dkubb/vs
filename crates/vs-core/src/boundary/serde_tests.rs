@@ -1514,10 +1514,25 @@ fn direct_deserialize_rule_trait_entry_point_works() {
 
 #[test]
 fn mapped_wire_error_and_parse_then_refine_with_err_render_exact_messages() {
+    use super::{FormatArrayWireError as _, FormatDisplayWireError as _, WireErrorRef};
+
     let mapped: MappedWireError<&str, &str> = MappedWireError::Mapped("domain err");
     let source: MappedWireError<&str, &str> = MappedWireError::Source("raw err");
     assert_eq!(mapped.to_string(), "domain err");
     assert_eq!(source.to_string(), "raw err");
+
+    // Autoref wire-source formatter preserves `Display` for single errors and
+    // formats disjunction `[E; N]` arrays via `DisjunctionErrors`.
+    let single_wrap = WireErrorRef(&"plain display");
+    assert_eq!((&single_wrap).format_wire_error(), "plain display");
+    let disj = [
+        crate::primitive::StringError::Empty,
+        crate::primitive::StringError::BadFirstChar,
+    ];
+    let array_wrap = WireErrorRef(&disj);
+    let rendered = array_wrap.format_wire_error();
+    assert!(rendered.contains("empty string"));
+    assert!(rendered.contains("first character not admissible"));
 
     let mut ok_de = serde_json::Deserializer::from_str("5");
     let ok = parse_then_refine_with_err::<i32, Within<1, 10>, _, _, _>(&mut ok_de, |err| {

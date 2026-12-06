@@ -1002,27 +1002,26 @@ impl Display for DateError {
 
 impl Error for DateError {}
 
-// ─── Serde `DeserializeRule` (`#[cfg(feature = "serde")]`) ───────────────────
+// ─── Serde `DeserializeRule` (`#[cfg(feature = "chrono-serde")]`) ────────────
 //
 // Uses `parse_then_refine` (converging on `Refined::try_new`, zero
-// `Refined::from_proven`). `vs-core`'s `serde` feature forwards `chrono?/serde`
-// so `Refined<NaiveDate, R>` and `refinement!` date newtypes serialize and
-// deserialize cleanly whenever both `chrono` and `serde` are enabled
+// `Refined::from_proven`). `vs-core`'s opt-in `chrono-serde` feature forwards
+// `chrono/serde` without polluting `Cargo.lock` for `serde`-only consumers
 // (`ARC-L4-02`, `ARC-MIG-01`, `VS-CORE-06`).
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "chrono-serde")]
 crate::deserialize_rule! {
     impl[const MIN_DAYS_FROM_CE: i32] DeserializeRule<NaiveDate>
     for DateAtLeast<MIN_DAYS_FROM_CE>
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "chrono-serde")]
 crate::deserialize_rule! {
     impl[const MAX_DAYS_FROM_CE: i32] DeserializeRule<NaiveDate>
     for DateAtMost<MAX_DAYS_FROM_CE>
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "chrono-serde")]
 crate::deserialize_rule! {
     impl[const MIN_DAYS_FROM_CE: i32, const MAX_DAYS_FROM_CE: i32] DeserializeRule<NaiveDate>
     for DateInRange<MIN_DAYS_FROM_CE, MAX_DAYS_FROM_CE>
@@ -1439,7 +1438,7 @@ mod tests {
         assert_eq!(desc, "date(days from CE) in 730120..=767009");
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(feature = "chrono-serde")]
     #[test]
     fn date_rules_serde_round_trip_and_reject_out_of_range() {
         let lo_val: Refined<NaiveDate, DateAtLeast<Y2K>> =

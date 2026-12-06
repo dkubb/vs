@@ -1009,19 +1009,19 @@ impl Display for DateTimeError {
 impl Error for DateTimeError {}
 
 // ─── Layer 4 `serde` `DeserializeRule` impls ─────────────────────────────────
-#[cfg(feature = "serde")]
+#[cfg(feature = "chrono-serde")]
 crate::deserialize_rule! {
     impl[const MIN_SECS: i64] DeserializeRule<DateTime<Utc>>
     for DateTimeAtLeast<MIN_SECS>
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "chrono-serde")]
 crate::deserialize_rule! {
     impl[const MAX_SECS: i64] DeserializeRule<DateTime<Utc>>
     for DateTimeAtMost<MAX_SECS>
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "chrono-serde")]
 crate::deserialize_rule! {
     impl[const MIN_SECS: i64, const MAX_SECS: i64] DeserializeRule<DateTime<Utc>>
     for DateTimeInRange<MIN_SECS, MAX_SECS>
@@ -1511,7 +1511,7 @@ mod tests {
         assert!(a.source().is_none());
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(feature = "chrono-serde")]
     #[test]
     fn datetime_serde_round_trip_and_rejection() {
         type Since2024 = DateTimeAtLeast<Y2024>;

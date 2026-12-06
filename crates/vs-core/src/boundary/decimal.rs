@@ -46,7 +46,7 @@ use crate::algebra::schema::{
     SpecIntInterval, SpecScalarInterval, SpecSchema, SpecSchemaValue, lemma_reduce_decimal_props,
     spec_canon_int_interval, spec_pow10 as schema_pow10,
 };
-#[cfg(feature = "serde")]
+#[cfg(feature = "decimal-serde")]
 use crate::kernel::carrier::Refined;
 use crate::kernel::laws::{PureFilter, unwrap_proved_some};
 use crate::kernel::sealed::PureSealed;
@@ -939,7 +939,7 @@ impl Error for DecimalError {}
 
 // ─── Serde `DeserializeRule` (Layer 4 TCB, `VS-CORE-06`) ─────────────────────
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "decimal-serde")]
 impl<'de> crate::boundary::serde::DeserializeRule<'de, Decimal> for DecimalPositive {
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<Decimal, Self>, D::Error>
@@ -950,7 +950,7 @@ impl<'de> crate::boundary::serde::DeserializeRule<'de, Decimal> for DecimalPosit
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "decimal-serde")]
 impl<'de, const S: u8> crate::boundary::serde::DeserializeRule<'de, Decimal> for DecimalScale<S> {
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<Decimal, Self>, D::Error>
@@ -961,7 +961,7 @@ impl<'de, const S: u8> crate::boundary::serde::DeserializeRule<'de, Decimal> for
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "decimal-serde")]
 impl<'de, const P: u8> crate::boundary::serde::DeserializeRule<'de, Decimal>
     for DecimalPrecision<P>
 {
@@ -974,7 +974,7 @@ impl<'de, const P: u8> crate::boundary::serde::DeserializeRule<'de, Decimal>
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "decimal-serde")]
 impl<'de, const MIN_REPR: i128, const MAX_REPR: i128, const SCALE: u8>
     crate::boundary::serde::DeserializeRule<'de, Decimal>
     for DecimalInRange<MIN_REPR, MAX_REPR, SCALE>
@@ -1468,7 +1468,7 @@ mod tests {
 
     // ─── Serde codecs (`VS-CORE-06`) ─────────────────────────────────────────
 
-    #[cfg(feature = "serde")]
+    #[cfg(feature = "decimal-serde")]
     #[test]
     fn serde_round_trips_and_gates_all_four_decimal_rules() {
         type Pct = DecimalInRange<0, 10_000, 2>;

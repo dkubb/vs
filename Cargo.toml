@@ -136,16 +136,19 @@ thiserror    = { workspace = true }
 url          = { workspace = true }
 
 [features]
-default  = []
-chrono   = ["vs-core/chrono"]
-decimal  = ["vs-core/decimal"]
-hex      = ["vs-core/hex"]
-literals = ["vs-core/literals"]
-proptest = ["vs-core/proptest"]
-regex    = ["vs-core/regex"]
-serde    = ["vs-core/serde"]
-unicode  = ["vs-core/unicode"]
-url      = ["vs-core/url"]
+default       = []
+chrono        = ["vs-core/chrono"]
+chrono-serde  = ["vs-core/chrono-serde"]
+decimal       = ["vs-core/decimal"]
+decimal-serde = ["vs-core/decimal-serde"]
+hex           = ["vs-core/hex"]
+literals      = ["vs-core/literals"]
+proptest      = ["vs-core/proptest"]
+regex         = ["vs-core/regex"]
+serde         = ["vs-core/serde"]
+unicode       = ["vs-core/unicode"]
+url           = ["vs-core/url"]
+url-serde     = ["vs-core/url-serde"]
 
 [lints]
 workspace = true
@@ -188,7 +191,7 @@ required-features = ["url"]
 
 [[test]]
 name              = "http_url_serde"
-required-features = ["url", "serde"]
+required-features = ["url-serde"]
 
 [[test]]
 name              = "http_url_proptest"
@@ -200,7 +203,7 @@ required-features = ["chrono"]
 
 [[test]]
 name              = "datetime_serde"
-required-features = ["chrono", "serde"]
+required-features = ["chrono-serde"]
 
 [[test]]
 name              = "datetime_proptest"
@@ -248,4 +251,4 @@ required-features = ["proptest"]
 
 [[test]]
 name              = "airline_domain"
-required-features = ["chrono", "decimal", "literals", "serde", "proptest"]
+required-features = ["chrono-serde", "decimal-serde", "literals", "proptest"]

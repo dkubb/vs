@@ -117,7 +117,6 @@ macro_rules! __vs_emit_serde {
         where
             $inner: $crate::__serde::Deserialize<'de>,
             $rule: $crate::DeserializeRule<'de, $inner>,
-            $source: ::core::fmt::Display,
             $error: ::core::fmt::Display,
         {
             #[inline]
@@ -130,16 +129,27 @@ macro_rules! __vs_emit_serde {
                         deserializer,
                         |__vs_err: $source| {
                             #[allow(
+                                unused_imports,
                                 unused_parens,
                                 clippy::allow_attributes,
+                                clippy::needless_borrow,
                                 clippy::rest_pat_in_fully_bound_structs,
                                 clippy::rest_pattern_accessible_field,
-                                reason = "macro-generated wire error mapper handles single and multi-variant residual patterns"
+                                reason = "macro-generated wire error mapper handles single Display and [E; N] disjunction residuals"
                             )]
-                            match __vs_err {
-                                $($wire_arms)*
-                                __vs_raw @ ($residual) => {
-                                    $crate::boundary::serde::MappedWireError::Source(__vs_raw)
+                            {
+                                use $crate::boundary::serde::{
+                                    FormatArrayWireError as _, FormatDisplayWireError as _,
+                                };
+                                match __vs_err {
+                                    $($wire_arms)*
+                                    __vs_raw @ ($residual) => {
+                                        let __vs_wrap =
+                                            $crate::boundary::serde::WireErrorRef(&__vs_raw);
+                                        $crate::boundary::serde::MappedWireError::Source(
+                                            (&__vs_wrap).format_wire_error(),
+                                        )
+                                    }
                                 }
                             }
                         },

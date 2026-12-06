@@ -1032,8 +1032,10 @@ macro_rules! closed_set {
 
             impl $crate::kernel::VerifiedOrd for $name {
                 $trait_vis spec fn spec_lt(a: Self, b: Self) -> bool {
-                    <Self as $crate::primitive::ClosedSet>::spec_index(a)
-                        < <Self as $crate::primitive::ClosedSet>::spec_index(b)
+                    $crate::__vstd::prelude::SpecOrd::spec_lt(
+                        <Self as $crate::primitive::ClosedSet>::spec_index(a),
+                        <Self as $crate::primitive::ClosedSet>::spec_index(b),
+                    )
                 }
 
                 proof fn lemma_ord_irreflexive(_a: Self) {}
@@ -1064,13 +1066,15 @@ macro_rules! closed_set {
             impl $crate::primitive::ClosedSet for $name {
                 $trait_vis spec fn spec_members() -> $crate::__vstd::seq::Seq<($crate::__vstd::seq::Seq<char>, Self)> {
                     $crate::__vstd::seq![
-                        $(($wire@, Self::$variant)),+
+                        $(
+                            (<str as $crate::__vstd::view::View>::view($wire), Self::$variant)
+                        ),+
                     ]
                 }
 
-                $trait_vis spec fn spec_index(self) -> int {
+                $trait_vis spec fn spec_index(self) -> $crate::__vstd::prelude::int {
                     match self {
-                        $(Self::$variant => $idx as int,)+
+                        $(Self::$variant => $idx as $crate::__vstd::prelude::int,)+
                     }
                 }
 
@@ -1131,21 +1135,28 @@ macro_rules! closed_set {
                     ensures
                         match res {
                             ::core::result::Result::Ok(v) => {
-                                &&& $crate::algebra::spec_closed_set_parse::<Self>(raw@)
-                                    == ::core::option::Option::Some(v)
+                                &&& $crate::algebra::spec_closed_set_parse::<Self>(
+                                    <str as $crate::__vstd::view::View>::view(raw),
+                                ) == ::core::option::Option::Some(v)
                                 &&& <Self as $crate::primitive::ClosedSet>::spec_members()[
                                     <Self as $crate::primitive::ClosedSet>::spec_index(v)
-                                ].0 == raw@
+                                ].0 == <str as $crate::__vstd::view::View>::view(raw)
                             },
                             ::core::result::Result::Err(e) => {
-                                &&& $crate::algebra::spec_closed_set_parse::<Self>(raw@) is None
+                                &&& $crate::algebra::spec_closed_set_parse::<Self>(
+                                    <str as $crate::__vstd::view::View>::view(raw),
+                                ) is None
                                 &&& $crate::kernel::Model::model(&e)
                                     == $crate::algebra::spec_truncate_chars(
-                                        raw@,
-                                        $crate::algebra::CLOSED_SET_ERROR_MAX_CHARS as int,
+                                        <str as $crate::__vstd::view::View>::view(raw),
+                                        $crate::algebra::CLOSED_SET_ERROR_MAX_CHARS
+                                            as $crate::__vstd::prelude::int,
                                     )
-                                &&& $crate::kernel::Model::model(&e).len()
-                                    <= $crate::algebra::CLOSED_SET_ERROR_MAX_CHARS as int
+                                &&& $crate::__vstd::prelude::SpecOrd::spec_le(
+                                    $crate::kernel::Model::model(&e).len(),
+                                    $crate::algebra::CLOSED_SET_ERROR_MAX_CHARS
+                                        as $crate::__vstd::prelude::int,
+                                )
                             },
                         },
                 {
@@ -1170,7 +1181,7 @@ macro_rules! closed_set {
                     let s = $crate::kernel::unwrap_proved_some(res.ok());
                     proof {
                         $crate::macros::record_closed_set::lemma_closed_set_schema_exact::<Self>(
-                            labels@,
+                            <[&str; $count] as $crate::__vstd::view::View>::view(&labels),
                             $crate::kernel::Model::model(&s),
                         );
                     }

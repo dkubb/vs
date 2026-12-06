@@ -422,3 +422,60 @@ fn handwritten_closed_set_and_total_map_serde() {
             .contains("expected a map with exactly one value for each of 2 declared keys")
     );
 }
+
+#[cfg(feature = "hex")]
+mod or_unreachable_serde {
+    use vs::primitive::StringError;
+    use vs::{HexFixedLower, Or, refinement};
+
+    refinement! {
+        /// SHA-1 (40 hex) or SHA-256 (64 hex) lowercase object ID exercising
+        /// `Or<...>` + `unreachable` partial error mapping under `serde`.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        ObjectId: String, Or<HexFixedLower<40>, HexFixedLower<64>>;
+
+        /// Flat domain error for [`ObjectId`].
+        #[derive(Clone, Copy)]
+        error [StringError; 2] => ObjectIdError {
+            /// Neither 40-char nor 64-char lowercase hex.
+            [
+                StringError::BadHexLength { .. } | StringError::BadChar { .. },
+                StringError::BadHexLength { .. } | StringError::BadChar { .. },
+            ] => Invalid: "expected 40 or 64 lowercase hex characters",
+            unreachable [
+                StringError::CharCountOutOfRange { .. }
+                | StringError::ByteLenOutOfRange { .. }
+                | StringError::Empty
+                | StringError::BadFirstChar,
+                _,
+            ]
+                | [
+                    _,
+                    StringError::CharCountOutOfRange { .. }
+                    | StringError::ByteLenOutOfRange { .. }
+                    | StringError::Empty
+                    | StringError::BadFirstChar,
+                ],
+        }
+    }
+
+    #[test]
+    fn or_refinement_with_unreachable_arm_round_trips_under_serde() {
+        let sha1 = "a".repeat(40);
+        let json = format!("\"{sha1}\"");
+        let parsed: ObjectId = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.as_inner(), &sha1);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+
+        let sha256 = "b".repeat(64);
+        let json2 = format!("\"{sha256}\"");
+        let parsed2: ObjectId = serde_json::from_str(&json2).unwrap();
+        assert_eq!(parsed2.as_inner(), &sha256);
+
+        let err = serde_json::from_str::<ObjectId>("\"not-hex\"").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("expected 40 or 64 lowercase hex characters")
+        );
+    }
+}

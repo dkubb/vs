@@ -21,7 +21,7 @@ serde_json    = { version = "1", features = ["float_roundtrip"] }
 thiserror     = "=2.0.21"
 url           = { version = "2.5.9", default-features = false, features = ["serde"] }
 verus_syn     = { version = "=0.0.0-2026-11-01-0251", features = ["full", "visit"] }
-vs-core       = { path = "../crates/vs-core", features = ["chrono", "decimal", "hex", "literals", "proptest", "regex", "serde", "unicode", "url"] }
+vs-core       = { path = "../crates/vs-core", features = ["chrono", "chrono-serde", "decimal", "decimal-serde", "hex", "literals", "proptest", "regex", "serde", "unicode", "url", "url-serde"] }
 vstd          = { version = "=0.0.0-2026-11-01-0251", default-features = false, features = ["alloc"] }
 
 [[bin]]

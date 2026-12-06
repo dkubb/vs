@@ -34,12 +34,15 @@ downstream_all    = [
     "downstream_codecs",
     "downstream_props",
     "vs/chrono",
+    "vs/chrono-serde",
     "vs/decimal",
+    "vs/decimal-serde",
     "vs/hex",
     "vs/literals",
     "vs/regex",
     "vs/unicode",
     "vs/url",
+    "vs/url-serde",
 ]
 
 [lints.rust]

@@ -186,6 +186,41 @@ impl<E: Display, S: Display> Display for MappedWireError<E, S> {
     }
 }
 
+/// Autoref-dispatch wrapper for `refinement!` partial wire error formatting
+/// (`ARC-L4-01`, `VS-VERUS-05`).
+///
+/// Formats a residual wire-only error as human-readable text whether the
+/// source error is a single [`Display`] type or a disjunction array `[E; N]`.
+pub struct WireErrorRef<'err, T>(pub &'err T);
+
+/// Primary autoref target: formats any `T: Display` residual error via
+/// [`Display::fmt`].
+pub trait FormatDisplayWireError {
+    /// Render the wrapped source error via [`Display`].
+    fn format_wire_error(&self) -> alloc::string::String;
+}
+
+impl<T: Display> FormatDisplayWireError for &WireErrorRef<'_, T> {
+    #[inline]
+    fn format_wire_error(&self) -> alloc::string::String {
+        alloc::format!("{}", self.0)
+    }
+}
+
+/// Secondary autoref target: formats a disjunction error array `[E; N]` (from
+/// [`Or`] or [`Any`]) via `DisjunctionErrors`.
+pub trait FormatArrayWireError {
+    /// Render the wrapped disjunction error array via `DisjunctionErrors`.
+    fn format_wire_error(&self) -> alloc::string::String;
+}
+
+impl<E: Display, const N: usize> FormatArrayWireError for WireErrorRef<'_, [E; N]> {
+    #[inline]
+    fn format_wire_error(&self) -> alloc::string::String {
+        alloc::format!("{}", DisjunctionErrors(self.0))
+    }
+}
+
 // ─── Transparent `Refined<T, R>` & `Opaque<T>` serde impls ───────────────────
 
 impl<T, R> serde::Serialize for Refined<T, R>

@@ -475,10 +475,10 @@ const fn parse_error(parsed_error: ParseError) -> HttpUrlError {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "url-serde")]
 struct HttpUrlVisitor<F>(F);
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "url-serde")]
 impl<Out, F> serde::de::Visitor<'_> for HttpUrlVisitor<F>
 where
     Out: Display,
@@ -499,7 +499,7 @@ where
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "url-serde")]
 impl<'de> crate::boundary::serde::DeserializeRule<'de, Url> for HttpUrl {
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<Url, Self>, D::Error>
@@ -916,7 +916,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(feature = "url-serde")]
     #[test]
     fn serde_round_trips_and_enforces_caps_and_expecting() {
         let json = r#""https://example.com/hook?ok=1""#;
