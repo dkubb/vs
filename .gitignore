@@ -5,4 +5,7 @@
 /verus-mutants.out
 /verus-mutants.out.old
 /target
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/target/
 Cargo.lock.bak

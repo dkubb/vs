@@ -200,6 +200,38 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   wraps `RangeBoundError<i128>`), so `verify_datetime_leap_second_and_bounds`
   audits `chrono` projections and `timestamp_to_ticks` /
   `DateTimeTicksBound::contains` directly.
+- **Opt-in coverage-guided differential fuzzing (`just fuzz`, `FM-04`):**
+  exercises `vs-core`'s highest-risk runtime boundaries, Layer 2 schema algebra,
+  and live `scripts/verify` AST-hygiene gate via pinned `cargo-fuzz 0.13.2`
+  (`libFuzzer` + `arbitrary`) under the qualified nightly pin
+  `nightly-2026-09-03`. Harnesses live in workspace-excluded `fuzz/` (with
+  `fuzz/corpus/`, `fuzz/artifacts/`, and `fuzz/target/` gitignored and
+  `fuzz/Cargo.lock` committed) so `scripts/verify`, `just coverage`, `just ci`,
+  and `pre-push` stay strictly isolated. `just fuzz` runs all three targets for
+  `30s` each by default (or `just fuzz <target> <seconds>`), and
+  `.github/workflows/fuzz.yml` runs the suite weekly (`cron: "0 12 * * 1"`) and
+  on `workflow_dispatch` on pinned `ubuntu-24.04`. Local 60s+ campaigns across
+  all three targets (`3,377,870` total executions): `fuzz_serde_streaming`
+  (`boundary/serde.rs` raw-byte and `arbitrary`-JSON differential oracle across
+  strings, bounded `Vec`/`BTreeMap`, `Pattern`, numerics, floats, `Decimal`,
+  `NaiveDate`, `DateTime<Utc>`, `HttpUrl`, `IpAddr`/`SocketAddr`, `Duration`,
+  and `RelativePath`) ran `786,239` executions in `61s` (`12,889` exec/s,
+  `cov: 11,012`, `ft: 26,488`, `corp: 3,323`, `0` crashes/discrepancies);
+  `fuzz_schema_proptest` (`algebra/schema.rs` + `algebra/char_set.rs` +
+  `boundary/proptest.rs` + live `strip_outer_anchors` extracted by
+  `fuzz/build.rs` from `boundary/pattern.rs`) exposed two genuine cross-scale
+  `Decimal` `i128`-overflow fusion bugs in `spec_fuse_int_intervals` /
+  `fuse_int_intervals` (returning `Incompatible` on mathematically disjoint and
+  half-open subsumed cross-scale `Decimal` intervals, breaking
+  `Schema::intersect` associativity), which were fixed and Verus-proved in
+  `crates/vs-core/src/algebra/schema.rs` with minimal regression tests, after
+  which the post-fix campaign ran `1,588,696` executions in `61s` (`26,044`
+  exec/s, `cov: 9,347`, `ft: 22,270`, `corp: 2,349`, `0` crashes/discrepancies);
+  and `fuzz_verify_ast` (`scripts/verify` in-process AST-hygiene fuzzer
+  compiling the exact live `audit_source_file` via `fuzz/build.rs` over raw
+  UTF-8 inputs and a structure-aware Rust/Verus cheat generator) ran
+  `1,002,935` executions in `61s` (`16,441` exec/s, `cov: 5,539`, `ft: 18,802`,
+  `corp: 1,912`, `0` crashes/bypasses).
 - **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
   `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
   (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100.00%

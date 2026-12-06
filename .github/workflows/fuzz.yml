@@ -1,0 +1,47 @@
+# Coverage-guided differential cargo-fuzz harnesses over vs-core and
+# scripts/verify: a scheduled weekly deep checker, not a per-push gate (`FM-04`).
+# Harnesses live in the workspace-excluded `fuzz/` crate so `scripts/verify`,
+# `just coverage`, and `just ci` remain isolated and unaffected.
+name: Differential Fuzz Harnesses
+
+on:
+  schedule:
+    # Weekly, Monday 12:00 UTC.
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Max fuzzing seconds per target"
+        required: false
+        default: "120"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned stable and nightly toolchains
+        run: |
+          rustup toolchain install
+          rustup toolchain install nightly-2026-09-03 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - name: Install pinned just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.58.0
+      - name: Install pinned cargo-fuzz
+        run: cargo install --locked cargo-fuzz --version 0.13.2
+      - name: Prefetch fuzz crate dependencies
+        run: cargo +nightly-2026-09-03 fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Run differential fuzz targets
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '120' }}
+        run: just fuzz all "$FUZZ_SECONDS"

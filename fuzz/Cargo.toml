@@ -1,0 +1,46 @@
+[package]
+name        = "vs-fuzz"
+version     = "0.0.0"
+edition     = "2024"
+publish     = false
+description = "Opt-in coverage-guided differential cargo-fuzz harnesses for vs-core and scripts/verify."
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+arbitrary     = "1"
+chrono        = { version = "0.4", default-features = false, features = ["serde"] }
+libfuzzer-sys = "0.4"
+proptest      = { version = "1", default-features = false, features = ["std"] }
+rust_decimal  = { version = "1", default-features = false, features = ["serde"] }
+serde         = { version = "1", default-features = false, features = ["alloc", "derive"] }
+serde_json    = { version = "1", features = ["float_roundtrip"] }
+thiserror     = "=2.0.21"
+url           = { version = "2.5.9", default-features = false, features = ["serde"] }
+verus_syn     = { version = "=0.0.0-2026-11-01-0251", features = ["full", "visit"] }
+vs-core       = { path = "../crates/vs-core", features = ["chrono", "decimal", "hex", "literals", "proptest", "regex", "serde", "unicode", "url"] }
+vstd          = { version = "=0.0.0-2026-11-01-0251", default-features = false, features = ["alloc"] }
+
+[[bin]]
+name = "fuzz_serde_streaming"
+path = "fuzz_targets/fuzz_serde_streaming.rs"
+test = false
+doc  = false
+bench = false
+
+[[bin]]
+name = "fuzz_schema_proptest"
+path = "fuzz_targets/fuzz_schema_proptest.rs"
+test = false
+doc  = false
+bench = false
+
+[[bin]]
+name = "fuzz_verify_ast"
+path = "fuzz_targets/fuzz_verify_ast.rs"
+test = false
+doc  = false
+bench = false

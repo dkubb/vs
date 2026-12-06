@@ -104,6 +104,26 @@ kani *args:
     mkdir -p "$KANI_TARGET"
     exec env CARGO_TARGET_DIR="$KANI_TARGET" cargo kani --manifest-path "$PWD/kani-proofs/Cargo.toml" "$@"
 
+# Opt-in coverage-guided differential cargo-fuzz harnesses (excluded from `ci`
+# and `pre-push`, `FM-04`). Runs all three targets for `seconds` each by default
+# (`just fuzz`, `just fuzz all 60`, or `just fuzz fuzz_verify_ast 60`). Requires
+# `cargo-fuzz` 0.13.2 and `nightly-2026-09-03`.
+fuzz target="all" seconds="30":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
+    run_target() {
+        local bin="$1"
+        env -u CARGO_TARGET_DIR cargo fuzz run "$bin" -- -max_total_time="{{seconds}}" -rss_limit_mb=4096
+    }
+    if [[ "{{target}}" == "all" ]]; then
+        run_target fuzz_serde_streaming
+        run_target fuzz_schema_proptest
+        run_target fuzz_verify_ast
+    else
+        run_target "{{target}}"
+    fi
+
 # Unit, doc, and integration tests across the workspace.
 test:
     cargo test --workspace --all-features
