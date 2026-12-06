@@ -1133,7 +1133,7 @@ tasks:
 - id: FM-05
   title: 'Final offline gate verification and push verified main to Draft PR #1'
   description: 'Confirm all offline gates (just ci, just coverage, just verify-gate, cargo deny, script unit tests) pass after FIX-15 and FM-01..FM-04 land, and push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1).'
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - FIX-15
