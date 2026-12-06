@@ -421,7 +421,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (19 tests)
+// VerifyGate controls (21 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -709,6 +709,36 @@ fn verify_gate_rejects_assume_termination_attribute() {
     result.assert_stderr_contains(
         "lib.rs: forbidden verifier attribute `#[verifier::assume_termination]`",
     );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_verbatim_braced_leading_colon_use_bypass() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nuse {{::vstd::prelude::verus as v, ::vstd::prelude::admit as ok}};\n\nv! {{\n    pub proof fn forged()\n        ensures\n            false,\n    {{\n        ok();\n    }}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on Item::Verbatim braced leading-:: use bypass");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden unparsed `Item::Verbatim` AST drop (fail-closed)",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_legacy_bodyless_spec_fn_free_and_impl() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nverus! {{\n    pub spec fn foo(x: int) -> bool;\n\n    pub struct S;\n\n    impl S {{\n        pub spec fn bar(x: int) -> bool;\n    }}\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on legacy bodyless spec fn (free and impl)");
+    result.assert_stderr_contains("lib.rs: forbidden bodyless function `foo` without `uninterp`");
+    result
+        .assert_stderr_contains("lib.rs: forbidden bodyless function `S::bar` without `uninterp`");
 }
 
 // ---------------------------------------------------------------------------

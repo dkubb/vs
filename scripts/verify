@@ -39,9 +39,10 @@ use std::{
 use support::{ScriptError, enter_repository, finish};
 use verus_syn::{
     Attribute, Expr, ExprCall, ExprClosure, ExprField, ExprMethodCall, ExprStruct, File, FnMode,
-    Ident, ImplItem, ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, LitBool, Macro,
-    Member, Meta, Path as SynPath, Publish, Signature, Token, TraitItem, TraitItemConst,
-    TraitItemFn, TraitItemType, UseTree, parenthesized,
+    ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType, Ident, ImplItem, ImplItemConst,
+    ImplItemFn, ImplItemType, Item, ItemImpl, LitBool, Macro, Member, Meta, Pat, Path as SynPath,
+    Publish, Signature, Token, TraitItem, TraitItemConst, TraitItemFn, TraitItemType, Type,
+    TypeParamBound, UseTree, parenthesized,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
     visit::{self, Visit},
@@ -1220,6 +1221,17 @@ impl FileAuditor<'_> {
         }
     }
 
+    fn check_bodyless_fn(&mut self, sig: &Signature, has_semi: bool, symbol: &str) {
+        if has_semi
+            && !matches!(sig.publish, Publish::Uninterp(_))
+            && !matches!(sig.mode, FnMode::ProofAxiom(_))
+        {
+            self.push(format!(
+                "forbidden bodyless function `{symbol}` without `uninterp` (use canonical `uninterp spec fn` inside TCB or provide a body)"
+            ));
+        }
+    }
+
     fn check_resolved_layer_segments(&mut self, segments: &[String], kind: &str) {
         if self.inside_cfg_test {
             return;
@@ -1584,6 +1596,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 let fn_name = ident_name(&item_fn.sig.ident);
                 self.check_item_attrs(&item_fn.attrs, false, &fn_name);
                 self.check_signature(&item_fn.sig, &fn_name);
+                self.check_bodyless_fn(&item_fn.sig, item_fn.semi_token.is_some(), &fn_name);
                 let allow_cov = self.is_vs_core_src
                     && self.rel_path == COVERAGE_OFF_ALLOWED_FILE
                     && self.inline_mod_depth == 0
@@ -1663,6 +1676,12 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             Item::ForeignMod(item_foreign) => {
                 self.check_item_attrs(&item_foreign.attrs, false, "<extern>");
             }
+            Item::Verbatim(tokens) => {
+                self.push(format!(
+                    "forbidden unparsed `Item::Verbatim` AST drop (fail-closed): `{}`",
+                    verbatim_preview(tokens)
+                ));
+            }
             _ => {}
         }
         visit::visit_item(self, item);
@@ -1675,10 +1694,16 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             .unwrap_or("<impl>")
             .to_string();
         match item {
-            ImplItem::Fn(ImplItemFn { attrs, sig, .. }) => {
+            ImplItem::Fn(ImplItemFn {
+                attrs,
+                sig,
+                semi_token,
+                ..
+            }) => {
                 let sym = format!("{prefix}::{}", ident_name(&sig.ident));
                 self.check_item_attrs(attrs, false, &sym);
                 self.check_signature(sig, &sym);
+                self.check_bodyless_fn(sig, semi_token.is_some(), &sym);
             }
             ImplItem::Const(ImplItemConst { attrs, ident, .. }) => {
                 let allow_gate_valid = self.inside_gate_impl && ident_eq(ident, "VALID");
@@ -1700,6 +1725,12 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             ImplItem::Macro(item_macro) => {
                 let sym = format!("{prefix}::<macro>");
                 self.check_item_attrs(&item_macro.attrs, false, &sym);
+            }
+            ImplItem::Verbatim(tokens) => {
+                self.push(format!(
+                    "forbidden unparsed `ImplItem::Verbatim` AST drop (fail-closed): `{}`",
+                    verbatim_preview(tokens)
+                ));
             }
             _ => {}
         }
@@ -1730,9 +1761,44 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 let sym = format!("{prefix}::<macro>");
                 self.check_item_attrs(&item_macro.attrs, false, &sym);
             }
+            TraitItem::Verbatim(tokens) => {
+                self.push(format!(
+                    "forbidden unparsed `TraitItem::Verbatim` AST drop (fail-closed): `{}`",
+                    verbatim_preview(tokens)
+                ));
+            }
             _ => {}
         }
         visit::visit_trait_item(self, item);
+    }
+
+    fn visit_foreign_item(&mut self, item: &'ast ForeignItem) {
+        match item {
+            ForeignItem::Fn(ForeignItemFn { attrs, sig, .. }) => {
+                let sym = ident_name(&sig.ident);
+                self.check_item_attrs(attrs, false, &sym);
+                self.check_signature(sig, &sym);
+            }
+            ForeignItem::Static(ForeignItemStatic { attrs, ident, .. }) => {
+                let sym = ident_name(ident);
+                self.check_item_attrs(attrs, false, &sym);
+            }
+            ForeignItem::Type(ForeignItemType { attrs, ident, .. }) => {
+                let sym = ident_name(ident);
+                self.check_item_attrs(attrs, false, &sym);
+            }
+            ForeignItem::Macro(item_macro) => {
+                self.check_item_attrs(&item_macro.attrs, false, "<foreign-macro>");
+            }
+            ForeignItem::Verbatim(tokens) => {
+                self.push(format!(
+                    "forbidden unparsed `ForeignItem::Verbatim` AST drop (fail-closed): `{}`",
+                    verbatim_preview(tokens)
+                ));
+            }
+            _ => {}
+        }
+        visit::visit_foreign_item(self, item);
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
@@ -1788,9 +1854,45 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                     }
                 }
             }
+            Expr::Verbatim(tokens) => {
+                self.push(format!(
+                    "forbidden unparsed `Expr::Verbatim` AST drop (fail-closed): `{}`",
+                    verbatim_preview(tokens)
+                ));
+            }
             _ => {}
         }
         visit::visit_expr(self, expr);
+    }
+
+    fn visit_type(&mut self, ty: &'ast Type) {
+        if let Type::Verbatim(tokens) = ty {
+            self.push(format!(
+                "forbidden unparsed `Type::Verbatim` AST drop (fail-closed): `{}`",
+                verbatim_preview(tokens)
+            ));
+        }
+        visit::visit_type(self, ty);
+    }
+
+    fn visit_pat(&mut self, pat: &'ast Pat) {
+        if let Pat::Verbatim(tokens) = pat {
+            self.push(format!(
+                "forbidden unparsed `Pat::Verbatim` AST drop (fail-closed): `{}`",
+                verbatim_preview(tokens)
+            ));
+        }
+        visit::visit_pat(self, pat);
+    }
+
+    fn visit_type_param_bound(&mut self, bound: &'ast TypeParamBound) {
+        if let TypeParamBound::Verbatim(tokens) = bound {
+            self.push(format!(
+                "forbidden unparsed `TypeParamBound::Verbatim` AST drop (fail-closed): `{}`",
+                verbatim_preview(tokens)
+            ));
+        }
+        visit::visit_type_param_bound(self, bound);
     }
 
     fn visit_path(&mut self, path: &'ast SynPath) {
@@ -1804,6 +1906,21 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
         }
         self.check_path_layer_reference(path);
         visit::visit_path(self, path);
+    }
+}
+
+/// Render a bounded single-line preview of an unparsed `verus_syn::*::Verbatim` token stream.
+fn verbatim_preview(tokens: &impl std::fmt::Display) -> String {
+    let text = tokens.to_string();
+    let trimmed = text.trim();
+    if trimmed.len() <= 80 {
+        trimmed.to_string()
+    } else {
+        let mut end = 80;
+        while !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &trimmed[..end])
     }
 }
 
@@ -3519,6 +3636,188 @@ r#verus! {
                 "trusted_std.rs",
                 "external_trait_extension",
                 "ExFoo"
+            )]
+        );
+    }
+
+    #[test]
+    fn hygiene_fails_closed_on_verus_syn_verbatim_ast_drops() {
+        let verbatim_cases = [
+            (
+                "kernel/carrier.rs",
+                "use {::vstd::prelude::verus as v, ::vstd::prelude::admit as ok};\nv! { pub proof fn forged() ensures false { ok(); } }\n",
+                "forbidden unparsed `Item::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "type WeirdAlias: Copy;\n",
+                "forbidden unparsed `Item::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "struct S;\nimpl S {\n    type WeirdAssoc: Copy = u8;\n}\n",
+                "forbidden unparsed `ImplItem::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "trait T {\n    pub fn forbidden_vis();\n}\n",
+                "forbidden unparsed `TraitItem::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "extern \"C\" {\n    type WeirdForeign: Copy;\n}\n",
+                "forbidden unparsed `ForeignItem::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f() {\n    let _ = builtin#offset_of(S, x);\n}\n",
+                "forbidden unparsed `Expr::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f() {\n    become g();\n}\n",
+                "forbidden unparsed `Expr::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f() {\n    ;\n}\n",
+                "forbidden unparsed `Expr::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "type WeirdType = dyn* Send;\n",
+                "forbidden unparsed `Type::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f(x: Box<u8>) {\n    match x {\n        box y => { let _ = y; }\n    }\n}\n",
+                "forbidden unparsed `Pat::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f<T: [const] Copy>() {}\n",
+                "forbidden unparsed `TypeParamBound::Verbatim` AST drop (fail-closed)",
+            ),
+            (
+                "tests/verus_downstream/src/lib.rs",
+                "use {::vstd::prelude::verus as v, ::vstd::prelude::admit as ok};\n",
+                "forbidden unparsed `Item::Verbatim` AST drop (fail-closed)",
+            ),
+        ];
+        for (path, src, expected) in verbatim_cases {
+            let mut violations = Vec::new();
+            let check_layers = !path.starts_with("tests/");
+            audit_source_file(path, src, check_layers, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must fail closed on `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hygiene_rejects_legacy_bodyless_spec_fn_on_free_and_impl_items_but_allows_traits() {
+        let forbidden_cases = [
+            (
+                "kernel/carrier.rs",
+                "use vstd::prelude::*;\nverus! {\n    pub spec fn foo(x: int) -> bool;\n}\n",
+                "forbidden bodyless function `foo` without `uninterp`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use vstd::prelude::*;\nverus! {\n    pub open spec fn foo_open(x: int) -> bool;\n}\n",
+                "forbidden bodyless function `foo_open` without `uninterp`",
+            ),
+            (
+                "trusted_std.rs",
+                "use vstd::prelude::*;\nverus! {\n    pub spec fn sneaky_tcb_uninterp(x: int) -> bool;\n}\n",
+                "forbidden bodyless function `sneaky_tcb_uninterp` without `uninterp`",
+            ),
+            (
+                "boundary/url.rs",
+                "use vstd::prelude::*;\nverus! {\n    spec fn sneaky_boundary_uninterp(x: int) -> bool;\n}\n",
+                "forbidden bodyless function `sneaky_boundary_uninterp` without `uninterp`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use vstd::prelude::*;\nverus! {\n    pub struct S;\n    impl S {\n        pub spec fn bar(x: int) -> bool;\n    }\n}\n",
+                "forbidden bodyless function `S::bar` without `uninterp`",
+            ),
+            (
+                "trusted_std.rs",
+                "use vstd::prelude::*;\nverus! {\n    pub struct S;\n    impl S {\n        pub spec fn tcb_bar(x: int) -> bool;\n    }\n}\n",
+                "forbidden bodyless function `S::tcb_bar` without `uninterp`",
+            ),
+            (
+                "tests/verus_downstream/src/lib.rs",
+                "use vstd::prelude::*;\nverus! {\n    pub spec fn downstream_bodyless(x: int) -> bool;\n}\n",
+                "forbidden bodyless function `downstream_bodyless` without `uninterp`",
+            ),
+        ];
+        for (path, src, expected) in forbidden_cases {
+            let mut violations = Vec::new();
+            let check_layers = !path.starts_with("tests/");
+            audit_source_file(path, src, check_layers, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must reject legacy bodyless fn `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+
+        // Trait declarations legitimately omit bodies and must remain accepted.
+        let allowed_trait = r#"
+use vstd::prelude::*;
+verus! {
+    pub trait T {
+        spec fn baz(x: int) -> bool;
+        proof fn lem(x: int);
+    }
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("kernel/traits.rs", allowed_trait, true, &mut violations, None);
+        assert!(
+            violations.is_empty(),
+            "trait bodyless declarations must remain allowed, got: {violations:?}"
+        );
+
+        // Canonical `uninterp spec fn` inside TCB stays allowed (and tracked 1:1).
+        let canonical_tcb = r#"
+use vstd::prelude::*;
+verus! {
+    pub uninterp spec fn spec_ok(x: int) -> bool;
+}
+"#;
+        let mut sites = Vec::new();
+        audit_source_file(
+            "trusted_std.rs",
+            canonical_tcb,
+            true,
+            &mut violations,
+            Some(&mut sites),
+        );
+        assert!(
+            violations.is_empty(),
+            "canonical `uninterp spec fn` in TCB must remain allowed, got: {violations:?}"
+        );
+        assert_eq!(
+            sites,
+            vec![TcbSite::new("trusted_std.rs", "uninterp", "spec_ok")]
+        );
+
+        // Canonical `uninterp spec fn` outside TCB reports only the `uninterp` error.
+        let mut non_tcb_uninterp_violations = Vec::new();
+        audit_source_file(
+            "kernel/carrier.rs",
+            canonical_tcb,
+            true,
+            &mut non_tcb_uninterp_violations,
+            None,
+        );
+        assert_eq!(
+            non_tcb_uninterp_violations,
+            vec![String::from(
+                "kernel/carrier.rs: forbidden `uninterp` spec function outside TCB"
             )]
         );
     }
