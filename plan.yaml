@@ -1210,3 +1210,10 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FM-06
   git_base_revision: 155975f77172bfd6f0c6343266db4abcbda997bf
   git_head_revision: 155975f77172bfd6f0c6343266db4abcbda997bf
+- id: FM-07
+  title: Test RTI Round 5 candidate 88ec1ed5 on vs and report findings to RTI owner
+  description: Verify RTI Round 5 candidate 88ec1ed5 (sha256 dbf672c9...) and pinned RTI_MUTANTS SHA-256s, re-run the full vs test matrix (vs-core ordinary Rust, vs-macros, vs-core Verus verus! blocks, reference impl owners, AllMap specializations, trait impls, and commit-range diff mode), inspect real per-method isolated test/proof mutation results, and report findings back to RTI owner f8561f7a-1f89-425c-a582-ff920009d396 via agy.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-06
