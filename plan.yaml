@@ -1143,6 +1143,50 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs
   git_base_revision: 7247201497f6fcbf345256978daa78bbc4cde5d9
   git_head_revision: 7247201497f6fcbf345256978daa78bbc4cde5d9
+- id: FAB-01
+  title: Harden scripts/verify macro-body scanning and silent-skip/floor guards (H1, L6)
+  description: Close H1 (audit macro_rules! bodies and non-verus! macro arguments in scripts/verify so hidden external_body/admit/assume/Refined {} escapes cannot pass) and L6 (fail hard if tests/verus_downstream or crates/vs-core/src is missing, pin per-profile minimum verified body counts, hygiene-audit ARCHITECTURE.md blocks, and require path+symbol context in docs/verification.md TCB reconciliation). Add unit tests and tests/verify_gate.rs live negative controls.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-05
+- id: FAB-02
+  title: Harden serde size_hint pre-alloc, order-independent streaming caps, and Opaque StableModel (M2, M3, L2)
+  description: 'Close M2 (clamp serde.rs Vec::with_capacity by a cautious byte budget 1 MiB / size_of::<T>()), M3 (make And/AndLift/All streaming DoS caps order-independent and preserve streaming cap under MapErr without excessive complexity), and L2 (bound impl<T: Copy> StableModel for Opaque<T> with compile-fail witness rejecting Opaque<Cell<i32>>). Verify 100.00% 4-axis coverage, 0 missed mutants, and 13/13 Verus jobs.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-05
+- id: FAB-03
+  title: Redesign Decimal schema intervals to per-endpoint scales, collapse cross-unit Str emptiness, and tighten fuzz oracle (M5, M6, L1)
+  description: Close M5 (redesign Decimal intervals in Schema to reduced per-endpoint scales Option<(i128, u8)>, eliminating Decimal Incompatible and overflow machinery so Schema::intersect is structurally associative and closed under intersection), M6 (remove/narrow the broad has_unrepresentable_decimal_pair fuzz exception and expand fuzzer decimal scale range), and L1 (collapse uninhabited cross-unit Str intersections 4*chars.hi < bytes.lo || bytes.hi < chars.lo -> Disjoint plus ASCII exact fusion). Verify Verus proofs, 100.00% 4-axis coverage, 0 missed mutants, and 60s fuzz_schema_proptest.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FM-05
+- id: FAB-04
+  title: Fix coupled-string SizeProfile byte-cap cliff, round-down gap snapping, and snap helper factoring (L3, L4)
+  description: Close L3 (prevent SizeProfile::FULL_BOUNDARY 256-byte cliff from shrinking non-ASCII coverage on coupled LenChars∩LenBytes rules) and L4 (round down to largest reachable byte length <= p_hi when >= exact_min_b instead of rounding up past p_hi, and factor duplicated +3/+2 bounded search loops into one clean helper). Verify 100.00% 4-axis coverage, 0 missed mutants, and Verus proofs.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FAB-03
+- id: FAB-05
+  title: Enforce 100% branch coverage mechanically and sync README, ARCHITECTURE, verification docs, and CI (M1, M4, L5)
+  description: Close M1 (mechanically fail just coverage / pre-push / CI when LLVM branch coverage has any missed branch, and document vs-macros exclusion), M4 (state plain-rustc unreachable-arm caveat upfront in README.md), and L5 (fix README total u64 overflow example, document Layer 1 gate_valid TCB sites, doctest README.md, refresh docs/ARCHITECTURE.md §4 and planned markers, update docs/verification.md Kani/Decimal/count claims, update justfile header, and switch mutants.yml to just mutants).
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FAB-01
+  - FAB-02
+  - FAB-04
+- id: FAB-06
+  title: 'Run final integrated gates, Fable Pass 2 verification, and push verified main to Draft PR #1'
+  description: 'Verify all integrated offline gates (including mechanically enforced 4-axis branch coverage), request Fable Pass 2 review in claude_vs_review_0c120fe to confirm closure of H1, M1..M6, L1..L6, and push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1).'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FAB-05
 - id: FM-06
   title: Test Rust Test Isolator (RTI aacd9ae8) on vs and report findings to RTI owner
   description: Verify RTI candidate aacd9ae8 and pinned RTI_MUTANTS SHA-256s, read RTI SKILL.md/README.md, exercise RTI in --function and diff modes across vs (both Verus and non-Verus functions, vs-core and vs-macros), inspect isolated per-method coverage/mutation attribution gaps, and send structured feedback + return address to RTI owner conversation f8561f7a-1f89-425c-a582-ff920009d396 via agy.
