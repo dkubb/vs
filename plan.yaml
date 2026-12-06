@@ -1100,10 +1100,14 @@ tasks:
 - id: DM-20
   title: Final data-modelling 2026-12-v8 wrap-up with DM-18, FM-01, and FM-02 learnings
   description: Fold the three generalizable lessons (fail closed on parser Verbatim AST drops; never treat drop-requires on external_body/axioms as safe redundancy; prove structural is_canonical and idempotence alongside soundness) into /Users/dkubb/workspace/dkubb/skills-data-modelling (bump to 2026-12-v8, verify mado check and just validate-skills). Final skill wrap-up with no further recursive DM audit loop.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FM-02
+  git_branch: dkubb/change/data-modelling-vs-learnings
+  git_worktree_path: /Users/dkubb/workspace/dkubb/skills-data-modelling
+  git_base_revision: bda5c7481b2d6074064e1e109699138ad3469f7e
+  git_head_revision: dc5d5f673b6eb9d70bd00d4523a85b7af34b8169
 - id: FM-03
   title: Add and run Kani bounded model checking harnesses on external_body TCB bridges
   description: Install kani-verifier and write symbolic Kani proof harnesses checking compiled Rust MIR and bit-exact IEEE-754 semantics for boundary/float.rs (u128 single-rounding ratio conversion, subnormals/NaN/signed-zero), date/datetime/decimal model bijections, and UTF-8 DP overflow/panic freedom.
