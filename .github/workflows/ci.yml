@@ -25,8 +25,18 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: just@1.58.0,cargo-binstall@1.29.0,cargo-deny@0.20.2
-      - name: Install pinned mado and rust-script
-        run: cargo binstall --no-confirm mado@0.3.1 rust-script@0.36.0
+      - name: Install pinned rust-script
+        run: cargo binstall --no-confirm rust-script@0.36.0
+      - name: Install pinned mado (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/akiomik/mado/releases/download/v0.3.1/mado-Linux-gnu-x86_64.tar.gz" -o "$tmp/mado.tar.gz"
+          printf '%s  %s\n' "403f72360876d42301b79f879344ba27bf320ca885069db2c697cd21acaf1f4d" "$tmp/mado.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/mado.tar.gz" -C "$tmp" mado
+          install -m 0755 "$tmp/mado" "$HOME/.cargo/bin/mado"
+          mado --version
       - name: Cache Verus and verusfmt tools
         uses: actions/cache@v4
         with:
@@ -37,8 +47,10 @@ jobs:
           if [ ! -x .tools/verus-x86-linux/verus ] || [ ! -x .tools/verus-x86-linux/cargo-verus ] || [ ! -x .tools/bin/verusfmt ]; then
             scripts/bootstrap-verus
           fi
-      - name: Prefetch downstream fixture dependencies
-        run: cargo fetch --locked --manifest-path tests/verus_downstream/Cargo.toml
+      - name: Prefetch workspace and downstream dependencies
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tests/verus_downstream/Cargo.toml
       - name: Run gates
         run: just ci
       - name: Check dependencies with cargo-deny
@@ -69,8 +81,10 @@ jobs:
           if [ ! -x .tools/verus-x86-linux/verus ] || [ ! -x .tools/verus-x86-linux/cargo-verus ] || [ ! -x .tools/bin/verusfmt ]; then
             scripts/bootstrap-verus
           fi
-      - name: Prefetch downstream fixture dependencies
-        run: cargo fetch --locked --manifest-path tests/verus_downstream/Cargo.toml
+      - name: Prefetch workspace and downstream dependencies
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tests/verus_downstream/Cargo.toml
       - name: Run scripts/verify unit tests
         run: rust-script --test scripts/verify
       - name: Run verify-gate negative controls
