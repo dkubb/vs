@@ -17,7 +17,8 @@ use vs::primitive::{
     CollectionError, CollectionLenLift, Distinct, DurationAtLeast, DurationAtMost, DurationInRange,
     EachChar, EqualTo, FirstChar, GreaterThan, HostPort, IdentChar, IdentStart, LenBytes, LenChars,
     LenEntries, LenItems, LessThan, Negative, NonEmpty, NonEmptyVec, NonLoopback, NonMulticast,
-    NonUnspecified, NonZero, NotEqualTo, NumericError, Positive, RelativePath, Sorted, Within,
+    NonUnspecified, NonZero, NormalRelativePath, NotEqualTo, NumericError, PathError, Positive,
+    RelativePath, Sorted, Within,
 };
 use vs::transform::{AsciiLowercase, AsciiUppercase, Trim};
 use vs::{
@@ -219,6 +220,19 @@ fn numeric_string_duration_net_path_filter_opaque_round_trip_and_reject() {
             .unwrap_err()
             .to_string()
             .contains("parent")
+    );
+    let norm_path: Refined<String, NormalRelativePath> =
+        serde_json::from_str(r#"".hidden/c.txt""#).unwrap();
+    assert_eq!(norm_path.as_inner(), ".hidden/c.txt");
+    assert_eq!(
+        serde_json::to_string(&norm_path).unwrap(),
+        r#"".hidden/c.txt""#
+    );
+    assert!(
+        serde_json::from_str::<Refined<String, NormalRelativePath>>(r#""a/./b""#)
+            .unwrap_err()
+            .to_string()
+            .contains("current directory")
     );
 
     // Filter<P> & Opaque<T> & Or
@@ -766,4 +780,92 @@ fn map_err_streaming_cap_and_nested_error_block() {
         "unexpected error: {outer_err}",
     );
     assert_eq!(MAP_ERR_ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+fn normal_relative_path_serde_and_refinement_integration() {
+    use vs::boundary::serde::DeserializeRule;
+    use vs::refinement;
+
+    refinement! {
+        /// Domain wrapper over `NormalRelativePath` exercising `refinement!` serde wiring (`DOG-06`).
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        SandboxFilePath: String, NormalRelativePath;
+        impl AsRef<str>;
+
+        /// Flat domain error for [`SandboxFilePath`].
+        #[derive(Clone, Copy)]
+        error PathError => SandboxFilePathError {
+            /// Path was empty.
+            PathError::Empty => Empty: "sandbox path is empty",
+            /// Path was absolute.
+            PathError::Absolute => Absolute: "sandbox path must be relative",
+            /// Path contained a `.` current-directory segment.
+            PathError::CurrentDir { index } => CurrentDir {
+                /// 0-based segment index.
+                index: usize,
+            }: "sandbox path segment {index} must not be `.`",
+            /// Path contained a `..` parent-traversal segment.
+            PathError::ParentTraversal { index } => ParentTraversal {
+                /// 0-based segment index.
+                index: usize,
+            }: "sandbox path segment {index} must not traverse upward",
+            /// Path contained an empty segment.
+            PathError::EmptySegment { index } => EmptySegment {
+                /// 0-based segment index.
+                index: usize,
+            }: "sandbox path segment {index} is empty",
+            /// Path contained a control character.
+            PathError::ControlChar { offset } => ControlChar {
+                /// UTF-8 byte offset.
+                offset: usize,
+            }: "sandbox path contains control char at byte {offset}",
+            /// Path contained a backslash.
+            PathError::Backslash { offset } => Backslash {
+                /// UTF-8 byte offset.
+                offset: usize,
+            }: "sandbox path contains backslash at byte {offset}",
+        }
+    }
+
+    for valid in ["src/main.rs", ".hidden", ".git/config", "..notes/todo.md"] {
+        let json = serde_json::to_string(valid).unwrap();
+        let parsed: SandboxFilePath = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.as_ref(), valid);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+
+        let borrowed: Refined<&str, NormalRelativePath> = serde_json::from_str(&json).unwrap();
+        assert_eq!(*borrowed.as_inner(), valid);
+    }
+
+    for (wire, needle) in [
+        (r#"".""#, "sandbox path segment 0 must not be `.`"),
+        (r#""a/./b""#, "sandbox path segment 1 must not be `.`"),
+        (r#""..""#, "sandbox path segment 0 must not traverse upward"),
+        (r#""/etc/passwd""#, "sandbox path must be relative"),
+        (r#""""#, "sandbox path is empty"),
+        (
+            r#""a\u0000b""#,
+            "sandbox path contains control char at byte 1",
+        ),
+    ] {
+        let err = serde_json::from_str::<SandboxFilePath>(wire).unwrap_err();
+        assert!(
+            err.to_string().contains(needle),
+            "wire {wire}: expected {needle:?} in {err}"
+        );
+    }
+
+    let mut de = serde_json::Deserializer::from_str(r#""a/./b""#);
+    let custom_err =
+        <NormalRelativePath as DeserializeRule<'_, String>>::deserialize_refined_with_err(
+            &mut de,
+            |err| format!("boundary-mapped: {err}"),
+        )
+        .unwrap_err();
+    assert!(
+        custom_err
+            .to_string()
+            .contains("boundary-mapped: path segment 1 is `.` (current directory)")
+    );
 }

@@ -1409,6 +1409,29 @@ pub mod l3_production {
         pub ProdPositive: i32, Positive;
     }
 
+    vs::refinement! {
+        /// Portable relative path verified in a downstream crate (`DOG-06`).
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub ProdRelPath: String, vs::RelativePath;
+        impl Display;
+        impl TryFrom<&str>;
+        impl AsRef<str>;
+        verified(Clone, Eq);
+    }
+
+    vs::refinement! {
+        /// Normalised relative path (rejecting `.` segments) with `impl AsRef<str>`
+        /// and lossless weakening to [`ProdRelPath`] (`DOG-04`, `DOG-06`).
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub ProdNormalPath: String, vs::NormalRelativePath;
+        impl Display;
+        impl TryFrom<&str>;
+        impl AsRef<str>;
+        verified(Clone, Eq);
+        weaken => ProdRelPath;
+        weaken into_rel_path => ProdRelPath;
+    }
+
     /// Producer module defining a wide port type.
     pub mod wide_ports {
         use vs_core::primitive::Within;
@@ -1509,6 +1532,15 @@ pub fn witness_normal_relative_path_weaken(
         rel.model() == path.model(),
 {
     path.weaken()
+}
+
+/// Proves `ProdNormalPath` weakens losslessly to `ProdRelPath` in a
+/// downstream Verus crate (`DOG-06`).
+pub fn witness_prod_normal_path_weaken(path: ProdNormalPath) -> (rel: ProdRelPath)
+    ensures
+        rel.model() == path.model(),
+{
+    path.into_rel_path()
 }
 
 /// Recursive specification sum for downstream split-form `vs::record!`.
@@ -2483,6 +2515,40 @@ mod tests {
         )
         .expect_err("26 is not a multiple of 5");
         assert!(not_mult.to_string().contains("value is not a multiple of N"));
+
+        // `refinement!` over `NormalRelativePath` with `impl AsRef<str>` and `weaken =>` (`DOG-06`).
+        for valid in ["src/lib.rs", ".hidden", ".git/HEAD", "..foo/bar.txt"] {
+            let wire = serde_json::to_string(valid).expect("serialize raw path");
+            let norm: l3_production::ProdNormalPath =
+                serde_json::from_str(&wire).expect("deserialize ProdNormalPath");
+            let borrowed_str: &str = norm.as_ref();
+            assert_eq!(borrowed_str, valid);
+            assert_eq!(
+                serde_json::to_string(&norm).expect("serialize ProdNormalPath"),
+                wire
+            );
+            let rel: l3_production::ProdRelPath = norm.into_rel_path();
+            assert_eq!(rel.as_ref(), valid);
+            assert_eq!(
+                serde_json::to_string(&rel).expect("serialize ProdRelPath"),
+                wire
+            );
+        }
+        for (wire, needle) in [
+            (r#"".""#, "current directory"),
+            (r#""a/./b""#, "current directory"),
+            (r#""..""#, "parent"),
+            (r#""/abs/path""#, "absolute"),
+            (r#""""#, "empty"),
+            (r#""a\u0000b""#, "control"),
+        ] {
+            let err = serde_json::from_str::<l3_production::ProdNormalPath>(wire)
+                .expect_err("reject invalid ProdNormalPath");
+            assert!(
+                err.to_string().contains(needle),
+                "wire {wire}: expected {needle:?} in {err}"
+            );
+        }
     }
 
     #[cfg(feature = "downstream_props")]

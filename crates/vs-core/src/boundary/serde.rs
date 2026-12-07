@@ -40,7 +40,7 @@ use crate::primitive::net::{HostPort, NonLoopback, NonMulticast, NonUnspecified}
 use crate::primitive::numeric::{
     AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Not, Numeric, NumericError, Within, Xor,
 };
-use crate::primitive::path::RelativePath;
+use crate::primitive::path::{NormalRelativePath, RelativePath};
 use crate::primitive::pure_engines::{
     MapStreamStep, SeqStreamStep, StreamingMapBound, StreamingSeqBound, saturating_inc_usize,
 };
@@ -1454,6 +1454,21 @@ where
 }
 
 impl<'de, S> DeserializeRule<'de, S> for RelativePath
+where
+    S: StableModel + serde::Deserialize<'de>,
+    Self: Rule<S>,
+    <Self as SpecRule<S>>::Error: Display,
+{
+    #[inline]
+    fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        parse_then_refine(deserializer)
+    }
+}
+
+impl<'de, S> DeserializeRule<'de, S> for NormalRelativePath
 where
     S: StableModel + serde::Deserialize<'de>,
     Self: Rule<S>,

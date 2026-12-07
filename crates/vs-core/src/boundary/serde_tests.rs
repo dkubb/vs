@@ -25,7 +25,7 @@ use crate::primitive::numeric::{
     AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Negative, NonZero, Not, NotEqualTo,
     NumericError, Positive, Within, Xor,
 };
-use crate::primitive::path::RelativePath;
+use crate::primitive::path::{NormalRelativePath, PathError, RelativePath};
 use crate::primitive::string::{
     AsciiAlphanumeric, BoundedLine, BoundedText, EachChar, FirstChar, IdentStart, LenBytes,
     LenChars, NonEmpty, StringError,
@@ -3809,4 +3809,125 @@ fn all_lift_arities_2_through_8_forward_capped_witness_hooks() {
     assert_witness_cap_3::<L6>();
     assert_witness_cap_3::<L7>();
     assert_witness_cap_3::<L8>();
+}
+
+#[test]
+fn normal_relative_path_serde_round_trip_and_rejections() {
+    struct CustomPathErr;
+
+    impl Model for CustomPathErr {
+        type M = Self;
+    }
+
+    impl Display for CustomPathErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("custom normal path error")
+        }
+    }
+
+    struct CustomPathMapper;
+
+    impl VerifiedErrorMapper<String, NormalRelativePath> for CustomPathMapper {
+        type Error = CustomPathErr;
+
+        fn map_error(rejected: Rejected<String, NormalRelativePath>) -> CustomPathErr {
+            let _err: PathError = rejected.into_err();
+            CustomPathErr
+        }
+    }
+
+    type MappedPath = Refined<String, MapErr<NormalRelativePath, CustomPathMapper>>;
+
+    // Valid normal relative paths round-trip across String, borrowed &str, and Cow<'_, str>.
+    for valid in ["dir/file.txt", ".hidden", ".git/HEAD", "..foo/bar.rs", "a"] {
+        let json = serde_json::to_string(valid).expect("serialize raw path");
+        let owned: Refined<String, NormalRelativePath> =
+            serde_json::from_str(&json).expect("deser owned normal path");
+        assert_eq!(owned.as_inner(), valid);
+        assert_eq!(
+            serde_json::to_string(&owned).expect("ser owned normal path"),
+            json
+        );
+
+        let borrowed: Refined<&str, NormalRelativePath> =
+            serde_json::from_str(&json).expect("deser borrowed normal path");
+        assert_eq!(*borrowed.as_inner(), valid);
+        assert_eq!(
+            serde_json::to_string(&borrowed).expect("ser borrowed normal path"),
+            json
+        );
+
+        let cow: Refined<Cow<'_, str>, NormalRelativePath> =
+            serde_json::from_str(&json).expect("deser cow normal path");
+        assert_eq!(cow.as_inner().as_ref(), valid);
+        assert_eq!(
+            serde_json::to_string(&cow).expect("ser cow normal path"),
+            json
+        );
+    }
+
+    // Reject `.`, `a/./b`, `..`, absolute, empty, backslash, and control-char paths.
+    for (wire, expected_needle) in [
+        (r#"".""#, "current directory"),
+        (r#""./a""#, "current directory"),
+        (r#""a/./b""#, "current directory"),
+        (r#""a/.""#, "current directory"),
+        (r#""..""#, "parent"),
+        (r#""../x""#, "parent"),
+        (r#""/abs/path""#, "absolute"),
+        (r#""C:/win/path""#, "absolute"),
+        (r#""""#, "empty"),
+        (r#""a//b""#, "empty"),
+        (r#""a\\b""#, "backslash"),
+        (r#""a\u0000b""#, "control"),
+    ] {
+        assert_de_err::<Refined<String, NormalRelativePath>>(wire, expected_needle);
+    }
+    for (wire, expected_needle) in [
+        (r#"".""#, "current directory"),
+        (r#""a/./b""#, "current directory"),
+        (r#""..""#, "parent"),
+        (r#""/abs/path""#, "absolute"),
+        (r#""""#, "empty"),
+    ] {
+        let err = serde_json::from_str::<Refined<&str, NormalRelativePath>>(wire)
+            .expect_err("reject borrowed normal path");
+        assert!(err.to_string().contains(expected_needle));
+    }
+
+    // Direct `DeserializeRule::deserialize_refined` and `deserialize_refined_with_err`.
+    let mut de_ok = serde_json::Deserializer::from_str(r#"".hidden/cfg""#);
+    let direct_ok =
+        <NormalRelativePath as DeserializeRule<'_, String>>::deserialize_refined(&mut de_ok)
+            .expect("direct deserialize_refined ok");
+    assert_eq!(direct_ok.as_inner(), ".hidden/cfg");
+
+    let mut de_mapped_ok = serde_json::Deserializer::from_str(r#""src/lib.rs""#);
+    let mapped_ok =
+        <NormalRelativePath as DeserializeRule<'_, String>>::deserialize_refined_with_err(
+            &mut de_mapped_ok,
+            |err| format!("mapped: {err}"),
+        )
+        .expect("direct deserialize_refined_with_err ok");
+    assert_eq!(mapped_ok.as_inner(), "src/lib.rs");
+
+    let mut de_mapped_err = serde_json::Deserializer::from_str(r#""a/./b""#);
+    let mapped_err =
+        <NormalRelativePath as DeserializeRule<'_, String>>::deserialize_refined_with_err(
+            &mut de_mapped_err,
+            |err| format!("mapped: {err}"),
+        )
+        .expect_err("direct deserialize_refined_with_err err");
+    assert!(
+        mapped_err
+            .to_string()
+            .contains("mapped: path segment 1 is `.` (current directory)")
+    );
+
+    // `MapErr<NormalRelativePath, CustomPathMapper>` integration.
+    let mapped_valid: MappedPath =
+        serde_json::from_str(r#"".hidden""#).expect("MapErr normal path ok");
+    assert_eq!(mapped_valid.as_inner(), ".hidden");
+    assert_de_err::<MappedPath>(r#"".""#, "custom normal path error");
+    assert_de_err::<MappedPath>(r#""a/./b""#, "custom normal path error");
 }
