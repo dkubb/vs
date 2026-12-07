@@ -1285,7 +1285,7 @@ tasks:
 - id: ABL-01
   title: Harden LenEntries duplicate-key wire DoS cap and HttpUrl combinator pre-parse DoS guard (AF-M1, AV2-M1)
   description: Add Verus-verified monotone total wire-entry cap to StreamingMapBound and LenEntries visitors so repeated duplicate keys cannot bypass HAS_STREAMING_CAP (AF-M1); implement StreamingCap::StrBytes + deserialize_capped_raw/with_witness on HttpUrl so MapErr/And/All/LiftErr/Or/Any preserve the 2048-byte pre-parse DoS guard (AV2-M1); run independent sibling sweep across all DeserializeRule impls.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - POL-05
