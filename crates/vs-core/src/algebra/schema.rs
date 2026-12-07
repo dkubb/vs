@@ -3693,7 +3693,7 @@ impl LabelSet {
         ensures
             res.is_ok() <==> labels@.len() >= 1,
             match res {
-                Ok(ls) => forall|s: Seq<char>|
+                Ok(ls) => forall|s: Seq<char>| #[trigger]
                     spec_labels_contains(ls.model(), s) <==> spec_labels_contains(
                         spec_str_slice_model(labels@),
                         s,
@@ -3709,7 +3709,10 @@ impl LabelSet {
                 len == labels@.len(),
                 0 <= i <= len,
                 owned@.len() == i,
-                forall|k: int| 0 <= k < i ==> owned@[k]@ == labels@[k]@,
+                forall|k: int|
+                    #![trigger owned@[k]]
+                    #![trigger labels@[k]]
+                    0 <= k < i ==> owned@[k]@ == labels@[k]@,
             decreases len - i,
         {
             let s = labels[i].to_owned();
@@ -6913,7 +6916,7 @@ proof fn lemma_charset_intersect_eq(a: &CharSet, b: &CharSet, res: &Option<CharS
                 assert(spec_ranges_contains(spec_rs, c0));
             }
             assert(spec_canonical_ranges(spec_rs));
-            assert forall|c: char|
+            assert forall|c: char| #[trigger]
                 spec_ranges_contains(cs.model(), c) <==> spec_ranges_contains(spec_rs, c) by {
                 assert(cs.spec_contains(c) <==> (a.spec_contains(c) && b.spec_contains(c)));
             };
@@ -7042,7 +7045,7 @@ fn fuse_str_schemas(
             Schema::empty()
         };
         proof {
-            assert forall|v: SpecSchemaValue|
+            assert forall|v: SpecSchemaValue| #[trigger]
                 out.model().denotes(v) <==> (SpecSchema::Str {
                     len: l1.model(),
                     unit: u,
@@ -7083,7 +7086,7 @@ fn fuse_str_schemas(
                     Schema::empty()
                 };
                 proof {
-                    assert forall|v: SpecSchemaValue|
+                    assert forall|v: SpecSchemaValue| #[trigger]
                         out.model().denotes(v) <==> (SpecSchema::Str {
                             len: l1.model(),
                             unit: u,
@@ -7114,7 +7117,7 @@ fn fuse_str_schemas(
     };
     let out = Schema::string(len, u, alpha, merged_first);
     proof {
-        assert forall|v: SpecSchemaValue|
+        assert forall|v: SpecSchemaValue| #[trigger]
             out.model().denotes(v) <==> (SpecSchema::Str {
                 len: l1.model(),
                 unit: u,
@@ -7937,7 +7940,7 @@ proof fn lemma_spec_fuse_str_schemas_denotes(
                 assert(spec_canonical_ranges(alpha));
                 assert forall|i: int| 0 <= i < chars.len() implies (spec_ranges_contains(
                     alpha,
-                    chars[i],
+                    #[trigger] chars[i],
                 ) <==> (spec_ranges_contains(a1, chars[i]) && spec_ranges_contains(
                     a2,
                     chars[i],
@@ -8183,7 +8186,7 @@ proof fn lemma_spec_fuse_two_schemas_denotes(
                             );
                             if let SpecSchemaValue::Collection(items) = v {
                                 assert forall|i: int| 0 <= i < items.len() implies (
-                                fused_el.denotes(items[i]) <==> (el1.denotes(items[i])
+                                fused_el.denotes(#[trigger] items[i]) <==> (el1.denotes(items[i])
                                     && el2.denotes(items[i]))) by {
                                     lemma_spec_intersect_pair_denotes(
                                         *el1,
@@ -9558,7 +9561,7 @@ fn intersect_pair_exec(a: Schema, b: Schema, Ghost(depth_bound): Ghost<nat>) -> 
     }
     let out = wrap_branches_exec(BranchKind::Intersection, acc);
     proof {
-        assert forall|v: SpecSchemaValue|
+        assert forall|v: SpecSchemaValue| #[trigger]
             out.model().denotes(v) <==> (am.denotes(v) && bm.denotes(v)) by {
             lemma_spec_intersect_pair_denotes(am, bm, depth_bound, v);
         };
@@ -9944,7 +9947,7 @@ impl Schema {
             }
         };
         proof {
-            assert forall|v: SpecSchemaValue|
+            assert forall|v: SpecSchemaValue| #[trigger]
                 out.model().denotes(v) <==> (SpecSchema::Str {
                     len: len_m,
                     unit,
@@ -10149,7 +10152,7 @@ impl Schema {
             }
         };
         proof {
-            assert forall|v: SpecSchemaValue|
+            assert forall|v: SpecSchemaValue| #[trigger]
                 out.model().denotes(v) <==> (SpecSchema::Collection {
                     len: len.model(),
                     element: expected_el,
@@ -10200,7 +10203,7 @@ impl Schema {
             _ => Self { node: SchemaNode::Canonicalized { morphism, inner: Box::new(inner) } },
         };
         proof {
-            assert forall|v: SpecSchemaValue|
+            assert forall|v: SpecSchemaValue| #[trigger]
                 out.model().denotes(v) <==> (SpecSchema::Canonicalized {
                     morphism,
                     inner: Box::new(inner_m),
@@ -10319,7 +10322,7 @@ impl Schema {
         let out = Self::union(items);
         proof {
             let seq_ab = seq![am, bm];
-            assert forall|v: SpecSchemaValue|
+            assert forall|v: SpecSchemaValue| #[trigger]
                 out.model().denotes(v) <==> (am.denotes(v) || bm.denotes(v)) by {
                 if out.model().denotes(v) {
                     let i = choose|i: int|
@@ -10419,7 +10422,7 @@ impl Schema {
             }
             acc = Self::intersect(acc, next);
             proof {
-                assert forall|v: SpecSchemaValue|
+                assert forall|v: SpecSchemaValue| #[trigger]
                     acc.model().denotes(v) <==> (first_m.denotes(v) && forall|k: int|
                         0 <= k < processed + 1 ==> (#[trigger] rest_m[k]).denotes(v)) by {
                     if acc.model().denotes(v) {
