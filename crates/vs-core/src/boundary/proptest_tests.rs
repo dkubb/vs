@@ -1228,6 +1228,19 @@ fn direct_mixed_str_schema_first_char_hooks() {
         4,
     );
     assert!(zero_samples.iter().all(String::is_empty));
+    // Profile-clamped zero length with a non-redundant `first` set deterministically hits `n == 0`.
+    let clamped_zero_first = Schema::string(
+        LenBound::try_new(0, 4).expect("valid"),
+        LenUnit::Chars,
+        CharSet::full(),
+        Some(CharSet::single('a')),
+    );
+    let clamped_zero_samples = sample_many(
+        &strategy_from_str_schema::<String>(&clamped_zero_first, SizeProfile::small_valid(0))
+            .expect("some"),
+        4,
+    );
+    assert!(clamped_zero_samples.iter().all(String::is_empty));
 }
 
 #[test]
@@ -2841,13 +2854,14 @@ fn t03_coupled_str_bounds_and_size_profile_clamping_zero_rejects() {
             .all(|s| s.as_inner().is_empty())
     );
 
-    // SizeProfile::try_bounded(3, 3) landing inside a width gap on even-only bytes snaps cleanly.
+    // SizeProfile::try_bounded(3, 3) landing inside a width gap on even-only bytes snaps down
+    // to 2 ("é") rather than exceeding p_hi = 3 with 4 ("éé").
     let gap_snap_strat = profiled_refined::<
         String,
         And<LenBytes<2, 6>, EachChar<crate::char_literal!('é')>>,
     >(SizeProfile::try_bounded(3, 3).expect("valid"));
     let gap_snap_samples = sample_zero_rejects(&gap_snap_strat, 16);
-    assert!(gap_snap_samples.iter().all(|s| s.as_inner() == "éé"));
+    assert!(gap_snap_samples.iter().all(|s| s.as_inner() == "é"));
 
     // SizeProfile::small_valid(1) with 2-byte FirstChar never clamps below 2 bytes.
     let mb_first_clamp = profiled_refined::<
@@ -2918,4 +2932,119 @@ fn t04_constructive_multibyte_generation_zero_rejects_and_diversity() {
         let raw = s.as_inner();
         (4..=6).contains(&raw.chars().count()) && (10..=16).contains(&raw.len())
     }));
+}
+
+#[test]
+fn fab04_l3_coupled_str_full_boundary_avoids_256_byte_cap_cliff() {
+    // Direct unit checks on width-scaled byte caps (both head > tail and tail > head).
+    assert_eq!(coupled_byte_caps(0b0001, 0b0001), (64, 256));
+    assert_eq!(coupled_byte_caps(0b0010, 0b0010), (128, 512));
+    assert_eq!(coupled_byte_caps(0b0100, 0b0001), (192, 768));
+    assert_eq!(coupled_byte_caps(0b0001, 0b1000), (256, 1024));
+
+    // Witness 1: And<LenChars<100, 100>, LenBytes<0, 399>> under FULL_BOUNDARY must NOT cliff
+    // at 256 bytes and collapse to 100..=164 bytes; it must explore the full 100..=399 byte span.
+    let w1_strat = profiled_refined::<String, And<LenChars<100, 100>, LenBytes<0, 399>>>(
+        SizeProfile::FULL_BOUNDARY,
+    );
+    let w1_samples = sample_zero_rejects(&w1_strat, 48);
+    assert!(w1_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        raw.chars().count() == 100 && raw.len() <= 399
+    }));
+    let w1_max_bytes = w1_samples
+        .iter()
+        .map(|s| s.as_inner().len())
+        .max()
+        .expect("nonempty samples");
+    assert!(
+        w1_max_bytes > 256,
+        "expected coupled FULL_BOUNDARY to reach >256 bytes, got max {w1_max_bytes}"
+    );
+
+    // Witness 2: And<LenChars<1, 65>, LenBytes<1, 260>> under FULL_BOUNDARY must NOT cliff at
+    // 256 bytes and collapse to 1..=65 bytes (pure ASCII at c=65); it must reach >65 bytes
+    // including multibyte scalars up to 260 bytes.
+    let w2_strat = profiled_refined::<String, And<LenChars<1, 65>, LenBytes<1, 260>>>(
+        SizeProfile::FULL_BOUNDARY,
+    );
+    let w2_samples = sample_zero_rejects(&w2_strat, 48);
+    assert!(w2_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        (1..=65).contains(&raw.chars().count()) && (1..=260).contains(&raw.len())
+    }));
+    let w2_max_bytes = w2_samples
+        .iter()
+        .map(|s| s.as_inner().len())
+        .max()
+        .expect("nonempty samples");
+    assert!(
+        w2_max_bytes > 100,
+        "expected coupled FULL_BOUNDARY to exceed 65-byte cliff, got max {w2_max_bytes}"
+    );
+
+    // Huge byte upper bounds stay bounded and fast (scaled by max UTF-8 width).
+    let huge_strat = profiled_refined::<String, LenBytes<0, 100_000>>(SizeProfile::FULL_BOUNDARY);
+    let huge_samples = sample_zero_rejects(&huge_strat, 32);
+    assert!(huge_samples.iter().all(|s| s.as_inner().len() <= 256));
+
+    // Pure-ASCII coupled rules preserve the 64/256 char=byte caps verbatim.
+    let ascii_strat = profiled_refined::<
+        String,
+        All<(LenChars<1, 300>, LenBytes<1, 300>, EachChar<Ascii>)>,
+    >(SizeProfile::FULL_BOUNDARY);
+    let ascii_samples = sample_zero_rejects(&ascii_strat, 32);
+    assert!(ascii_samples.iter().all(|s| {
+        let raw = s.as_inner();
+        (1..=65).contains(&raw.len()) && raw.is_ascii()
+    }));
+}
+
+#[test]
+fn fab04_l4_coupled_str_gap_snapping_rounds_down_within_profile_hi() {
+    // Direct unit checks on unified snap_in_window (Up/Down, window bound, miss).
+    assert_eq!(
+        snap_in_window(5, 10, BYTE_LEN_SNAP_WINDOW, &SnapDir::Up, &mut |b| {
+            b.is_multiple_of(4)
+        }),
+        Some(8)
+    );
+    assert_eq!(
+        snap_in_window(4, 7, BYTE_LEN_SNAP_WINDOW, &SnapDir::Down, &mut |b| {
+            b.is_multiple_of(4)
+        }),
+        Some(4)
+    );
+    assert_eq!(
+        snap_in_window(5, 7, BYTE_LEN_SNAP_WINDOW, &SnapDir::Up, &mut |b| {
+            b.is_multiple_of(4)
+        }),
+        None
+    );
+
+    // Fable witness: 4-byte-only alphabet with reachable lengths {4, 8, ..., 40} under
+    // try_bounded(5, 7) has no reachable length in [5, 7]; it must snap DOWN to 4 (<= p_hi = 7)
+    // rather than exceeding p_hi with 8.
+    let w1_strat = profiled_refined::<
+        String,
+        And<And<LenChars<1, 10>, LenBytes<1, 40>>, EachChar<crate::char_literal!('😀')>>,
+    >(SizeProfile::try_bounded(5, 7).expect("valid"));
+    let w1_samples = sample_zero_rejects(&w1_strat, 16);
+    assert!(
+        w1_samples.iter().all(|s| s.as_inner() == "😀"),
+        "expected round-down snap to 4-byte \"😀\", got {:?}",
+        w1_samples
+            .iter()
+            .map(|s| s.as_inner().len())
+            .collect::<Vec<_>>()
+    );
+
+    // Related Fable witness: empty-allowing 4-byte-only rule under small_valid(3) (p_hi < 4)
+    // yields "" (0 bytes <= 3), the only valid string within the profile bound.
+    let w2_strat = profiled_refined::<
+        String,
+        And<LenBytes<0, 40>, EachChar<crate::char_literal!('😀')>>,
+    >(SizeProfile::small_valid(3));
+    let w2_samples = sample_zero_rejects(&w2_strat, 16);
+    assert!(w2_samples.iter().all(|s| s.as_inner().is_empty()));
 }

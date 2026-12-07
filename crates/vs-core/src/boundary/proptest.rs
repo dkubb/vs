@@ -3003,12 +3003,58 @@ const fn div_by_width(bytes: usize, width: usize) -> usize {
     bytes.checked_div(width).expect("UTF-8 width >= 1")
 }
 
+/// Maximum UTF-8 byte-length search window (`+3` / `-3` inclusive, 4
+/// candidates): consecutive reachable byte lengths for any non-empty head/tail
+/// UTF-8 width mask pair differ by at most `4` (attained by pure 4-byte
+/// alphabets), so any 4 consecutive byte lengths inside
+/// `[exact_min_b, exact_max_b]` contain at least one reachable byte length.
+const BYTE_LEN_SNAP_WINDOW: usize = 4;
+
+/// Maximum tail character-count search window (`+2` / `-2` inclusive, 3
+/// candidates): for a fixed remaining byte count, consecutive reachable tail
+/// counts differ by at most `3` (attained by `{1, 4}`-byte alphabets where four
+/// 1-byte scalars swap for one 4-byte scalar), so any 3 consecutive tail counts
+/// inside `[m_first, m_last]` contain at least one reachable count.
+const TAIL_COUNT_SNAP_WINDOW: usize = 3;
+
+enum SnapDir {
+    Up,
+    Down,
+}
+
+fn snap_in_window(
+    lo: usize,
+    hi: usize,
+    window: usize,
+    dir: &SnapDir,
+    pred: &mut dyn FnMut(usize) -> bool,
+) -> Option<usize> {
+    match dir {
+        SnapDir::Up => (lo..=hi).take(window).find(|&x| pred(x)),
+        SnapDir::Down => (lo..=hi).rev().take(window).find(|&x| pred(x)),
+    }
+}
+
+fn coupled_byte_caps(head_mask: u8, tail_mask: u8) -> (usize, usize) {
+    let max_width = mask_max_width(head_mask).max(mask_max_width(tail_mask));
+    let default_cap = DEFAULT_STR_LEN_CAP
+        .checked_mul(max_width)
+        .expect("DEFAULT_STR_LEN_CAP * 4 fits in usize");
+    let exact_cap = EXACT_STR_LEN_CAP
+        .checked_mul(max_width)
+        .expect("EXACT_STR_LEN_CAP * 4 fits in usize");
+    (default_cap, exact_cap)
+}
+
 fn largest_reachable_tail_count(tail_mask: u8, first: usize, hi: usize, rem: usize) -> usize {
-    (first..=hi)
-        .rev()
-        .take(3)
-        .find(|&m| tail_widths_reachable(tail_mask, m, rem))
-        .expect("first <= hi is reachable so a largest reachable tail count exists")
+    snap_in_window(
+        first,
+        hi,
+        TAIL_COUNT_SNAP_WINDOW,
+        &SnapDir::Down,
+        &mut |m| tail_widths_reachable(tail_mask, m, rem),
+    )
+    .expect("first <= hi is reachable so a largest reachable tail count exists")
 }
 
 fn reachable_tail_count_bounds(
@@ -3024,9 +3070,9 @@ fn reachable_tail_count_bounds(
     if lo > hi {
         return None;
     }
-    let first = (lo..=hi)
-        .take(3)
-        .find(|&m| tail_widths_reachable(tail_mask, m, rem))?;
+    let first = snap_in_window(lo, hi, TAIL_COUNT_SNAP_WINDOW, &SnapDir::Up, &mut |m| {
+        tail_widths_reachable(tail_mask, m, rem)
+    })?;
     let last = largest_reachable_tail_count(tail_mask, first, hi, rem);
     Some((first, last))
 }
@@ -3086,11 +3132,14 @@ fn largest_reachable_byte_len(
     exact_min: usize,
     coupled_hi: usize,
 ) -> usize {
-    (exact_min..=coupled_hi)
-        .rev()
-        .take(4)
-        .find(|&b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty())
-        .expect("exact_min <= coupled_hi is reachable so a largest reachable byte length exists")
+    snap_in_window(
+        exact_min,
+        coupled_hi,
+        BYTE_LEN_SNAP_WINDOW,
+        &SnapDir::Down,
+        &mut |b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty(),
+    )
+    .expect("exact_min <= coupled_hi is reachable so a largest reachable byte length exists")
 }
 
 fn exact_nonempty_byte_bounds(
@@ -3118,9 +3167,13 @@ fn exact_nonempty_byte_bounds(
     }
     let coupled_lo = usize::try_from(coupled_lo_u).expect("coupled_lo <= b_hi fits in usize");
     let coupled_hi = usize::try_from(coupled_hi_u).expect("coupled_hi <= b_hi fits in usize");
-    let exact_min = (coupled_lo..=coupled_hi)
-        .take(4)
-        .find(|&b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty())?;
+    let exact_min = snap_in_window(
+        coupled_lo,
+        coupled_hi,
+        BYTE_LEN_SNAP_WINDOW,
+        &SnapDir::Up,
+        &mut |b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty(),
+    )?;
     let exact_max =
         largest_reachable_byte_len(head_mask, tail_mask, m_lo, m_hi, exact_min, coupled_hi);
     Some((exact_min, exact_max))
@@ -3184,13 +3237,23 @@ fn nonempty_coupled_str_strategy(
 
     edge_biased_usize(target_lo, target_hi)
         .prop_flat_map(move |raw_b| {
-            let (target_b, choices) = (raw_b..=target_hi)
-                .take(4)
-                .find_map(|b| {
+            let mut choices = Vec::new();
+            let target_b = snap_in_window(
+                raw_b,
+                target_hi,
+                BYTE_LEN_SNAP_WINDOW,
+                &SnapDir::Up,
+                &mut |b| {
                     let cs = valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b);
-                    if cs.is_empty() { None } else { Some((b, cs)) }
-                })
-                .expect("target_hi is reachable so a reachable byte length exists within +3");
+                    if cs.is_empty() {
+                        false
+                    } else {
+                        choices = cs;
+                        true
+                    }
+                },
+            )
+            .expect("target_hi is reachable so a reachable byte length exists within +3");
             let head_strats = head_strats.clone();
             let tail_strats = tail_strats.clone();
             proptest::sample::select(choices).prop_flat_map(move |(w_h, m_first, m_last)| {
@@ -3204,12 +3267,14 @@ fn nonempty_coupled_str_strategy(
                     proptest::arbitrary::any::<[usize; 2]>(),
                 )
                     .prop_flat_map(move |(raw_m, seeds)| {
-                        let m = (raw_m..=m_last)
-                            .take(3)
-                            .find(|&cand| tail_widths_reachable(tail_mask, cand, rem))
-                            .expect(
-                                "m_last is reachable so a reachable tail count exists within +2",
-                            );
+                        let m = snap_in_window(
+                            raw_m,
+                            m_last,
+                            TAIL_COUNT_SNAP_WINDOW,
+                            &SnapDir::Up,
+                            &mut |cand| tail_widths_reachable(tail_mask, cand, rem),
+                        )
+                        .expect("m_last is reachable so a reachable tail count exists within +2");
                         let counts = decompose_tail_widths(tail_mask, m, rem, seeds);
                         assemble_width_partitioned_string(
                             target_b,
@@ -3253,14 +3318,17 @@ fn str_coupled_strategy(
     };
 
     let raw_lo = if allows_empty { 0 } else { exact_min_b };
+    let (default_byte_cap, exact_byte_cap) = coupled_byte_caps(head_mask, tail_mask);
     let (p_lo, p_hi) = effective_len_range(
         raw_lo,
         exact_max_b,
         profile,
-        DEFAULT_STR_LEN_CAP,
-        EXACT_STR_LEN_CAP,
+        default_byte_cap,
+        exact_byte_cap,
     );
     if p_hi < exact_min_b {
+        // Only reachable when `allows_empty` is true (`raw_lo == 0`); `""` is
+        // the unique valid string with byte length `<= p_hi`.
         return Just(String::new()).boxed();
     }
 
@@ -3270,11 +3338,13 @@ fn str_coupled_strategy(
     let target_bounds =
         exact_nonempty_byte_bounds(head_mask, tail_mask, (c_lo_eff, c_hi), (clamp_lo, p_hi))
             .unwrap_or_else(|| {
-                let next_lo = (clamp_lo..=exact_max_b)
-                    .take(4)
-                    .find(|&b| !valid_head_choices(head_mask, tail_mask, m_lo, m_hi, b).is_empty())
-                    .expect("exact_max_b >= clamp_lo guarantees a reachable byte length within +3");
-                (next_lo, next_lo)
+                // `exact_min_b <= p_hi <= exact_max_b` and `exact_min_b` is
+                // reachable, so rounding down within the 4-byte window always
+                // finds the largest reachable length in `[exact_min_b, p_hi]`
+                // without exceeding `p_hi`.
+                let snapped_hi =
+                    largest_reachable_byte_len(head_mask, tail_mask, m_lo, m_hi, exact_min_b, p_hi);
+                (snapped_hi, snapped_hi)
             });
 
     let nonempty = nonempty_coupled_str_strategy(target_bounds, (m_lo, m_hi), head_ref, &tail_info);
