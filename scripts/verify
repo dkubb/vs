@@ -23,7 +23,7 @@ use vstd::prelude::*;
 mod support;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsStr,
     fs,
@@ -38,11 +38,11 @@ use std::{
 };
 use support::{ScriptError, enter_repository, finish};
 use verus_syn::{
-    Attribute, Block, ConstParam, Expr, ExprCall, ExprClosure, ExprField, ExprLit, ExprMethodCall,
-    ExprStruct, File, FnMode, ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType,
-    Ident, ImplItem, ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, Lit, LitBool, Macro,
-    Member, Meta, Pat, Path as SynPath, Publish, Signature, Stmt, Token, TraitItem, TraitItemConst,
-    TraitItemFn, TraitItemType, Type, TypeParamBound, UseTree,
+    Attribute, BinOp, Block, ConstParam, Expr, ExprCall, ExprClosure, ExprField, ExprLit,
+    ExprMethodCall, ExprStruct, File, FnMode, ForeignItem, ForeignItemFn, ForeignItemStatic,
+    ForeignItemType, Ident, ImplItem, ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, Lit,
+    LitBool, Macro, Member, Meta, Pat, Path as SynPath, Publish, Signature, Stmt, Token, TraitItem,
+    TraitItemConst, TraitItemFn, TraitItemType, Type, TypeParamBound, UnOp, UseTree,
     buffer::{Cursor, TokenBuffer},
     parenthesized,
     parse::{Parse, ParseStream},
@@ -409,6 +409,32 @@ const TCB_MANIFEST: &[(&str, &str, &str)] = &[
     ("trusted_std.rs", "uninterp", "spec_socket_ip"),
     ("trusted_std.rs", "uninterp", "spec_socket_port"),
     ("trusted_std.rs", "uninterp", "spec_socket_scope_id"),
+];
+
+/// Exact sorted 1:1 ledger of audited `#[verifier::opaque]` specification
+/// functions across `crates/vs-core/src` (`(rel_path, symbol)`).
+///
+/// Sound `#[verifier::opaque]` functions remain separate from the unsound
+/// `TCB_MANIFEST` (which tracks `external_body`, `uninterp`, `Gate::VALID`,
+/// etc.), while reconciling every `#[verifier::opaque]` item 1:1 across the
+/// workspace so no disguised `uninterp` stub (multi-statement, tautological,
+/// const-path, or transitive) can ever be smuggled in unlisted. Every manifest
+/// entry must also be explicitly documented in `docs/verification.md`'s
+/// Audited Opaque Specification Functions section, and `#[verifier::opaque]` is
+/// forbidden outside `crates/vs-core/src` (`src/`, other `crates/`,
+/// `tests/verus_downstream/src`, and `docs/ARCHITECTURE.md`).
+const OPAQUE_SPEC_MANIFEST: &[(&str, &str)] = &[
+    ("algebra/schema.rs", "SpecSchema::is_canonical"),
+    ("algebra/schema.rs", "spec_branch_models_canonical"),
+    ("algebra/schema.rs", "spec_charset_is_ascii"),
+    ("algebra/schema.rs", "spec_decimal_interval_intersect"),
+    ("algebra/schema.rs", "spec_fuse_str_schemas"),
+    ("algebra/schema.rs", "spec_schemas_incompatible"),
+    ("boundary/proptest.rs", "spec_decompose_tail_widths_acc"),
+    ("boundary/proptest.rs", "spec_peel_precond"),
+    ("boundary/proptest.rs", "spec_peel_width_count"),
+    ("boundary/proptest.rs", "spec_tail_widths_reachable_formula"),
+    ("kernel/carriers.rs", "btree_map_model"),
 ];
 
 /// Execute the command and report its result.
@@ -1137,12 +1163,34 @@ impl TcbSite {
     }
 }
 
+/// Single audited `#[verifier::opaque]` site `(rel_path, symbol)` under
+/// `crates/vs-core/src`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct OpaqueSpecSite {
+    rel_path: String,
+    symbol: String,
+}
+
+impl OpaqueSpecSite {
+    fn new(rel_path: &str, symbol: &str) -> Self {
+        Self {
+            rel_path: rel_path.replace('\\', "/"),
+            symbol: symbol.to_string(),
+        }
+    }
+
+    fn as_tuple(&self) -> (&str, &str) {
+        (&self.rel_path, &self.symbol)
+    }
+}
+
 /// Audit all Rust files under `crates/`, root `src/`, and `tests/verus_downstream/src`,
-/// and reconcile the live `vs-core` TCB site set 1:1 against `TCB_MANIFEST` and
-/// `docs/verification.md`.
+/// and reconcile the live `vs-core` TCB and `#[verifier::opaque]` site sets 1:1
+/// against `TCB_MANIFEST`, `OPAQUE_SPEC_MANIFEST`, and `docs/verification.md`.
 fn audit_repository(root: &Path, require_downstream: bool) -> Result<Vec<String>, ScriptError> {
     let mut violations = Vec::new();
     let mut live_tcb_sites = Vec::new();
+    let mut live_opaque_sites = Vec::new();
 
     let vs_core_src = root.join("crates/vs-core/src");
     if !vs_core_src.is_dir() {
@@ -1162,10 +1210,23 @@ fn audit_repository(root: &Path, require_downstream: bool) -> Result<Vec<String>
             .to_string_lossy()
             .replace('\\', "/");
         let source = fs::read_to_string(&file_path)?;
-        audit_source_file(&rel, &source, true, &mut violations, Some(&mut live_tcb_sites));
+        audit_source_file_with_ledgers(
+            &rel,
+            &source,
+            true,
+            &mut violations,
+            Some(&mut live_tcb_sites),
+            Some(&mut live_opaque_sites),
+        );
     }
     let verification_md = fs::read_to_string(root.join("docs/verification.md"))?;
     reconcile_tcb_ledger(&live_tcb_sites, TCB_MANIFEST, &verification_md, &mut violations);
+    reconcile_opaque_spec_ledger(
+        &live_opaque_sites,
+        OPAQUE_SPEC_MANIFEST,
+        &verification_md,
+        &mut violations,
+    );
 
     // Audit every other Rust file under `crates/` (e.g., `crates/vs-macros/src`,
     // `crates/vs-core/tests`) plus root `src/` so `coverage(off)`, `unsafe`, and
@@ -1281,6 +1342,64 @@ fn reconcile_tcb_ledger(
                 if !section_mentions_symbol(section, rel_path, symbol) {
                     violations.push(format!(
                         "docs/verification.md: missing file-scoped TCB inventory mention for `{symbol}` ({rel_path}, {kind})"
+                    ));
+                }
+            }
+        }
+        Err(err) => violations.push(err),
+    }
+}
+
+/// Reconcile live `#[verifier::opaque]` sites 1:1 against `manifest` (exact
+/// bijection: no duplicates, no unlisted extra sites, no stale/missing entries)
+/// and verify that every symbol in `manifest` is explicitly documented in
+/// `verification_md`'s Audited Opaque Specification Functions section.
+fn reconcile_opaque_spec_ledger(
+    live_sites: &[OpaqueSpecSite],
+    manifest: &[(&str, &str)],
+    verification_md: &str,
+    violations: &mut Vec<String>,
+) {
+    for window in manifest.windows(2) {
+        if window[0] >= window[1] {
+            violations.push(format!(
+                "internal error: OPAQUE_SPEC_MANIFEST is not strictly sorted / deduplicated at {:?} >= {:?}",
+                window[0], window[1]
+            ));
+        }
+    }
+
+    let mut live_set = BTreeSet::new();
+    for site in live_sites {
+        let tuple = site.as_tuple();
+        if !live_set.insert(tuple) {
+            violations.push(format!(
+                "{}: duplicate live `#[verifier::opaque]` site `{}`",
+                tuple.0, tuple.1
+            ));
+        }
+    }
+
+    let manifest_set: BTreeSet<(&str, &str)> = manifest.iter().copied().collect();
+
+    for &(rel_path, symbol) in live_set.difference(&manifest_set) {
+        violations.push(format!(
+            "{rel_path}: unlisted `#[verifier::opaque]` site `{symbol}` — register in OPAQUE_SPEC_MANIFEST and docs/verification.md"
+        ));
+    }
+
+    for &(rel_path, symbol) in manifest_set.difference(&live_set) {
+        violations.push(format!(
+            "{rel_path}: stale/missing `OPAQUE_SPEC_MANIFEST` entry `{symbol}` — remove retired entry or restore site"
+        ));
+    }
+
+    match slice_opaque_spec_inventory_section(verification_md) {
+        Ok(section) => {
+            for &(rel_path, symbol) in manifest {
+                if !section_mentions_symbol(section, rel_path, symbol) {
+                    violations.push(format!(
+                        "docs/verification.md: missing file-scoped opaque spec inventory mention for `{symbol}` ({rel_path})"
                     ));
                 }
             }
@@ -1425,9 +1544,14 @@ fn update_markdown_fence(trimmed: &str, active_fence: &mut Option<(u8, usize)>) 
     }
 }
 
-/// Scope `markdown` to its level-2 TCB Inventory section (`## ... Trusted Computing Base ...`
-/// or `## ... TCB Inventory ...`), failing closed if the heading is missing (`G5`).
-fn slice_tcb_inventory_section(markdown: &str) -> Result<&str, String> {
+/// Scope `markdown` to the first level-2 section whose heading satisfies
+/// `matches_heading`, ending at the next level-2 (or higher) heading outside
+/// fenced code blocks; fails closed with `missing_err` if absent.
+fn slice_level2_section<'a>(
+    markdown: &'a str,
+    matches_heading: impl Fn(&str) -> bool,
+    missing_err: &str,
+) -> Result<&'a str, String> {
     let mut active_fence: Option<(u8, usize)> = None;
     let mut start_byte = None;
     let mut end_byte = markdown.len();
@@ -1439,10 +1563,7 @@ fn slice_tcb_inventory_section(markdown: &str) -> Result<&str, String> {
         if !update_markdown_fence(trimmed, &mut active_fence) && active_fence.is_none() {
             if let Some(level) = markdown_heading_level(trimmed) {
                 if start_byte.is_none() {
-                    if level == 2
-                        && (trimmed.contains("Trusted Computing Base")
-                            || trimmed.contains("TCB Inventory"))
-                    {
+                    if level == 2 && matches_heading(trimmed) {
                         start_byte = Some(offset);
                     }
                 } else if level <= 2 {
@@ -1456,10 +1577,31 @@ fn slice_tcb_inventory_section(markdown: &str) -> Result<&str, String> {
 
     match start_byte {
         Some(start) => Ok(&markdown[start..end_byte]),
-        None => Err(String::from(
-            "docs/verification.md: missing required level-2 `## ... Trusted Computing Base ...` / `TCB Inventory` heading",
-        )),
+        None => Err(String::from(missing_err)),
     }
+}
+
+/// Scope `markdown` to its level-2 TCB Inventory section (`## ... Trusted Computing Base ...`
+/// or `## ... TCB Inventory ...`), failing closed if the heading is missing (`G5`).
+fn slice_tcb_inventory_section(markdown: &str) -> Result<&str, String> {
+    slice_level2_section(
+        markdown,
+        |trimmed| {
+            trimmed.contains("Trusted Computing Base") || trimmed.contains("TCB Inventory")
+        },
+        "docs/verification.md: missing required level-2 `## ... Trusted Computing Base ...` / `TCB Inventory` heading",
+    )
+}
+
+/// Scope `markdown` to its level-2 Audited Opaque Specification Functions section
+/// (`## ... Audited Opaque Specification Functions ...`), failing closed if the
+/// heading is missing.
+fn slice_opaque_spec_inventory_section(markdown: &str) -> Result<&str, String> {
+    slice_level2_section(
+        markdown,
+        |trimmed| trimmed.contains("Audited Opaque Specification Functions"),
+        "docs/verification.md: missing required level-2 `## ... Audited Opaque Specification Functions ...` heading",
+    )
 }
 
 /// Check whether `markdown` documents `symbol` inside an inline backticked code
@@ -1624,6 +1766,26 @@ fn audit_source_file(
     violations: &mut Vec<String>,
     live_tcb_sites: Option<&mut Vec<TcbSite>>,
 ) {
+    audit_source_file_with_ledgers(
+        rel_path,
+        source,
+        check_layers,
+        violations,
+        live_tcb_sites,
+        None,
+    );
+}
+
+/// Audit a single Rust source file while optionally collecting both live TCB
+/// sites and live `#[verifier::opaque]` sites for 1:1 ledger reconciliation.
+fn audit_source_file_with_ledgers(
+    rel_path: &str,
+    source: &str,
+    check_layers: bool,
+    violations: &mut Vec<String>,
+    live_tcb_sites: Option<&mut Vec<TcbSite>>,
+    live_opaque_sites: Option<&mut Vec<OpaqueSpecSite>>,
+) {
     let parsed = match verus_syn::parse_file(source) {
         Ok(file) => file,
         Err(err) => {
@@ -1663,6 +1825,7 @@ fn audit_source_file(
         suppress_cov_attr_check: false,
         violations,
         live_tcb_sites,
+        live_opaque_sites,
     };
     auditor.visit_file(&parsed);
 }
@@ -1685,6 +1848,7 @@ struct FileAuditor<'a> {
     suppress_cov_attr_check: bool,
     violations: &'a mut Vec<String>,
     live_tcb_sites: Option<&'a mut Vec<TcbSite>>,
+    live_opaque_sites: Option<&'a mut Vec<OpaqueSpecSite>>,
 }
 
 impl FileAuditor<'_> {
@@ -1705,6 +1869,12 @@ impl FileAuditor<'_> {
         }
     }
 
+    fn record_opaque(&mut self, symbol: &str) {
+        if let Some(sites) = self.live_opaque_sites.as_mut() {
+            sites.push(OpaqueSpecSite::new(self.rel_path, symbol));
+        }
+    }
+
     fn check_item_attrs(
         &mut self,
         attrs: &[Attribute],
@@ -1717,13 +1887,23 @@ impl FileAuditor<'_> {
             // attributes are enforced fail-closed across every AST position
             // (items, impl/trait items, closures, loops, statements) inside
             // `visit_attribute`. Here we enforce TCB-scoped attributes and
-            // record 1:1 TCB ledger sites.
+            // record 1:1 TCB and opaque-spec ledger sites.
             let _ = extract_verifier_attr_names(attr, &mut verifier_names);
         }
         let has_ext_type = verifier_names
             .iter()
             .any(|name| name == "external_type_specification");
         for name in verifier_names {
+            if name == "opaque" {
+                if self.is_vs_core_src {
+                    self.record_opaque(symbol);
+                } else {
+                    self.push(format!(
+                        "forbidden unlisted `#[verifier::opaque]` site `{symbol}` outside `crates/vs-core/src`"
+                    ));
+                }
+                continue;
+            }
             if !TCB_VERIFIER_ATTRS.contains(&name.as_str()) {
                 continue;
             }
@@ -1804,9 +1984,9 @@ impl FileAuditor<'_> {
         if !verifier_names.iter().any(|name| name == "opaque") {
             return;
         }
-        if let Some(val) = block_bare_bool_literal(block) {
+        if let Some(val) = block_const_bool(block) {
             self.push(format!(
-                "forbidden `#[verifier::opaque]` spec function `{symbol}` with bare boolean constant body `{val}` (disguised `uninterp` stub; use canonical `uninterp spec fn` in TCB_MANIFEST or provide a real body)"
+                "forbidden `#[verifier::opaque]` spec function `{symbol}` with constant boolean body `{val}` (disguised `uninterp` stub; use canonical `uninterp spec fn` in TCB_MANIFEST or provide a real body)"
             ));
         }
     }
@@ -3073,58 +3253,244 @@ fn peel_expr_parens(mut expr: &Expr) -> &Expr {
     }
 }
 
-/// Return `Some(val)` when `expr` reduces purely to a bare boolean literal
-/// (`true` or `false`) after peeling parentheses, macro groups, single-expression
-/// unlabeled blocks, and explicit `return` wrappers.
-fn expr_bare_bool_literal(mut expr: &Expr) -> Option<bool> {
-    loop {
-        match expr {
-            Expr::Paren(paren) => expr = &paren.expr,
-            Expr::Group(group) => expr = &group.expr,
-            Expr::Block(expr_block) => {
-                if expr_block.label.is_none() && expr_block.block.stmts.len() == 1 {
-                    match &expr_block.block.stmts[0] {
-                        Stmt::Expr(inner, None) => {
-                            expr = inner;
-                            continue;
-                        }
-                        Stmt::Expr(Expr::Return(ret), _) => {
-                            if let Some(inner) = ret.expr.as_deref() {
-                                expr = inner;
-                                continue;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                return None;
+/// Remove any identifiers bound by `pat` from `env` so local shadowing inside
+/// `let` bindings or `match` arms never mis-resolves an outer constant bool.
+fn remove_pat_bindings(pat: &Pat, env: &mut BTreeMap<String, bool>) {
+    match pat {
+        Pat::Ident(pat_ident) => {
+            env.remove(&ident_name(&pat_ident.ident));
+            if let Some((_, subpat)) = &pat_ident.subpat {
+                remove_pat_bindings(subpat, env);
             }
-            Expr::Return(ret) => {
-                expr = ret.expr.as_deref()?;
-            }
-            Expr::Lit(ExprLit {
-                lit: Lit::Bool(lit_bool),
-                ..
-            }) => return Some(lit_bool.value),
-            _ => return None,
         }
+        Pat::Tuple(pat_tuple) => {
+            for elem in &pat_tuple.elems {
+                remove_pat_bindings(elem, env);
+            }
+        }
+        Pat::TupleStruct(pat_ts) => {
+            for elem in &pat_ts.elems {
+                remove_pat_bindings(elem, env);
+            }
+        }
+        Pat::Struct(pat_struct) => {
+            for field in &pat_struct.fields {
+                remove_pat_bindings(&field.pat, env);
+            }
+        }
+        Pat::Slice(pat_slice) => {
+            for elem in &pat_slice.elems {
+                remove_pat_bindings(elem, env);
+            }
+        }
+        Pat::Or(pat_or) => {
+            for case in &pat_or.cases {
+                remove_pat_bindings(case, env);
+            }
+        }
+        Pat::Reference(pat_ref) => remove_pat_bindings(&pat_ref.pat, env),
+        Pat::Paren(pat_paren) => remove_pat_bindings(&pat_paren.pat, env),
+        Pat::Type(pat_type) => remove_pat_bindings(&pat_type.pat, env),
+        Pat::Wild(_) | Pat::Lit(_) | Pat::Path(_) | Pat::Range(_) | Pat::Rest(_) => {}
+        _ => env.clear(),
     }
 }
 
-/// Return `Some(val)` when `block` consists solely of a bare boolean literal
-/// expression (`true` or `false`), used to ban disguised `uninterp` stubs on
-/// `#[verifier::opaque]` spec functions.
-fn block_bare_bool_literal(block: &Block) -> Option<bool> {
-    if block.stmts.len() == 1 {
-        match &block.stmts[0] {
-            Stmt::Expr(expr, None) => return expr_bare_bool_literal(expr),
-            Stmt::Expr(Expr::Return(ret), _) => {
-                return ret.expr.as_deref().and_then(expr_bare_bool_literal);
+/// Return `Some(val)` when `expr` reduces to a constant boolean under `env`,
+/// peeling parentheses, macro groups, casts, nested blocks, explicit `return`,
+/// unary `!`, constant boolean binary ops (`&&`, `||`, `&`, `|`, `^`, `==`,
+/// `!=`, `==>`, `<==`, `<==>`, `===`, `!==`), Verus `&&&`/`|||` chains, and
+/// agreeing `if`/`match` branches.
+fn expr_const_bool(expr: &Expr, env: &BTreeMap<String, bool>) -> Option<bool> {
+    match expr {
+        Expr::Paren(paren) => expr_const_bool(&paren.expr, env),
+        Expr::Group(group) => expr_const_bool(&group.expr, env),
+        Expr::Cast(cast) => expr_const_bool(&cast.expr, env),
+        Expr::Block(expr_block) => {
+            if expr_block.label.is_none() {
+                block_const_bool_with_env(&expr_block.block, env)
+            } else {
+                None
             }
-            _ => {}
+        }
+        Expr::Return(ret) => ret.expr.as_deref().and_then(|e| expr_const_bool(e, env)),
+        Expr::Lit(ExprLit {
+            lit: Lit::Bool(lit_bool),
+            ..
+        }) => Some(lit_bool.value),
+        Expr::Path(expr_path)
+            if expr_path.qself.is_none() && expr_path.path.segments.len() == 1 =>
+        {
+            env.get(&ident_name(&expr_path.path.segments[0].ident))
+                .copied()
+        }
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
+            expr_const_bool(&unary.expr, env).map(|val| !val)
+        }
+        Expr::Binary(bin) => {
+            let lhs = expr_const_bool(&bin.left, env);
+            let rhs = expr_const_bool(&bin.right, env);
+            match bin.op {
+                BinOp::And(_) | BinOp::BitAnd(_) => match (lhs, rhs) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                },
+                BinOp::Or(_) | BinOp::BitOr(_) => match (lhs, rhs) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (Some(false), Some(false)) => Some(false),
+                    _ => None,
+                },
+                BinOp::BitXor(_) | BinOp::Ne(_) | BinOp::BigNe(_) => match (lhs, rhs) {
+                    (Some(a), Some(b)) => Some(a != b),
+                    _ => None,
+                },
+                BinOp::Eq(_) | BinOp::Equiv(_) | BinOp::BigEq(_) => match (lhs, rhs) {
+                    (Some(a), Some(b)) => Some(a == b),
+                    _ => None,
+                },
+                BinOp::Imply(_) => match (lhs, rhs) {
+                    (Some(false), _) | (_, Some(true)) => Some(true),
+                    (Some(true), Some(false)) => Some(false),
+                    _ => None,
+                },
+                BinOp::Exply(_) => match (lhs, rhs) {
+                    (Some(true), _) | (_, Some(false)) => Some(true),
+                    (Some(false), Some(true)) => Some(false),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        Expr::BigAnd(big_and) => {
+            let mut all_true = !big_and.exprs.is_empty();
+            for clause in &big_and.exprs {
+                match expr_const_bool(&clause.expr, env) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => all_true = false,
+                }
+            }
+            all_true.then_some(true)
+        }
+        Expr::BigOr(big_or) => {
+            let mut all_false = !big_or.exprs.is_empty();
+            for clause in &big_or.exprs {
+                match expr_const_bool(&clause.expr, env) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => all_false = false,
+                }
+            }
+            all_false.then_some(false)
+        }
+        Expr::If(expr_if) => {
+            if let Some(cond) = expr_const_bool(&expr_if.cond, env) {
+                if cond {
+                    block_const_bool_with_env(&expr_if.then_branch, env)
+                } else {
+                    expr_if
+                        .else_branch
+                        .as_ref()
+                        .and_then(|(_, else_expr)| expr_const_bool(else_expr, env))
+                }
+            } else {
+                let then_val = block_const_bool_with_env(&expr_if.then_branch, env)?;
+                let else_val = expr_if
+                    .else_branch
+                    .as_ref()
+                    .and_then(|(_, else_expr)| expr_const_bool(else_expr, env))?;
+                (then_val == else_val).then_some(then_val)
+            }
+        }
+        Expr::Match(expr_match) => {
+            if expr_match.arms.is_empty() {
+                return None;
+            }
+            let mut expected: Option<bool> = None;
+            for arm in &expr_match.arms {
+                let mut arm_env = env.clone();
+                remove_pat_bindings(&arm.pat, &mut arm_env);
+                if let Some((_, guard)) = &arm.guard {
+                    if expr_const_bool(guard, &arm_env) == Some(false) {
+                        continue;
+                    }
+                }
+                let val = expr_const_bool(&arm.body, &arm_env)?;
+                match expected {
+                    None => expected = Some(val),
+                    Some(prev) if prev == val => {}
+                    Some(_) => return None,
+                }
+            }
+            expected
+        }
+        _ => None,
+    }
+}
+
+/// Evaluate whether `block` unconditionally reduces to a constant boolean value
+/// under `outer_env`, peeling arbitrary leading `let`/`const`/discarded
+/// statements and handling early top-level `return` expressions.
+fn block_const_bool_with_env(block: &Block, outer_env: &BTreeMap<String, bool>) -> Option<bool> {
+    let mut local_env = outer_env.clone();
+    let last_idx = block.stmts.len().checked_sub(1)?;
+    for (idx, stmt) in block.stmts.iter().enumerate() {
+        match stmt {
+            Stmt::Local(local) => {
+                let init_val = local.init.as_ref().and_then(|init| {
+                    if init.diverge.is_none() {
+                        expr_const_bool(&init.expr, &local_env)
+                    } else {
+                        None
+                    }
+                });
+                if let Pat::Ident(pat_ident) = &local.pat {
+                    if pat_ident.subpat.is_none() {
+                        let name = ident_name(&pat_ident.ident);
+                        if let Some(val) = init_val {
+                            local_env.insert(name, val);
+                        } else {
+                            local_env.remove(&name);
+                        }
+                        continue;
+                    }
+                }
+                remove_pat_bindings(&local.pat, &mut local_env);
+            }
+            Stmt::Item(Item::Const(item_const)) => {
+                let name = ident_name(&item_const.ident);
+                if let Some(val) = item_const
+                    .expr
+                    .as_deref()
+                    .and_then(|e| expr_const_bool(e, &local_env))
+                {
+                    local_env.insert(name, val);
+                } else {
+                    local_env.remove(&name);
+                }
+            }
+            Stmt::Expr(Expr::Return(ret), _) => {
+                return ret
+                    .expr
+                    .as_deref()
+                    .and_then(|e| expr_const_bool(e, &local_env));
+            }
+            Stmt::Expr(expr, None) if idx == last_idx => {
+                return expr_const_bool(expr, &local_env);
+            }
+            Stmt::Expr(_, Some(_)) | Stmt::Item(_) => {}
+            _ => return None,
         }
     }
     None
+}
+
+/// Return `Some(val)` when `block` unconditionally evaluates to a constant
+/// boolean (`true` or `false`), used alongside `OPAQUE_SPEC_MANIFEST` to ban
+/// disguised `uninterp` stubs on `#[verifier::opaque]` spec functions.
+fn block_const_bool(block: &Block) -> Option<bool> {
+    block_const_bool_with_env(block, &BTreeMap::new())
 }
 
 fn impl_self_type_name(ty: &verus_syn::Type) -> String {
@@ -4082,13 +4448,15 @@ fn extract_architecture_rust_blocks(markdown: &str) -> Vec<ArchRustBlock> {
 mod tests {
     use super::{
         ACTIVE_ARCH_SECTIONS, ARCH_BLOCKS_MIN_VERIFIED_BODIES, ArchRustBlock, DEFAULT_VERIFY_JOBS,
-        TCB_MANIFEST, TcbSite, VERIFY_PROFILES, VerifyJob, audit_architecture_blocks,
-        audit_repository, audit_source_file, build_verify_jobs, check_no_auto_triggers,
+        OPAQUE_SPEC_MANIFEST, OpaqueSpecSite, TCB_MANIFEST, TcbSite, VERIFY_PROFILES, VerifyJob,
+        audit_architecture_blocks, audit_repository, audit_source_file,
+        audit_source_file_with_ledgers, build_verify_jobs, check_no_auto_triggers,
         check_verified_project_bodies, collect_rs_files, ensure_unique_target_dirs,
         extract_architecture_rust_blocks, file_module_path, format_env_override_warnings,
-        has_verified_project_body, markdown_mentions_symbol, reconcile_tcb_ledger,
-        resolve_allow_missing_downstream, resolve_crate_path, resolve_min_bodies_override,
-        resolve_verify_jobs, sanitize_profile_label, slice_tcb_inventory_section,
+        has_verified_project_body, markdown_mentions_symbol, reconcile_opaque_spec_ledger,
+        reconcile_tcb_ledger, resolve_allow_missing_downstream, resolve_crate_path,
+        resolve_min_bodies_override, resolve_verify_jobs, sanitize_profile_label,
+        slice_opaque_spec_inventory_section, slice_tcb_inventory_section,
         validate_verus_job_output, verus_dir_name,
     };
     use std::collections::BTreeSet;
@@ -6533,37 +6901,107 @@ verus! {
             (
                 "algebra/schema.rs",
                 "verus! {\n#[verifier::opaque]\npub closed spec fn fake(_p: Seq<char>, _i: Seq<char>) -> bool {\n    false\n}\n}\n",
-                "bare boolean constant body `false`",
+                "constant boolean body `false`",
             ),
             (
                 "algebra/schema.rs",
                 "verus! {\n#[verifier::opaque]\npub open spec fn fake_true(x: int) -> bool {\n    true\n}\n}\n",
-                "bare boolean constant body `true`",
+                "constant boolean body `true`",
             ),
             (
                 "algebra/schema.rs",
                 "verus! {\n#[verifier::opaque]\npub closed spec fn fake_paren(x: int) -> bool {\n    ({ (false) })\n}\n}\n",
-                "bare boolean constant body `false`",
+                "constant boolean body `false`",
             ),
             (
                 "algebra/schema.rs",
                 "verus! {\n#[cfg_attr(verus_only, verifier::opaque)]\npub closed spec fn fake_cfg_attr(x: int) -> bool {\n    false\n}\n}\n",
-                "bare boolean constant body `false`",
+                "constant boolean body `false`",
             ),
             (
                 "algebra/schema.rs",
                 "verus! {\nstruct S;\nimpl S {\n    #[verifier::opaque]\n    pub closed spec fn fake_impl(self) -> bool { false }\n}\n}\n",
-                "bare boolean constant body `false`",
+                "constant boolean body `false`",
             ),
             (
                 "algebra/schema.rs",
                 "verus! {\ntrait T {\n    #[verifier::opaque]\n    open spec fn fake_trait(self) -> bool { true }\n}\n}\n",
-                "bare boolean constant body `true`",
+                "constant boolean body `true`",
             ),
             (
                 "algebra/schema.rs",
                 "verus! {\n#[verifier::opaque]\npub closed spec fn fake_return(x: int) -> bool {\n    return false;\n}\n}\n",
-                "bare boolean constant body `false`",
+                "constant boolean body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_nested_return(x: int) -> bool {\n    { { return false; } }\n}\n}\n",
+                "constant boolean body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_multi_stmt(x: int) -> bool {\n    let hidden = 0int;\n    true\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_let_alias(x: int) -> bool {\n    let b = !false;\n    b\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_local_const(x: int) -> bool {\n    const TRIVIAL: bool = false;\n    TRIVIAL as bool\n}\n}\n",
+                "constant boolean body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_not_false(x: int) -> bool {\n    !false\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_and_and(x: int) -> bool {\n    true && true\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_bitand(x: int) -> bool {\n    true & true\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_absorbing_or(c: bool) -> bool {\n    c || true\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_absorbing_and(c: bool) -> bool {\n    c && false\n}\n}\n",
+                "constant boolean body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_imply(c: bool) -> bool {\n    false ==> c\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_big_and(x: int) -> bool {\n    &&& true\n    &&& !false\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_big_or(c: bool) -> bool {\n    ||| c\n    ||| true\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_if_agree(c: bool) -> bool {\n    if c { true } else { true }\n}\n}\n",
+                "constant boolean body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_match_agree(x: int) -> bool {\n    match x { 0 => false, _ => !true }\n}\n}\n",
+                "constant boolean body `false`",
             ),
             (
                 "algebra/schema.rs",
@@ -6609,30 +7047,159 @@ verus! {
             )],
         );
 
-        // Legitimate `#[verifier::opaque]` spec functions with real bodies remain allowed.
+        // Legitimate `#[verifier::opaque]` spec functions with genuinely non-constant bodies pass
+        // the constant-stub check (and are still captured for OPAQUE_SPEC_MANIFEST reconciliation).
         let allowed = r#"
 verus! {
 #[verifier::opaque]
 pub open spec fn real_predicate(x: int) -> bool {
-    x > 0
+    let b = true;
+    let b = x > 0;
+    b
 }
 
-struct S;
-impl S {
+enum E { A, B }
+impl E {
     #[verifier::opaque]
     pub open spec fn is_canonical(self) -> bool {
         match self {
-            _ => true,
+            E::A => true,
+            E::B => false,
         }
     }
 }
 }
 "#;
         let mut violations = Vec::new();
-        audit_source_file("algebra/schema.rs", allowed, true, &mut violations, None);
+        let mut live_opaque = Vec::new();
+        audit_source_file_with_ledgers(
+            "algebra/schema.rs",
+            allowed,
+            true,
+            &mut violations,
+            None,
+            Some(&mut live_opaque),
+        );
         assert!(
             violations.is_empty(),
-            "legitimate opaque spec fns must pass, got: {violations:?}"
+            "legitimate opaque spec fns must pass constant-stub check, got: {violations:?}"
         );
+        assert_eq!(
+            live_opaque,
+            vec![
+                OpaqueSpecSite::new("algebra/schema.rs", "real_predicate"),
+                OpaqueSpecSite::new("algebra/schema.rs", "E::is_canonical"),
+            ],
+        );
+    }
+
+    #[test]
+    fn opaque_spec_ledger_reconciles_1_to_1_and_forbids_unlisted_sites() {
+        let doc_ok = "\
+## 3b. Audited Opaque Specification Functions
+
+- `algebra/schema.rs`: `SpecSchema::is_canonical`
+- `kernel/carriers.rs`: `btree_map_model`
+";
+        let manifest = &[
+            ("algebra/schema.rs", "SpecSchema::is_canonical"),
+            ("kernel/carriers.rs", "btree_map_model"),
+        ];
+        let live_ok = vec![
+            OpaqueSpecSite::new("algebra/schema.rs", "SpecSchema::is_canonical"),
+            OpaqueSpecSite::new("kernel/carriers.rs", "btree_map_model"),
+        ];
+        let mut violations = Vec::new();
+        reconcile_opaque_spec_ledger(&live_ok, manifest, doc_ok, &mut violations);
+        assert!(
+            violations.is_empty(),
+            "exact 1:1 opaque ledger must pass, got: {violations:?}"
+        );
+
+        // Unlisted live opaque site fails reconciliation.
+        let mut live_extra = live_ok.clone();
+        live_extra.push(OpaqueSpecSite::new("algebra/schema.rs", "unlisted_opaque"));
+        let mut extra_violations = Vec::new();
+        reconcile_opaque_spec_ledger(&live_extra, manifest, doc_ok, &mut extra_violations);
+        assert!(
+            extra_violations
+                .iter()
+                .any(|v| v.contains("unlisted `#[verifier::opaque]` site `unlisted_opaque`")),
+            "expected unlisted opaque violation, got: {extra_violations:?}"
+        );
+
+        // Stale manifest entry fails reconciliation.
+        let mut stale_violations = Vec::new();
+        reconcile_opaque_spec_ledger(&live_ok[..1], manifest, doc_ok, &mut stale_violations);
+        assert!(
+            stale_violations
+                .iter()
+                .any(|v| v.contains("stale/missing `OPAQUE_SPEC_MANIFEST` entry `btree_map_model`")),
+            "expected stale opaque violation, got: {stale_violations:?}"
+        );
+
+        // Duplicate live opaque site fails reconciliation.
+        let mut live_dup = live_ok.clone();
+        live_dup.push(OpaqueSpecSite::new("kernel/carriers.rs", "btree_map_model"));
+        let mut dup_violations = Vec::new();
+        reconcile_opaque_spec_ledger(&live_dup, manifest, doc_ok, &mut dup_violations);
+        assert!(
+            dup_violations
+                .iter()
+                .any(|v| v.contains("duplicate live `#[verifier::opaque]` site `btree_map_model`")),
+            "expected duplicate opaque violation, got: {dup_violations:?}"
+        );
+
+        // Missing docs section heading fails closed.
+        let doc_no_heading = "## 3. Trusted Computing Base (TCB) Inventory\n- `kernel/carriers.rs`: `btree_map_model`\n";
+        assert!(slice_opaque_spec_inventory_section(doc_no_heading).is_err());
+        let mut doc_violations = Vec::new();
+        reconcile_opaque_spec_ledger(&live_ok, manifest, doc_no_heading, &mut doc_violations);
+        assert!(
+            doc_violations
+                .iter()
+                .any(|v| v.contains("missing required level-2")),
+            "expected missing section violation, got: {doc_violations:?}"
+        );
+
+        // Missing symbol mention in docs fails closed.
+        let doc_missing_sym = "## 3b. Audited Opaque Specification Functions\n- `algebra/schema.rs`: `SpecSchema::is_canonical`\n";
+        let mut sym_violations = Vec::new();
+        reconcile_opaque_spec_ledger(&live_ok, manifest, doc_missing_sym, &mut sym_violations);
+        assert!(
+            sym_violations.iter().any(|v| {
+                v.contains("missing file-scoped opaque spec inventory mention for `btree_map_model`")
+            }),
+            "expected missing doc mention violation, got: {sym_violations:?}"
+        );
+
+        // Any `#[verifier::opaque]` outside `crates/vs-core/src` (`src/`, `tests/verus_downstream/src`,
+        // `docs/ARCHITECTURE.md`) is rejected immediately.
+        for outside_path in [
+            "src/lib.rs",
+            "tests/verus_downstream/src/lib.rs",
+            "docs/ARCHITECTURE.md#ARC-L0-01[0]",
+        ] {
+            let mut out_violations = Vec::new();
+            audit_source_file(
+                outside_path,
+                "verus! {\n#[verifier::opaque]\npub open spec fn sneak(x: int) -> bool { x > 0 }\n}\n",
+                false,
+                &mut out_violations,
+                None,
+            );
+            assert!(
+                out_violations.iter().any(|v| {
+                    v.contains("forbidden unlisted `#[verifier::opaque]` site `sneak` outside `crates/vs-core/src`")
+                }),
+                "{outside_path} must reject opaque spec fn outside vs-core/src, got: {out_violations:?}"
+            );
+        }
+
+        // Manifest is strictly sorted & non-empty.
+        assert!(!OPAQUE_SPEC_MANIFEST.is_empty());
+        for w in OPAQUE_SPEC_MANIFEST.windows(2) {
+            assert!(w[0] < w[1], "OPAQUE_SPEC_MANIFEST must be strictly sorted");
+        }
     }
 }

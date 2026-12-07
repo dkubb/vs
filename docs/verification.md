@@ -33,7 +33,13 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   nesting), enforces the mechanical **1:1 TCB ledger cardinality
   reconciliation** across all **135** live Verus TCB sites in
   `crates/vs-core/src` against `TCB_MANIFEST` and file-scoped backticked code
-  spans in this document's TCB inventory section, and then executes all **13**
+  spans in this document's TCB inventory section, enforces the separate
+  mechanical **1:1 `OPAQUE_SPEC_MANIFEST` bijection** across all **11** audited
+  `#[verifier::opaque]` specification functions in `crates/vs-core/src`
+  (reconciled against Section 3b below while forbidding unlisted
+  `#[verifier::opaque]` sites anywhere in `crates/`, `src/`,
+  `tests/verus_downstream/src`, or `docs/ARCHITECTURE.md`), and then executes
+  all **13**
   isolated Verus jobs concurrently across a bounded worker pool (default `4`
   workers, configurable via `VS_VERIFY_JOBS`, clamped to `1..=jobs`): all 10
   `vs-core` feature profiles (`default`, `hex`, `serde`, `proptest`, `url`,
@@ -94,10 +100,15 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `Publish::Uninterp` or `FnMode::ProofAxiom`) both outside and inside TCB
   modules so every uninterpreted spec function must use canonical
   `uninterp spec fn` and pass 1:1 `TCB_MANIFEST` accounting (while continuing
-  to allow bodyless `TraitItem::Fn` declarations); forbids disguised `uninterp`
-  stubs (`#[verifier::opaque]` spec functions whose body reduces to a bare
-  boolean constant literal `true` or `false`, across free, `impl`, and trait
-  default methods); parses `#[cfg_attr(...)]`
+  to allow bodyless `TraitItem::Fn` declarations); enforces a 1:1
+  `OPAQUE_SPEC_MANIFEST` ledger over every `#[verifier::opaque]` item across
+  the workspace (keeping sound `opaque` spec functions separate from unsound
+  `TCB_MANIFEST`) AND forbids disguised `uninterp` stubs (`#[verifier::opaque]`
+  spec functions whose body reduces to a constant boolean `true` or `false`
+  after peeling leading `let`/`const`/discarded statements, blocks, casts,
+  `return`, unary `!`, constant boolean binary/Verus `&&&`/`|||` ops, and
+  agreeing `if`/`match` branches, across free, `impl`, and trait default
+  methods); parses `#[cfg_attr(...)]`
   fail-closed (supporting Rust 1.88+ `cfg_boolean_literals` such as `true`,
   `not(false)`, `all(...)`, and `any(...)`, recursively descending into nested
   `cfg_attr(...)`, and emitting an explicit hygiene violation on any
@@ -130,10 +141,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned inside
   a backticked code span scoped to its owning file in `docs/verification.md`'s
   TCB inventory section.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **50/50**
+- **Verify-gate negative controls (`just verify-gate`):** runs all **52/52**
   control tests in `tests/verify_gate.rs` via `cargo nextest` (triggered in
   `.github/workflows/ci.yml` on `push` to `main` and on `pull_request` in the
-  pinned `ubuntu-24.04` `verify-gate` job alongside all **35/35**
+  pinned `ubuntu-24.04` `verify-gate` job alongside all **36/36**
   `rust-script --test scripts/verify` unit tests), covering AST hygiene
   rejections (including `assume(false)` inside TCB files, unlisted
   `#[verifier::external_body]` inside TCB files, `macro_rules!` hiding
@@ -147,8 +158,9 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   macro entrypoints such as `verus_keep_ghost!`, two-step `vstd::prelude` alias
   smuggling, `extern crate vstd as v`, `Item::Verbatim` braced leading-`::`
   `use` group bypasses, legacy bodyless free and impl `spec fn` declarations
-  without `uninterp`, `#[verifier::opaque]` constant-boolean disguised
-  `uninterp` stubs, `Refined::from_proven` inside `boundary/`, and
+  without `uninterp`, unlisted `#[verifier::opaque]` spec functions and
+  multi-statement/constant-boolean disguised `uninterp` stubs,
+  `Refined::from_proven` inside `boundary/`, and
   unauthorized `#[coverage(off)]`), fail-closed missing
   `tests/verus_downstream`, under-floor verified body counts, Verus
   `automatically chose triggers` diagnostics (`DOG-05`), `admit()` inside
@@ -1239,8 +1251,8 @@ backticked code span in this section:
      re-exports); detailed in **Unicode TCB** below.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
-   covered by `rust-script --test` (`35/35`) and `tests/verify_gate.rs`
-   (`50/50`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
+   covered by `rust-script --test` (`36/36`) and `tests/verify_gate.rs`
+   (`52/52`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
    bash + POSIX `awk` 4-axis branch-coverage wrapper invoked by `just coverage`,
    `scripts/hooks/pre-push`, and `ci.yml`; `scripts/verus-mutants-oracle` is a
    pure-bash zero-compile Verus oracle wrapper invoked by `cargo-verus-mutants`.
@@ -1396,6 +1408,32 @@ Layer 4 (`unicode-general-category = 1.1.0`, Unicode 16.0.0, `#![no_std]`):
   without `TooManyGlobalRejects` while still converging every sample on
   `Refined::try_new`. Zero new `trusted_std.rs` bridges and zero new
   `#[coverage(off)]` annotations.
+
+## 3b. Audited Opaque Specification Functions
+
+Sound `#[verifier::opaque]` specification functions do **not** weaken soundness
+(their bodies remain real, checkable Verus definitions revealed explicitly via
+`reveal(...)`), so they are tracked separately from the **135** unsound TCB
+sites in Section 3. To prevent disguised `uninterp` stubs (multi-statement,
+tautological, const-path, or transitive constant bodies) from entering the
+codebase unlisted, `scripts/verify` reconciles all **11** live
+`#[verifier::opaque]` specification functions in `crates/vs-core/src` 1:1
+against `OPAQUE_SPEC_MANIFEST` and this section, forbids `#[verifier::opaque]`
+outside `crates/vs-core/src` (`src/`, other `crates/`,
+`tests/verus_downstream/src`, and `docs/ARCHITECTURE.md`), and additionally bans
+constant-boolean bodies even on manifest-listed functions:
+
+- `crates/vs-core/src/kernel/carriers.rs` (1): `btree_map_model` (controls Z3
+  quantifier/map-comprehension fuel over `BTreeMap<K, V>` domain projections).
+- `crates/vs-core/src/algebra/schema.rs` (6): `spec_decimal_interval_intersect`,
+  `SpecSchema::is_canonical`, `spec_schemas_incompatible`,
+  `spec_branch_models_canonical`, `spec_fuse_str_schemas`, and
+  `spec_charset_is_ascii` (bound recursive SMT unfolding and trigger expansion
+  across canonical schema normalization and fusion proofs).
+- `crates/vs-core/src/boundary/proptest.rs` (4):
+  `spec_tail_widths_reachable_formula`, `spec_peel_width_count`,
+  `spec_decompose_tail_widths_acc`, and `spec_peel_precond` (isolate non-linear
+  UTF-8 Diophantine width-decomposition formulas from surrounding Z3 queries).
 
 ## 4. Non-Goals Disposition (`VS-NG-01`..`VS-NG-07`)
 

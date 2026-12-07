@@ -248,11 +248,18 @@ impl VerifyGateFixture {
                 fs::remove_dir_all(&extra).expect("remove extra source dir from sentinel fixture");
             }
         }
+        let sentinel_kernel = repo.join("crates/vs-core/src/kernel");
+        fs::create_dir_all(&sentinel_kernel).expect("create sentinel kernel dir");
+        fs::write(
+            sentinel_kernel.join("carriers.rs"),
+            "use vstd::prelude::*;\nverus! {\n#[verifier::opaque]\npub open spec fn btree_map_model(x: int) -> int { x }\n}\n",
+        )
+        .expect("write sentinel kernel/carriers.rs");
         let sentinel_algebra = repo.join("crates/vs-core/src/algebra");
         fs::create_dir_all(&sentinel_algebra).expect("create sentinel algebra dir");
         fs::write(
             sentinel_algebra.join("schema.rs"),
-            "use vstd::prelude::*;\nverus! {\npub uninterp spec fn spec_regex_denotes(pattern: Seq<char>, input: Seq<char>) -> bool;\n}\n",
+            "use vstd::prelude::*;\nverus! {\npub uninterp spec fn spec_regex_denotes(pattern: Seq<char>, input: Seq<char>) -> bool;\nstruct SpecSchema;\nimpl SpecSchema {\n    #[verifier::opaque]\n    pub open spec fn is_canonical(self, x: int) -> bool { x > 0 }\n}\n#[verifier::opaque]\npub open spec fn spec_branch_models_canonical(x: int) -> bool { x > 0 }\n#[verifier::opaque]\npub open spec fn spec_charset_is_ascii(x: int) -> bool { x > 0 }\n#[verifier::opaque]\npub open spec fn spec_decimal_interval_intersect(x: int) -> int { x }\n#[verifier::opaque]\npub open spec fn spec_fuse_str_schemas(x: int) -> int { x }\n#[verifier::opaque]\npub open spec fn spec_schemas_incompatible(x: int) -> bool { x > 0 }\n}\n",
         )
         .expect("write sentinel algebra/schema.rs");
         Self {
@@ -444,7 +451,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (33 tests)
+// VerifyGate controls (35 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -962,8 +969,55 @@ pub closed spec fn fake(_pattern: Seq<char>, _input: Seq<char>) -> bool {
     let result = fixture.verify();
     result.assert_failure("scripts/verify on #[verifier::opaque] constant-bool stub");
     result.assert_stderr_contains(
-        "lib.rs: forbidden `#[verifier::opaque]` spec function `fake` with bare boolean constant body `false`",
+        "lib.rs: forbidden `#[verifier::opaque]` spec function `fake` with constant boolean body `false`",
     );
+    result.assert_stderr_contains("lib.rs: unlisted `#[verifier::opaque]` site `fake`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_unlisted_multi_stmt_opaque_const_stub() {
+    let fixture = VerifyGateFixture::new();
+    let bad = replace_unique(
+        SENTINEL_LIB,
+        "} // verus!",
+        "/// Disguised multi-statement constant-bool `#[verifier::opaque]` stub.
+#[verifier::opaque]
+pub closed spec fn fake_multi(_x: int) -> bool {
+    let hidden = 0int;
+    true
+}
+
+} // verus!",
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on multi-stmt #[verifier::opaque] constant-bool stub");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden `#[verifier::opaque]` spec function `fake_multi` with constant boolean body `true`",
+    );
+    result.assert_stderr_contains("lib.rs: unlisted `#[verifier::opaque]` site `fake_multi`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_unlisted_non_constant_opaque_spec_fn() {
+    let fixture = VerifyGateFixture::new();
+    let bad = replace_unique(
+        SENTINEL_LIB,
+        "} // verus!",
+        "/// Unlisted non-constant `#[verifier::opaque]` spec function.
+#[verifier::opaque]
+pub open spec fn unlisted_real(x: int) -> bool {
+    x > 0
+}
+
+} // verus!",
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on unlisted non-constant #[verifier::opaque] spec fn");
+    result.assert_stderr_contains("lib.rs: unlisted `#[verifier::opaque]` site `unlisted_real`");
 }
 
 // ---------------------------------------------------------------------------
