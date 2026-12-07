@@ -1,7 +1,8 @@
-# vs development recipes.
-#
-# Each recipe runs one gate from the verify set used in `ci`. The
-# recipe set tracks `docs/ARCHITECTURE.md` §4 ("ARC-TC-01").
+# vs development recipes (3-tier verification cadence):
+#   - Fast dev loop: `fmt-check`, `verusfmt-check`, `lint`, `test`, `docs`.
+#   - PR / CI gates: `ci`, `verify-gate`, `coverage`.
+#   - Opt-in / scheduled deep gates: `mutants`, `verus-mutants`, `kani`, `fuzz`.
+# The CI and verification recipe set tracks `docs/ARCHITECTURE.md` §4 ("ARC-TC-01").
 
 # Default: list recipes.
 default:
@@ -137,13 +138,13 @@ doc-build:
     cargo doc --workspace --all-features --no-deps
 
 # 100% 4-axis branch coverage gate on the qualified >=1.99.1 nightly pin
-# (SPIKE-05: nightly-2026-09-03, offline).
-coverage:
+# (SPIKE-05: nightly-2026-09-03, offline by default; mechanically enforces
+# 0 missed branches via scripts/check-coverage).
+[positional-arguments]
+coverage *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    export RUSTUP_TOOLCHAIN="nightly-2026-09-03"
-    HOST="$(rustc -vV | sed -n 's/^host: //p')"
-    export PATH="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$HOST/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-    SYSROOT="$(rustc --print sysroot)"
-    LLVM_BIN="$SYSROOT/lib/rustlib/$HOST/bin"
-    LLVM_COV="$LLVM_BIN/llvm-cov" LLVM_PROFDATA="$LLVM_BIN/llvm-profdata" cargo coverage --offline
+    if [[ $# -eq 0 ]]; then
+        exec scripts/check-coverage --offline
+    fi
+    exec scripts/check-coverage "$@"

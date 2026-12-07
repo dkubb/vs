@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fail-closed 4-axis (regions, functions, lines, branches) 100.00% coverage gate.
+#
+# cargo-llvm-cov 0.8.7 enforces --fail-uncovered-{regions,functions,lines} 0
+# natively (configured in .cargo/config.toml), but has no
+# --fail-uncovered-branches flag: a branch regression exits 0 unless the TOTAL
+# summary row is mechanically checked.
+#
+# Usage:
+#   scripts/check-coverage [cargo-coverage-args...]
+#   scripts/check-coverage --check-summary < summary.txt
+
+COVERAGE_TOOLCHAIN="${VS_COVERAGE_TOOLCHAIN:-nightly-2026-09-03}"
+
+validate_summary() {
+    awk '
+        BEGIN {
+            esc = sprintf("%c", 27)
+            ansi_re = esc "\\[[0-9;]*[A-Za-z]"
+        }
+        function fail(msg) {
+            print "check-coverage: FAILED — " msg > "/dev/stderr"
+            failed = 1
+            exit 1
+        }
+        {
+            gsub(/\r/, "")
+            gsub(ansi_re, "")
+            if ($0 ~ /^[ \t]*Filename[ \t]/ && $0 ~ /Branches/ && $0 ~ /Missed[ \t]+Branches/) {
+                saw_header = 1
+            }
+            if ($1 == "TOTAL") {
+                total_count++
+                if (NF != 13) {
+                    fail("expected 13 columns in --branch TOTAL row, got " NF ": " $0)
+                }
+                regions = $2; missed_regions = $3; regions_pct = $4
+                functions = $5; missed_functions = $6; functions_pct = $7
+                lines = $8; missed_lines = $9; lines_pct = $10
+                branches = $11; missed_branches = $12; branches_pct = $13
+            }
+        }
+        END {
+            if (failed) {
+                exit 1
+            }
+            if (!saw_header) {
+                fail("missing llvm-cov --branch summary table header (Branches / Missed Branches)")
+            }
+            if (total_count == 0) {
+                fail("missing TOTAL coverage summary line")
+            }
+            if (total_count > 1) {
+                fail("expected exactly 1 TOTAL coverage summary line, found " total_count)
+            }
+            if (regions !~ /^[0-9]+$/ || missed_regions !~ /^[0-9]+$/ ||
+                functions !~ /^[0-9]+$/ || missed_functions !~ /^[0-9]+$/ ||
+                lines !~ /^[0-9]+$/ || missed_lines !~ /^[0-9]+$/ ||
+                branches !~ /^[0-9]+$/ || missed_branches !~ /^[0-9]+$/) {
+                fail("non-numeric count in TOTAL row (regions=" regions "/" missed_regions \
+                    ", functions=" functions "/" missed_functions \
+                    ", lines=" lines "/" missed_lines \
+                    ", branches=" branches "/" missed_branches ")")
+            }
+            if ((regions + 0) <= 0 || (functions + 0) <= 0 || (lines + 0) <= 0 || (branches + 0) <= 0) {
+                fail("vacuous zero-item coverage summary (regions=" regions \
+                    ", functions=" functions ", lines=" lines ", branches=" branches ")")
+            }
+            if (missed_regions != "0" || regions_pct != "100.00%") {
+                fail("region coverage below 100.00%: missed=" missed_regions " of " regions " (" regions_pct ")")
+            }
+            if (missed_functions != "0" || functions_pct != "100.00%") {
+                fail("function coverage below 100.00%: missed=" missed_functions " of " functions " (" functions_pct ")")
+            }
+            if (missed_lines != "0" || lines_pct != "100.00%") {
+                fail("line coverage below 100.00%: missed=" missed_lines " of " lines " (" lines_pct ")")
+            }
+            if (missed_branches != "0" || branches_pct != "100.00%") {
+                fail("branch coverage below 100.00%: missed=" missed_branches " of " branches " (" branches_pct ")")
+            }
+        }
+    '
+}
+
+if [[ "${1:-}" == "--check-summary" ]]; then
+    shift
+    if [[ $# -ne 0 ]]; then
+        echo "check-coverage: --check-summary takes no extra arguments" >&2
+        exit 2
+    fi
+    validate_summary
+    exit 0
+fi
+
+export RUSTUP_TOOLCHAIN="$COVERAGE_TOOLCHAIN"
+HOST="$(rustc -vV | sed -n 's/^host: //p')"
+if [[ -z "$HOST" ]]; then
+    echo "check-coverage: failed to determine rustc host triple" >&2
+    exit 1
+fi
+export PATH="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$HOST/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+SYSROOT="$(rustc --print sysroot)"
+LLVM_BIN="$SYSROOT/lib/rustlib/$HOST/bin"
+if [[ ! -x "$LLVM_BIN/llvm-cov" || ! -x "$LLVM_BIN/llvm-profdata" ]]; then
+    echo "check-coverage: missing llvm-cov/llvm-profdata in $LLVM_BIN (install llvm-tools-preview for $RUSTUP_TOOLCHAIN)" >&2
+    exit 1
+fi
+
+summary_file="$(mktemp "${TMPDIR:-/tmp}/vs-coverage-summary.XXXXXX")"
+trap 'rm -f "$summary_file"' EXIT
+
+LLVM_COV="$LLVM_BIN/llvm-cov" LLVM_PROFDATA="$LLVM_BIN/llvm-profdata" \
+    cargo coverage "$@" | tee "$summary_file"
+
+validate_summary < "$summary_file"

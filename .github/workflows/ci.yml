@@ -90,7 +90,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.8.7,cargo-nextest@0.9.122
       - name: Run coverage
-        run: cargo coverage
+        run: scripts/check-coverage
 
   msrv:
     runs-on: ubuntu-24.04

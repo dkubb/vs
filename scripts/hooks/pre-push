@@ -11,7 +11,6 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 DEFAULT_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-COVERAGE_TOOLCHAIN="nightly-2026-09-03"
 
 echo "pre-push: building default-features tests (feature-gate gate)..." >&2
 if ! RUSTUP_TOOLCHAIN="$DEFAULT_TOOLCHAIN" cargo test -p vs-core --no-run --offline >/tmp/vs-prepush-default-build.log 2>&1; then
@@ -22,15 +21,8 @@ if ! RUSTUP_TOOLCHAIN="$DEFAULT_TOOLCHAIN" cargo test -p vs-core --no-run --offl
 fi
 echo "pre-push: default-features test build passed." >&2
 
-export RUSTUP_TOOLCHAIN="$COVERAGE_TOOLCHAIN"
-HOST="$(rustc -vV | sed -n 's/^host: //p')"
-export PATH="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$COVERAGE_TOOLCHAIN-$HOST/bin:${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-SYSROOT="$(rustc --print sysroot)"
-LLVM_BIN="$SYSROOT/lib/rustlib/$HOST/bin"
-
-echo "pre-push: running cargo coverage (100% gate)..." >&2
-if ! LLVM_COV="$LLVM_BIN/llvm-cov" LLVM_PROFDATA="$LLVM_BIN/llvm-profdata" \
-      cargo coverage --offline >/tmp/vs-prepush-coverage.log 2>&1; then
+echo "pre-push: running 100% 4-axis coverage gate (scripts/check-coverage)..." >&2
+if ! scripts/check-coverage --offline >/tmp/vs-prepush-coverage.log 2>&1; then
     echo "pre-push: coverage gate FAILED — see /tmp/vs-prepush-coverage.log" >&2
     tail -20 /tmp/vs-prepush-coverage.log >&2
     echo "pre-push: push aborted. Add tests to restore 100% coverage." >&2

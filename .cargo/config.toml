@@ -1,5 +1,8 @@
 [alias]
 clippy-all = ["clippy", "--all-features", "--all-targets", "--tests", "--workspace"]
+# Note: cargo-llvm-cov 0.8.7 has no --fail-uncovered-branches flag, so
+# scripts/check-coverage (invoked by `just coverage`, pre-push, and ci.yml)
+# mechanically enforces 0 missed branches (100.00%) fail-closed on the TOTAL row.
 coverage = [
   "llvm-cov",
   "nextest",

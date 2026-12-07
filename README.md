@@ -18,12 +18,16 @@ case" or trusts and panics at runtime:
 ```rust
 fn apply_discount(percent: u8, price: u64) -> u64 {
     assert!(percent <= 100, "invalid percent");
-    price - (price * u64::from(percent) / 100)
+    let discount = u64::try_from(u128::from(price) * u128::from(percent) / 100)
+        .unwrap_or(price);
+    price - discount
 }
+
+assert_eq!(apply_discount(15, 100), 85);
 ```
 
-With `vs`, the boundary narrows the raw value once, and downstream code is
-total:
+With `vs`, the boundary narrows the raw value once, and downstream code uses
+the refined value without re-validating:
 
 ```rust
 use vs::Refined;
@@ -32,13 +36,26 @@ use vs::primitive::Within;
 type Percent = Refined<u8, Within<0, 100>>;
 
 fn apply_discount(percent: Percent, price: u64) -> u64 {
-    let p = u64::from(*percent.as_inner());
-    price - (price * p / 100)
+    let p = u128::from(*percent.as_inner());
+    let discount = u64::try_from(u128::from(price) * p / 100)
+        .unwrap_or(price);
+    price - discount
 }
 
 let p: Percent = Refined::try_new(15_u8).unwrap();
 assert_eq!(apply_discount(p, 100), 85);
+assert_eq!(apply_discount(p, u64::MAX), 15_679_732_462_653_118_873);
 ```
+
+**Dual-mode caveat (plain `rustc` vs. Verus):** Under plain `cargo` without
+Verus, `Refined::try_new` still enforces every built-in rule at construction,
+but Verus proof obligations are not checked: listing a reachable error variant
+in a `refinement!` `unreachable` arm still compiles under plain `rustc` and
+panics at runtime via `unwrap_proved_some` if reached, and hand-written
+`Rule` / `Check` contracts are unchecked without Verus. Plain-`rustc` consumers
+should map every error variant explicitly (omitting `unreachable` arms) or
+verify their crate with `cargo verus verify` — see
+[`docs/verification.md`](docs/verification.md).
 
 ## Workspace and Install
 
@@ -110,6 +127,10 @@ assert_eq!(FlightCode::try_from("AB").unwrap_err(), FlightCodeError::Length { ac
 
 Under Verus, every listed `unreachable` variant is proved dead by Z3; in both
 ordinary and verified builds, `_` catch-alls are rejected at compile time.
+**Plain-`rustc` caveat:** without Verus, listing a reachable variant under
+`unreachable` compiles and panics at runtime via `unwrap_proved_some` if hit.
+Map every error variant explicitly unless your crate runs `cargo verus verify`
+(see [`docs/verification.md`](docs/verification.md)).
 
 ### Cross-Field Records (`record!`)
 
@@ -150,7 +171,7 @@ assert_eq!(range.into_parts(), (1, 3));
 ### Closed Sets, Total Maps, Weakening, and Schema Reflection
 
 ```rust
-use vs::primitive::{Within};
+use vs::primitive::Within;
 use vs::{Refined, TotalMap, admitted_set, closed_set};
 
 closed_set! {
@@ -194,6 +215,12 @@ type UnitPrice = vs::decimal!(0.01..=999.99);
 
 // `regex` feature (anchored whole-string `\A(?:RE)\z`, zero nightly):
 vs::define_pattern!(pub FlightPattern = r"^[A-Z]{2}[0-9]{1,4}$");
+
+assert!(vs::Refined::<core::time::Duration, Backoff>::try_new(
+    core::time::Duration::from_secs(1),
+).is_ok());
+assert!(vs::Refined::<f64, Prob>::try_new(0.5).is_ok());
+assert!(vs::Refined::<&str, FlightPattern>::try_new("BA2490").is_ok());
 ```
 
 ## Feature Flags
@@ -243,14 +270,18 @@ hygiene on every `just verify` run:
 
 - **Foundation TCB (`trusted_std`)** — minimal audited Verus/stdlib bridges
   (`RuleMarker`, sealed `Gate`/`force_gate`, unwind-safe `Vec` reserve/push,
-  `Duration`/`IpAddr`/`f64`-bits/`Box<str>`/`char`/`BTreeMap::pop_first`).
+  `Duration`/`IpAddr`/`f64`-bits/`Box<str>`/`char`/`BTreeMap::pop_first`, plus
+  `AlwaysValidGate`).
 - **Layer 0 (`kernel`)** — verified microkernel (`Model`, `StableModel`,
   `Opaque<T>`, `VerifiedClone`/`VerifiedEq`/`VerifiedOrd`, `SpecRule`, `Rule`,
   `Check`, `Filter`, sealed `PureFilter`/`Implies`, `Rejected`, `Refined`).
 - **Layer 1 (`primitive`, `transform`, `composition`, `implies`,
   `macros_core`)** — verified numeric, `IndexBelow`, string, transformer,
   collection, `BTreeMap`, duration, network, path, core `ClosedSet`,
-  `NonNanCanonicalF64`, pure streaming/range engines, and `record_core!`.
+  `NonNanCanonicalF64`, pure streaming/range engines, and `record_core!`, plus
+  **38** audited Layer 1 `Gate::VALID` (`#[verifier::external_body] const VALID`)
+  compile-time assertion sites whose `assert!` ↔ `gate_wf()` pairing is part of
+  the TCB and checked by compile-fail tests.
 - **Layer 2 (`algebra`)** — self-hosted "vs-on-vs" `LenBound`, `CharRange`,
   surrogate-aware `CharSet`, sealed regime-typed `Schema` with `Schema::Empty`
   and Z3-proved `SchemaRule`, `ClosedSetError`, `TotalMap`, and `SizeProfile`.
@@ -259,7 +290,11 @@ hygiene on every `just verify` run:
   literal proc-macros.
 - **Layer 4 (`boundary`, TCB)** — quarantined external adapters (`serde`,
   `proptest`, `testing`, `float`, `url`, `pattern`, `date`, `datetime`,
-  `decimal`, `unicode`) with zero `Refined::from_proven` calls.
+  `decimal`, `unicode`, including 15 Layer 4 `Gate::VALID` sites and external
+  `external_body`/`uninterp` bridges) with zero `Refined::from_proven` calls.
+- **Consumer-supplied contracts** — user-written `Rule`/`Check` implementations
+  and `refinement!` `unreachable` error arms are outside `vs-core`'s proofs and
+  remain unchecked under plain `rustc` unless verified with Verus.
 
 See [`docs/verification.md`](docs/verification.md) for the complete proved
 contracts, TCB inventory, non-goals audit (`VS-NG-01`..`VS-NG-07`), and CI gate

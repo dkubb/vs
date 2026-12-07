@@ -321,3 +321,13 @@ let _ = Refined::<Decimal, Inverted>::try_new(Decimal::ONE);
 #![no_std]
 
 pub use vs_core::*;
+
+#[cfg(all(
+    doctest,
+    feature = "literals",
+    feature = "chrono",
+    feature = "decimal",
+    feature = "regex",
+))]
+#[doc = include_str!("../README.md")]
+mod readme_doctests {}

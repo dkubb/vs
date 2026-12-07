@@ -27,12 +27,12 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-mutants
+      - name: Install pinned just and cargo-mutants
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-mutants@27.1.0
+          tool: just@1.58.0,cargo-mutants@27.1.0
       - name: Run mutants
-        run: cargo mutants --workspace --no-shuffle -j 2
+        run: just mutants
       # mutants.out holds the outcome lists (caught.txt, missed.txt,
       # timeout.txt, ...) and per-mutant logs; upload even on failure
       # so surviving mutants can be triaged from the run page.

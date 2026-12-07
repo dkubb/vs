@@ -26,10 +26,10 @@ seam:
   (`RuleMarker<R>`, `vec_try_reserve` + `vec_push_within_capacity`,
   `force_gate<G: Gate>()`, and `Duration` / `IpAddr` / `f64` bit
   projections).
-- **Layer 0** (`ARC-L0-*`): ~300–450 LOC verified microkernel (`Refined<T, R>`,
-  local `Model` / `StableModel` traits, `Opaque<T>`, `SpecRule<T>`, `Rule<T>`,
-  `Check<T>` / `Filter<P>`, `VerifiedClone`, `Rejected<T, R>`, and
-  machine-checked algebraic law traits).
+- **Layer 0** (`ARC-L0-*`): ~1,900 non-witness LOC verified microkernel
+  (`Refined<T, R>`, local `Model` / `StableModel` traits, `Opaque<T>`,
+  `SpecRule<T>`, `Rule<T>`, `Check<T>` / `Filter<P>`, `VerifiedClone`,
+  `Rejected<T, R>`, and machine-checked algebraic law traits).
 - **Layer 1** (`ARC-L1-*`): verified primitives, transformers, whole-pipeline
   idempotence-checked composition, coherence-safe error lifts, single-sided
   conjunction weakening, core `ClosedSet` bijection contracts, bit-level
@@ -107,15 +107,14 @@ Cargo workspace declares three packages, each setting `edition = "2024"` and
   `vs-core` do not depend on `vs-macros`; `refinement!` flat-spec unfolding
   uses declarative TT-matching inside `vs-core`.
 
-Target repository layout (files marked `(planned)` are created during plan
-execution):
+Repository layout:
 
 ```text
 <repo-root>/
 ├── Cargo.toml                  workspace + thin `vs` facade
 ├── rust-toolchain.toml         pinned stable Rust 1.99.1 (Verus-aligned)
 ├── justfile                    local verification and CI gate recipes
-├── plan.yaml                   (planned) dag-chart execution DAG
+├── plan.yaml                   dag-chart execution DAG
 ├── .mado.toml                  Markdown lint configuration
 ├── .cargo/
 │   ├── clippy.toml             disallowed-methods configuration
@@ -123,47 +122,49 @@ execution):
 │   ├── deny.toml               license allowlist and registry policy
 │   └── mutants.toml            mutation-testing scope
 ├── scripts/
-│   ├── bootstrap-verus         (planned) SHA-256-verified Verus installer
-│   ├── verify                  (planned) isolated target/verus runner + AST audit
-│   ├── support.rs              (planned) shared script runner helpers
+│   ├── bootstrap-verus         SHA-256-verified Verus installer
+│   ├── check-coverage          fail-closed 4-axis branch coverage gate
+│   ├── verify                  isolated target/verus runner + AST audit
+│   ├── verus-mutants-oracle    zero-compile Verus mutation-testing oracle
+│   ├── support.rs              shared script runner helpers
 │   ├── install-hooks.sh        copies tracked hooks into .git/hooks
 │   └── hooks/                  pre-commit, pre-push
-├── src/lib.rs                  facade re-exporting vs-core
+├── src/lib.rs                  facade re-exporting vs-core + README doctests
 ├── tests/
 │   ├── ...                     integration corpus (feature-gated targets)
-│   ├── verus_downstream/       (planned) separate consumer fixture crate
-│   └── test_verify_gate.py     (planned) gate + negative-proof tests
+│   ├── verus_downstream/       separate consumer fixture crate
+│   └── verify_gate.rs          gate + negative-proof tests (just verify-gate)
 ├── crates/
 │   ├── vs-core/
 │   │   └── src/
 │   │       ├── lib.rs          crate root + `#![no_std]` + feature wiring
 │   │       ├── trusted_std.rs  Foundation TCB: minimal Verus/stdlib bridges
-│   │       ├── kernel/         Layer 0: traits.rs, laws.rs, carrier.rs
-│   │       ├── primitive/      Layer 1: numeric, index, string, collection,
-│   │       │                   map, duration, net, path, closed_set_core,
-│   │       │                   float_bits, pure_engines
+│   │       ├── kernel/         Layer 0: traits, laws, carrier, carriers, sealed
+│   │       ├── primitive/      Layer 1: numeric (incl. Not, Xor), index,
+│   │       │                   string, collection, map, duration, net, path,
+│   │       │                   closed_set_core, float_bits, pure_engines
 │   │       ├── transform.rs    Layer 1: Trim, AsciiLowercase, AsciiUppercase
-│   │       ├── composition.rs  Layer 1: And, Or, All, Any, Not, Xor,
-│   │       │                   MapErr, LiftErr, AndLift, AllLift
+│   │       ├── composition.rs  Layer 1: And, Or, All, Any, MapErr, LiftErr,
+│   │       │                   AndLift, AllLift
 │   │       ├── implies.rs      Layer 1: sealed Implies, weaken_left/right,
 │   │       │                   project_left/right
 │   │       ├── macros_core.rs  Layer 1: core record! targeting Layer 0 only
 │   │       ├── algebra/        Layer 2: len_bound, char_range, char_set,
-│   │       │                   schema, total_map, closed_set_error,
-│   │       │                   size_profile
-│   │       ├── macros.rs       Layer 3: refinement!, record!, closed_set!,
-│   │       │                   deserialize_rule!, serialize_flat!
-│   │       ├── boundary/       Layer 4 (TCB): serde, proptest, float,
-│   │       │                   decimal, date, datetime, url, pattern, unicode
-│   │       └── testing.rs      Test harness (proptest): oracles & prop_total
+│   │       │                   schema, schema_rules, total_map,
+│   │       │                   closed_set_error, size_profile
+│   │       ├── macros/         Layer 3: refinement!, record!, closed_set!,
+│   │       │                   deserialize_rule!, serialize_flat!, dispatch
+│   │       └── boundary/       Layer 4 (TCB): serde, proptest, testing,
+│   │                           float, decimal, date, datetime, url, pattern,
+│   │                           unicode
 │   └── vs-macros/
 │       └── src/lib.rs          Layer 3: duration!, date!, float_range!,
 │                               decimal!, define_pattern!
 └── docs/
     ├── IDEA.md                 authoritative WHY/WHAT specification
     ├── ARCHITECTURE.md         this document (authoritative HOW)
-    ├── verification.md         (planned) proved contracts and TCB inventory
-    └── PLAN-OPERATIONS.md      (planned) review sessions and dag-chart commands
+    ├── verification.md         proved contracts and TCB inventory
+    └── PLAN-OPERATIONS.md      review sessions and dag-chart commands
 ```
 
 Optional Cargo feature matrix (all features OFF by default):
@@ -220,42 +221,52 @@ Dual-compilation and gate mechanics:
 - `scripts/verify` enforces:
   - `[package.metadata.verus] verify = true` on `vs-core` and the downstream
     consumer fixture crate;
-  - isolated `CARGO_TARGET_DIR = <repo>/target/verus` and `cargo clean` of
-    project packages before each run;
-  - `cargo verus verify --locked --offline` (once dependencies are cached;
-    `--locked` during first-time setup) across **every** feature profile that
-    claims proofs:
-    - default (`#![no_std]` + `alloc`, Layers 0–2 + pure engines),
-    - `--features hex`,
-    - `--features serde`,
-    - `--features url`,
-    - `--features chrono`,
-    - `--features decimal`,
-    - `--features unicode`,
-    - `--features regex,literals`,
-    - `--all-features`, and
-    - the separate downstream consumer fixture crate `tests/verus_downstream`
-      (which depends on `vs` and pinned `vstd`, exercising `refinement!`,
-      `record!`, `closed_set!`, cross-module `weaken`, and negative
-      fail-to-verify fixtures via `test_verify_gate.py`);
-  - per-crate non-zero verification count: the parser inspects the final
+  - **13** isolated per-job `CARGO_TARGET_DIR` directories under
+    `<repo>/target/verus/` (`profile-<label>` for each of the 10 `vs-core`
+    profiles, `arch-blocks`, `downstream-default`, and
+    `downstream-all-features`), with `cargo clean` of the verified project
+    package before each run;
+  - `cargo verus verify --locked --offline` across **all 13** verification
+    jobs:
+    - 10 `vs-core` feature profiles: default (`#![no_std]` + `alloc`, Layers
+      0–2 + pure engines), `--features hex`, `--features serde`,
+      `--features proptest`, `--features url`, `--features chrono`,
+      `--features decimal`, `--features unicode`,
+      `--features regex,literals`, and `--all-features`;
+    - `arch-blocks`: the **7/7** active verbatim `docs/ARCHITECTURE.md` Verus
+      blocks (hygiene-audited before verification); and
+    - 2 standalone `tests/verus_downstream` consumer fixture profiles
+      (`default` and `--all-features`, depending on `vs` and pinned `vstd`,
+      exercising `refinement!`, `record!`, `closed_set!`, cross-module
+      `weaken`, and negative fail-to-verify fixtures via
+      `tests/verify_gate.rs` / `just verify-gate`);
+  - per-profile verified-body floors: the parser inspects the final
     crate-specific `verification results:: N verified, 0 errors` line for each
-    verified project crate (`vs-core`, `verus_downstream`), rejecting `N == 0`
-    so dependency counts from `vstd` can never mask an unverified project crate;
-  - **AST-based proof hygiene audit** (implemented via `verus_syn` / `syn` in
-    `scripts/verify`, not naive text grep) scanning all non-TCB modules
-    (Layers 0–3, plus generated consumer fixtures) and rejecting:
+    verified job and enforces non-trivial per-profile minimum body floors
+    (not merely `N > 0`), so dependency counts from `vstd` or accidental
+    silent verification drops can never mask an unverified crate;
+  - **AST-based proof hygiene audit** (implemented via `verus_syn` in
+    `scripts/verify`, not naive text grep) scanning **all** modules across
+    `crates/`, `src/`, `tests/verus_downstream/src`, and extracted
+    `docs/ARCHITECTURE.md` blocks — **including TCB modules**
+    (`trusted_std.rs` and `boundary/*.rs`, never skipping TCB) — and
+    recursively auditing `macro_rules!` bodies and non-`verus!` macro
+    arguments, rejecting:
     - `admit`, `assume`, `axiom`, `assume_specification`, `assume_new`,
-      `uninterp`, `external`, `external_body`, `external_fn_specification`,
-      `external_type_specification`, `external_trait_specification`,
-      `exec_allows_no_decreases_clause`, `no_unwind`, and `unsafe`;
+      `exec_allows_no_decreases_clause`, `assume_termination`,
+      `assume_unsupported_attributes`, `no_unwind`, and `unsafe` everywhere
+      (including inside TCB modules);
     - any construction of `Refined { ... }` or `impl` accessing `Refined.inner`
-      outside `verus! { ... }`;
-    - any trusted item outside the explicit, enumerated allowlist in
-      `trusted_std.rs`, `boundary/`, and `Gate::VALID` (`#[verifier::external_body]`
-      `const VALID: () = assert!(...);` paired with a `gate_wf()` spec and
-      tested by full `cargo build` compile-fail fixtures so post-monomorphisation
-      `E0080` errors are verified).
+      outside `verus! { ... }`, and any `Refined::from_proven` call/path in
+      `boundary/`;
+    - any `uninterp`, `external`, `external_body`, `external_fn_specification`,
+      `external_type_specification`, `external_trait_specification`, or
+      `Gate::VALID` site outside the exact 1:1 `TCB_MANIFEST` +
+      `docs/verification.md` ledger (`trusted_std.rs`, `boundary/`, and
+      audited `Gate::VALID` `#[verifier::external_body]`
+      `const VALID: () = assert!(...);` sites paired with a `gate_wf()` spec
+      and tested by full `cargo build` compile-fail fixtures so
+      post-monomorphisation `E0080` errors are verified).
 
 Lint, formatting, coverage, and mutation posture (`VS-GATE-01`):
 
@@ -269,11 +280,17 @@ Lint, formatting, coverage, and mutation posture (`VS-GATE-01`):
   discharges the safety obligation or inside Layer 4 TCB).
 - `.tools/bin/verusfmt --check` checks `verus!` blocks alongside
   `cargo fmt --all --check`.
-- Coverage (`just coverage`): runs `cargo +nightly-2026-09-03 llvm-cov` with
+- Coverage (`just coverage`, `scripts/hooks/pre-push`, and `ci.yml`): invokes
+  `scripts/check-coverage`, running `cargo +nightly-2026-09-03 llvm-cov` with
   `nextest --workspace --all-features --branch` (a nightly at
-  `1.100.0-nightly >= 1.99.1`, compatible with `rust-version = "1.99.1"`),
-  enforcing 100% region, function, line, and branch coverage over
-  non-proc-macro library code.
+  `1.100.0-nightly >= 1.99.1`, compatible with `rust-version = "1.99.1"`), and
+  mechanically enforcing **100.00% across all 4 axes** (`0` missed regions,
+  functions, lines, and **branches** — fail-closed on the `TOTAL` summary row,
+  since `cargo-llvm-cov 0.8.7` has no `--fail-uncovered-branches` flag).
+  `crates/vs-macros/` is explicitly excluded via `--ignore-filename-regex`
+  because proc-macro code executes inside `rustc` during expansion rather than
+  inside test binaries; `vs-macros` is gated instead by `just mutants`
+  (`133/133` mutants, `0` missed) and its unit/compile-fail test suite.
 - Offline provisioning (`VS-TEST-01`): CI and local verification pre-populate
   the Cargo vendor/cache directory and `.tools/` so `just ci` and
   `scripts/verify` run with `--offline`.
@@ -1482,8 +1499,8 @@ Satisfies: `VS-ID-03`, `VS-PRIM-04`, `VS-PRIM-06`, `VS-API-05`, `VS-SCH-02`,
     `Opaque<CopyThirdParty>` with `Clone` (plus a local newtype fixture for
     non-`Copy` foreign `Distinct`/`Sorted`);
   - Integration corpus in `tests/`, plus `tests/verus_downstream/` (consumer
-    Verus crate) and `tests/test_verify_gate.py` (verifying negative
-    fail-to-verify fixtures and AST hygiene rejections).
+    Verus crate) and `tests/verify_gate.rs` (`just verify-gate`, verifying
+    negative fail-to-verify fixtures and AST hygiene rejections).
 - **Documentation parity (`VS-GATE-01`)**:
   - `README.md`, `docs/IDEA.md`, `docs/ARCHITECTURE.md`, `docs/verification.md`,
     and root `SKILL.md` MUST cover every shipped rule family (`map`,

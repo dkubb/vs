@@ -21,26 +21,43 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   zero mirrored upstream feature names (using `downstream_codecs`,
   `downstream_props`, `downstream_all` with `unexpected_cfgs = "deny"`).
 - **Gate command:** `scripts/verify` (invoked by `just verify` and `just ci`)
-  enforces crate opt-in, runs `verus_syn` AST proof hygiene across `crates/`,
-  `src/`, and `tests/verus_downstream/src`, enforces lower-to-higher
-  layer-import acyclicity (normalizing both `crate::` and relative `super::`
-  prefixes against each file's module path and inline `mod` nesting), enforces
-  the mechanical **1:1 TCB ledger cardinality reconciliation** across all
-  **133** live Verus TCB sites in `crates/vs-core/src` against `TCB_MANIFEST`
-  and this document, and then executes all **13** isolated Verus jobs
-  concurrently across a bounded worker pool (default `4` workers, configurable
-  via `VS_VERIFY_JOBS`, clamped to `1..=jobs`): all 10 `vs-core` feature
-  profiles (`default`, `hex`, `serde`, `proptest`, `url`, `chrono`, `decimal`,
-  `unicode`, `regex,literals`, `all-features`) in dedicated
-  `target/verus/profile-<sanitized-label>` directories (each running a fresh
-  `cargo clean --package vs-core` before `cargo verus verify --locked --offline`),
-  the **7/7** active verbatim `docs/ARCHITECTURE.md` blocks in
-  `target/verus/arch-blocks`, and the 2 standalone `tests/verus_downstream`
-  fixture profiles (`default` and `all-features`) in
-  `target/verus/downstream-default` and `target/verus/downstream-all-features`
-  (each running a fresh `cargo clean --package verus_downstream`). Each job's
-  stdout/stderr is buffered and flushed deterministically in job order, and any
-  failure or zero verified project library bodies fails the gate.
+  enforces crate opt-in, fails closed if `crates/vs-core/src` or
+  `tests/verus_downstream` is missing (requiring explicit
+  `VS_VERIFY_ALLOW_MISSING_DOWNSTREAM=1` only for isolated sentinel fixtures),
+  runs `verus_syn` AST proof hygiene across `crates/`, `src/`,
+  `tests/verus_downstream/src`, and extracted `docs/ARCHITECTURE.md` blocks
+  (permitting only the single verbatim `ARC-L0-01` `force_gate`
+  `#[verifier::external_body]` in `docs/ARCHITECTURE.md`), enforces
+  lower-to-higher layer-import acyclicity (normalizing both `crate::` and
+  relative `super::` prefixes against each file's module path and inline `mod`
+  nesting), enforces the mechanical **1:1 TCB ledger cardinality
+  reconciliation** across all **134** live Verus TCB sites in
+  `crates/vs-core/src` against `TCB_MANIFEST` and file-scoped backticked code
+  spans in this document's TCB inventory section, and then executes all **13**
+  isolated Verus jobs concurrently across a bounded worker pool (default `4`
+  workers, configurable via `VS_VERIFY_JOBS`, clamped to `1..=jobs`): all 10
+  `vs-core` feature profiles (`default`, `hex`, `serde`, `proptest`, `url`,
+  `chrono`, `decimal`, `unicode`, `regex,literals`, `all-features`) in
+  dedicated `target/verus/profile-<sanitized-label>` directories (each running
+  a fresh `cargo clean --package vs-core` before
+  `cargo verus verify --locked --offline`), the **7/7** active verbatim
+  `docs/ARCHITECTURE.md` blocks in `target/verus/arch-blocks`, and the 2
+  standalone `tests/verus_downstream` fixture profiles (`default` and
+  `all-features`) in `target/verus/downstream-default` and
+  `target/verus/downstream-all-features` (each running a fresh
+  `cargo clean --package verus_downstream`). Each job's stdout/stderr is
+  buffered and flushed deterministically in job order, and `scripts/verify`
+  enforces per-profile verified-body floors (`vs-core:* >= 3,000`,
+  `vs-core:all-features >= 3,300`, `arch-blocks >= 10`,
+  `verus_downstream:* >= 200`, with fail-closed `VS_VERIFY_MIN_BODIES_OVERRIDE`
+  for tiny sentinel fixtures). Current verified counts across all 13 jobs
+  (`0` errors across all jobs): `vs-core:default` (`3,381`), `vs-core:hex`
+  (`3,435`), `vs-core:serde` (`3,381`), `vs-core:proptest` (`3,450`),
+  `vs-core:url` (`3,390`), `vs-core:chrono` (`3,487`), `vs-core:decimal`
+  (`3,415`), `vs-core:unicode` (`3,384`), `vs-core:regex,literals` (`3,398`),
+  `vs-core:all-features` (`3,673`), `arch-blocks` (`14`),
+  `verus_downstream:default` (`422`), and `verus_downstream:all-features`
+  (`432`).
 - **AST hygiene & mechanical TCB discipline:** `scripts/verify` never skips
   forbidden-construct checks inside TCB modules (`trusted_std.rs` and
   `boundary/*.rs`): `assume(...)`, `admit()`, `assume_new()`, desugared
@@ -52,14 +69,21 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `#[verifier::assume_unsupported_attributes]`, `assume_specification`, and
   `unsafe` are strictly banned everywhere. To keep `verus! { ... }` plus
   canonical `#[verifier::...]` as the single audited Verus syntax (`FIX-10`,
-  `FIX-12`, `FIX-14`, `FIX-15`), `scripts/verify` normalizes every AST
-  identifier by stripping leading `r#` raw-identifier prefixes (`ident_name` /
-  `ident_eq`) across macros, attributes, `cfg_attr` predicates
+  `FIX-12`, `FIX-14`, `FIX-15`, `FAB-01`), `scripts/verify` normalizes every
+  AST identifier by stripping leading `r#` raw-identifier prefixes
+  (`ident_name` / `ident_eq`) across macros, attributes, `cfg_attr` predicates
   (`not`/`all`/`any`), `coverage(off)`, `use` trees, `extern crate` aliases,
   calls (peeling surrounding parentheses), method/path/field checks,
-  layer-import paths, and TCB symbol extraction; fails closed on every
-  unparsed `verus_syn::*::Verbatim` AST drop (`Item::Verbatim` — including
-  braced leading-`::` `use` groups such as
+  layer-import paths, and TCB symbol extraction; runs a fail-closed recursive
+  `verus_syn::buffer::Cursor` token-stream scanner from `visit_macro` across
+  all `macro_rules!` bodies and non-`verus!` macro arguments (descending into
+  all delimited groups, banning hidden forbidden calls, directives, alternate
+  Verus macros/attributes, `Refined { ... }` struct literals, unauthorized
+  `from_proven`, `verus::...`, `vstd::contrib`, Verus renames, and
+  non-`verifier::allow(...)` directives, while auditing concrete nested
+  `verus!` blocks through `FileAuditor`); fails closed on every unparsed
+  `verus_syn::*::Verbatim` AST drop (`Item::Verbatim` — including braced
+  leading-`::` `use` groups such as
   `use {::vstd::prelude::verus as v, ::vstd::prelude::admit as ok};` —
   `ImplItem::Verbatim`, `TraitItem::Verbatim`, `ForeignItem::Verbatim`,
   `Expr::Verbatim`, `Type::Verbatim`, `Pat::Verbatim`, and
@@ -98,14 +122,18 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   and `Gate::VALID` site in `crates/vs-core/src` is collected as a
   `(rel_path, kind, symbol)` tuple and reconciled for exact 1:1 set equality
   (zero duplicates, zero unlisted sites, zero stale manifest entries) against
-  `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned in
-  `docs/verification.md`.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **38/38**
-  control tests in `tests/verify_gate.rs` via `cargo nextest` (and runs on
-  every push/PR in the pinned `ubuntu-24.04` `verify-gate` job in
-  `.github/workflows/ci.yml` alongside `rust-script --test scripts/verify`),
-  covering AST hygiene rejections (including `assume(false)` inside TCB files,
-  unlisted `#[verifier::external_body]` inside TCB files, list-form
+  `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned inside
+  a backticked code span scoped to its owning file in `docs/verification.md`'s
+  TCB inventory section.
+- **Verify-gate negative controls (`just verify-gate`):** runs all **44/44**
+  control tests in `tests/verify_gate.rs` via `cargo nextest` (triggered in
+  `.github/workflows/ci.yml` on `push` to `main` and on `pull_request` in the
+  pinned `ubuntu-24.04` `verify-gate` job alongside all **26/26**
+  `rust-script --test scripts/verify` unit tests), covering AST hygiene
+  rejections (including `assume(false)` inside TCB files, unlisted
+  `#[verifier::external_body]` inside TCB files, `macro_rules!` hiding
+  `external_body` / `admit()` / `Refined { ... }` forgeries, non-`verus!`
+  macro invocations such as `vec![{ admit(); 1 }]`, list-form
   `#[verifier(external_body)]`, `#[cfg_attr(true, verifier::external_body)]`
   and `#[cfg_attr(not(false), verifier::external_body)]` boolean-literal
   bypasses, raw-identifier `r#verus!` / `#[r#verifier::external_body]` /
@@ -115,10 +143,11 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   smuggling, `extern crate vstd as v`, `Item::Verbatim` braced leading-`::`
   `use` group bypasses, legacy bodyless free and impl `spec fn` declarations
   without `uninterp`, `Refined::from_proven` inside `boundary/`, and
-  unauthorized `#[coverage(off)]`), layer-import violation rejections (both
-  `crate::` and relative `super::` imports), zero-body count detection, Verus
-  negative fail-to-verify fixtures (including dead-arm unsoundness), and
-  downstream proof-bypass controls.
+  unauthorized `#[coverage(off)]`), fail-closed missing
+  `tests/verus_downstream`, under-floor verified body counts, `admit()` inside
+  `docs/ARCHITECTURE.md`, layer-import violation rejections (both `crate::` and
+  relative `super::` imports), Verus negative fail-to-verify fixtures
+  (including dead-arm unsoundness), and downstream proof-bypass controls.
 - **Isolated mutation testing (`just mutants`):** runs
   `cargo mutants --workspace --no-shuffle -j 2` (accepting extra CLI flags via
   positional arguments) with `env -u CARGO_TARGET_DIR` and
@@ -137,8 +166,9 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   (`include_packages = ["vs-core"]`, excluding `target/`, `tests/`, and
   `**/*_witnesses.rs`, discovering `2,396` exec mutants and `54` `dead-refusal`
   redundancy probes across `vs-core`) and guarded by the accepted-survivor
-  ratchet `.verus-mutants-baseline.toml` (`8` triaged equivalent entries across
-  `boundary/float.rs`, `algebra/char_set.rs`, and `algebra/schema.rs`).
+  `verus-mutants` baseline ratchet `.verus-mutants-baseline.toml` (`7` triaged
+  equivalent entries across `boundary/float.rs`, `algebra/char_set.rs`, and
+  `algebra/schema.rs` after `FAB-03` retired `fuse_int_intervals`).
   `just verus-mutants` unsets `CARGO_TARGET_DIR`, isolates worker sandboxes
   under `target/verus-mutants-tmp`, defaults to
   `run --baseline .verus-mutants-baseline.toml` (supporting `--file`,
@@ -175,9 +205,14 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   100.00% 4-axis gate, `just ci`, and `pre-push` stay strictly isolated.
   `just kani` runs `cargo kani --manifest-path kani-proofs/Cargo.toml`
   against an isolated `target/kani` directory, and `.github/workflows/kani.yml`
-  runs the suite weekly (`cron: "0 10 * * 1"`) and on `workflow_dispatch` on
-  pinned `ubuntu-24.04`. All **17/17** harnesses verify (`0` failures across
-  `3,478` CBMC checks, zero `vs-core` bugs found): IEEE-754 `f32`/`f64` bit
+  `.github/workflows/kani.yml` runs the suite weekly (`cron: "0 10 * * 1"`) and
+  on `workflow_dispatch` on pinned `ubuntu-24.04`. All **17/17** public-API
+  harnesses verify (`0` failures across `3,478` CBMC checks, zero `vs-core`
+  bugs found; loop-bearing harnesses use bounded `#[kani::unwind(6)]` or
+  `#[kani::unwind(10)]` on `verify_decimal_precision_tcb`,
+  `verify_decimal_in_range_cross_scale_tcb`,
+  `verify_utf8_relative_path_and_string_rules_mir`, and
+  `verify_utf8_multi_segment_relative_path_mir`): IEEE-754 `f32`/`f64` bit
   predicates (`NotNan`, `NotInfinite`, `Finite`, `NonNanCanonicalF64`,
   `InClosedRange`), `f32 -> f64` widening axioms (`lemma_f32_finite_range`,
   `lemma_f32_normal_or_zero_into_f64`, `FINITE_MAX`, pairwise order),
@@ -192,10 +227,16 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `HostPort`), `Duration` (`VerifiedEq`/`VerifiedOrd`, bounds,
   `nanos_to_secs_subsec`), Unicode scalar `char_succ`/`char_pred` +
   `PrintableChar`, UTF-8 `RelativePath`/`Trim`/`LenChars`/`LenBytes`, and
-  `IndexBelow`. Two upstream Kani/CBMC 0.68.0 / 6.11.0 tool limitations are
-  explicitly documented in `kani-proofs/src/lib.rs`: CBMC 6.11.0's constant
-  folder mis-evaluates `2^116_u128 / (2^64 - 2)_u128` (`from_ratio(1, i64::MAX)`),
-  and Kani 0.68.0's `GotocCtx::codegen_get_discriminant` panics with
+  `IndexBelow`. Explicitly uncovered by Kani MIR proofs (audited by unit,
+  property, and differential fuzz suites instead): `boundary/url.rs` (`url`
+  parser/accessors), `boundary/pattern.rs::check_anchored` (external `regex`
+  engine), and stdlib allocator/container helpers in `trusted_std.rs`
+  (`vec_try_reserve`, `vec_push_within_capacity`, `btree_map_pop_first`,
+  `box_str_clone`, `box_str_as_str`, `string_into_boxed_str`). Two upstream
+  Kani/CBMC 0.68.0 / 6.11.0 tool limitations are explicitly documented in
+  `kani-proofs/src/lib.rs`: CBMC 6.11.0's constant folder mis-evaluates
+  `2^116_u128 / (2^64 - 2)_u128` (`from_ratio(1, i64::MAX)`), and Kani 0.68.0's
+  `GotocCtx::codegen_get_discriminant` panics with
   `TryFromIntError(PosOverflow)` on `Result<(), DateTimeCheckError>` (which
   wraps `RangeBoundError<i128>`), so `verify_datetime_leap_second_and_bounds`
   audits `chrono` projections and `timestamp_to_ticks` /
@@ -223,19 +264,32 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `Decimal` `i128`-overflow fusion bugs in `spec_fuse_int_intervals` /
   `fuse_int_intervals` (returning `Incompatible` on mathematically disjoint and
   half-open subsumed cross-scale `Decimal` intervals, breaking
-  `Schema::intersect` associativity), which were fixed and Verus-proved in
-  `crates/vs-core/src/algebra/schema.rs` with minimal regression tests, after
-  which the post-fix campaign ran `1,588,696` executions in `61s` (`26,044`
-  exec/s, `cov: 9,347`, `ft: 22,270`, `corp: 2,349`, `0` crashes/discrepancies);
+  `Schema::intersect` associativity); `FAB-03` subsequently redesigned decimal
+  intervals into per-endpoint canonically reduced `DecimalBound` /
+  `DecimalInterval` with Verus-proved structural associativity
+  (`lemma_decimal_interval_intersect_assoc`), removing
+  `has_unrepresentable_decimal_pair` from `fuzz_schema_proptest` so strict
+  structural associativity is asserted across all schemas with zero decimal
+  exception (expanded decimal scales `0..=28`, `29`, `30`, `38`, `39`, `100`,
+  `255` and extreme `i128` mantissas; `1.91M` 60s executions, `0` failures);
   and `fuzz_verify_ast` (`scripts/verify` in-process AST-hygiene fuzzer
   compiling the exact live `audit_source_file` via `fuzz/build.rs` over raw
   UTF-8 inputs and a structure-aware Rust/Verus cheat generator) ran
   `1,002,935` executions in `61s` (`16,441` exec/s, `cov: 5,539`, `ft: 18,802`,
   `corp: 1,912`, `0` crashes/bypasses).
-- **Branch-coverage gate (`SPIKE-05`):** `just coverage` and
-  `scripts/hooks/pre-push` run `cargo +nightly-2026-09-03 coverage --offline`
-  (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov nextest --branch`, 100.00%
-  thresholds on regions, functions, lines, and branches). `vs-core` enables
+- **Branch-coverage gate (`SPIKE-05`, `FAB-05`):** `just coverage`,
+  `scripts/hooks/pre-push`, and `.github/workflows/ci.yml` (`coverage` job)
+  invoke `scripts/check-coverage`, running `cargo +nightly-2026-09-03 coverage`
+  (`1.100.0-nightly >= 1.99.1`, `cargo-llvm-cov 0.8.7` + `nextest --branch`)
+  and mechanically enforcing **100.00% across all 4 axes** (`0` missed regions,
+  functions, lines, and **branches** — fail-closed on the `TOTAL` summary row
+  because `cargo-llvm-cov 0.8.7` has no `--fail-uncovered-branches` flag;
+  observed total: `34,446` regions, `2,258` functions, `24,580` lines, `1,450`
+  branches, `0` missed). `crates/vs-macros/` is explicitly excluded via
+  `--ignore-filename-regex` in `.cargo/config.toml` because proc-macro code
+  executes inside `rustc` during expansion rather than inside test binaries,
+  and is gated instead by `just mutants` (`133/133` mutants, `0` missed) and
+  its macro/compile-fail test suite. `vs-core` enables
   `#![cfg_attr(coverage_nightly, feature(coverage_attribute))]` exclusively
   under `cfg(coverage_nightly)` (inactive under stable `1.99.1` and Verus).
   `scripts/verify` mechanically bans `#[coverage(off)]` (direct or inside
@@ -257,8 +311,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   forging `PureFilter` or `Implies` edges in ordinary non-Verus builds.
 - `crates/vs-core/src/kernel/traits.rs`: `Model`, `StableModel`,
   `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Opaque<T>` (`Copy`-only
-  `VerifiedClone`), `SpecRule<T>`, `Rule<T>` (authoritative `refine` and
-  `accepts`), `Check<T>`, and library-owned `Filter<P>`.
+  `StableModel` and `VerifiedClone`, blocking interior-mutability carriers such
+  as `Opaque<Cell<i32>>` at compile time), `SpecRule<T>`, `Rule<T>`
+  (authoritative `refine` and `accepts`), `Check<T>`, and library-owned
+  `Filter<P>`.
 - `crates/vs-core/src/kernel/laws.rs`: sealed `PureFilter<T>`, sealed
   `Implies<T, W>`, proof-carrying `Rejected<T, R>` (`wf`, `new`, `into_err`),
   `VerifiedErrorMapper<T, R>`, and the single Layer-0 proved-dead helper
@@ -493,23 +549,28 @@ superseded `spike02_witnesses.rs` prototype):
 - `crates/vs-core/src/algebra/schema.rs`: sealed regime-typed canonical schema
   engine replacing and retiring throwaway
   `crates/vs-core/src/spike03_witnesses.rs` with zero new TCB bridges and zero
-  new `coverage(off)` annotations: sealed `IntInterval` (`lo <= hi`, canonical
-  minimal decimal scale reduction `spec_reduce_decimal`, overflow-checked
-  cross-scale decimal fusion `spec_fuse_int_intervals`), sealed `FloatInterval`
-  over Layer 1 `NonNanCanonicalF64` (no `NaN`, canonical `-0.0 -> +0.0`,
-  `lo <= hi`), wrapped `ScalarInterval`, opaque `LabelSet` (`len >= 1`,
-  strictly sorted, `O(log n)` `contains`, exact two-pointer `intersect` linked
-  to `spec_labelset_intersect`), opaque recursive `BranchList` (`BranchKind`,
-  `len >= 2`, flat, strictly sorted under concrete non-trait `spec_schema_lt`),
-  sealed `Schema` with explicit `Schema::Empty` (with `FIX-02` and `FM-02`
-  enforcing complete recursive `SpecSchema::is_canonical` in `Schema::wf` and
-  `BranchList::wf`, including `spec_scalar_interval_valid`,
-  `spec_label_set_valid`, pairwise `spec_schemas_incompatible` checked by
-  `schemas_incompatible_exec` in `BranchList::try_new`, cascading re-scan
-  fusion in `spec_intersect_push_atomic_scan` / `intersect_push_atomic_exec`,
-  collapsing uninhabited `Collection` / `Canonicalized` nodes and `hi == 0`
-  collections via `spec_collection` / `spec_canonicalized`), borrowed
-  `SchemaView`,
+  new `coverage(off)` annotations: sealed `IntInterval` (`lo <= hi`, covering
+  integer, duration, date, and datetime regimes), sealed `DecimalBound` /
+  `DecimalInterval` (`FAB-03`: per-endpoint canonically reduced decimal bounds
+  ordered overflow-free via Layer 1 `ScaledDecimal::cmp_value`, with
+  Verus-proved structural associativity
+  `lemma_decimal_interval_intersect_assoc`, commutativity, and idempotence),
+  sealed `FloatInterval` over Layer 1 `NonNanCanonicalF64` (no `NaN`, canonical
+  `-0.0 -> +0.0`, `lo <= hi`), wrapped `ScalarInterval`, opaque `LabelSet`
+  (`len >= 1`, strictly sorted, `O(log n)` `contains`, exact two-pointer
+  `intersect` linked to `spec_labelset_intersect`), opaque recursive
+  `BranchList` (`BranchKind`, `len >= 2`, flat, strictly sorted under concrete
+  non-trait `spec_schema_lt`), sealed `Schema` with explicit `Schema::Empty`
+  (with `FIX-02`, `FM-02`, and `FAB-03` enforcing complete recursive
+  `SpecSchema::is_canonical` in `Schema::wf` and `BranchList::wf`, including
+  `spec_scalar_interval_valid`, `spec_label_set_valid`, pairwise
+  `spec_schemas_incompatible` checked by `schemas_incompatible_exec` in
+  `BranchList::try_new`, cascading re-scan fusion in
+  `spec_intersect_push_atomic_scan` / `intersect_push_atomic_exec`, cross-unit
+  `Str` disjoint collapse (`4 * c_hi < b_lo` or `b_hi < c_lo`, disjoint
+  alphabets) plus pure-ASCII exact fusion in both spec and exec, and collapsing
+  uninhabited `Collection` / `Canonicalized` nodes and `hi == 0` collections
+  via `spec_collection` / `spec_canonicalized`), borrowed `SchemaView`,
   human-readable `Display`, canonical `Eq`/`Ord`/`Hash`/`Clone`, total
   panic-free `union`/`union_pair`/`intersect`/`intersect_nonempty`/
   `intersect_many` proved exact against `spec_schema_union` and
@@ -737,11 +798,11 @@ with zero new TCB sites and zero `#[verifier::external_body]` annotations:
 ## 3. Trusted Computing Base (TCB) Inventory
 
 The following components are outside direct Z3 discharge. Across
-`crates/vs-core/src`, `scripts/verify` mechanically reconciles all **133**
-live Verus TCB sites (`53` `gate_valid`, `45` `external_body`, `21` `uninterp`,
+`crates/vs-core/src`, `scripts/verify` mechanically reconciles all **134**
+live Verus TCB sites (`54` `gate_valid`, `45` `external_body`, `21` `uninterp`,
 `12` `external_type_specification`, `2` `external_trait_specification`) 1:1
-against `TCB_MANIFEST` and confirms every symbol below appears verbatim in this
-document:
+against `TCB_MANIFEST` and confirms every symbol below appears in a file-scoped
+backticked code span in this section:
 
 1. **Toolchain & Verifier:** `rustc 1.99.1`, LLVM backend, Verus
    `0.2026.11.02.8bf68ee`, Z3, and `vstd = 0.0.0-2026-11-01-0251`.
@@ -873,25 +934,31 @@ document:
        `All::refine_after_first`, `LiftErr::from_inner_refined`,
        `AndLift::refine_after_first`, `AllLift::refine_after_first`,
        `AllMap::refine_after_len`, `parse_closed_set`, and `TotalMap::try_new`).
-     - **Streaming & resource-exhaustion posture (`FIX-04`):** `LenItems` and
-       `LenEntries` visitors drive Layer 1's verified `StreamingSeqBound` and
-       `StreamingMapBound` state machines (clamping `SeqAccess::size_hint` to
-       `MAX`, preserving last-wins distinct-key counting for `LenEntries`, and
-       aborting immediately at `MAX + 1` without buffering tails);
-       `TotalMap::deserialize` streams `MapAccess` directly into
-       `TotalMap::try_new` for hard duplicate rejection in `<= |K| + 1` steps.
-       Leading-operand streaming forwards through `And`, `All`, `LiftErr`,
-       `AndLift`, `AllLift`, and `LenEntries`-leading `AllMap`. `FIX-04` adds
+     - **Streaming & resource-exhaustion posture (`FIX-04`, `FAB-02`):**
+       `LenItems` and `LenEntries` visitors drive Layer 1's verified
+       `StreamingSeqBound` and `StreamingMapBound` state machines;
+       `LenItemsSeqVisitor` clamps wire `SeqAccess::size_hint` pre-allocation
+       to a `1 MiB` budget via `cautious_vec_capacity` (defending against
+       forged hints on wide elements and ZSTs), preserves last-wins
+       distinct-key counting for `LenEntries`, and aborts immediately at
+       `MAX + 1` without buffering tails. `TotalMap::deserialize` streams
+       `MapAccess` directly into `TotalMap::try_new` for hard duplicate
+       rejection in `<= |K| + 1` steps. `FAB-02` makes streaming DoS caps
+       order-independent across `And`, `AndLift`, `All` (`2..=8`), `AllLift`
+       (`2..=8`), `LiftErr`, `AllMap`, and `MapErr` via `HAS_STREAMING_CAP`,
+       `PRESERVES_STREAMING_BOUND`, and `deserialize_capped_raw`, enforcing
+       trailing and wrapped streaming caps before full materialization while
+       preserving exact declared-order validation and error precedence on
+       non-overflow payloads. `FIX-04` adds
        `DeserializeRule::deserialize_refined_with_err` and `MappedWireError`
        (for `LenItems`, `LenEntries`, `AllMap`, `And`, `LiftErr`, `AndLift`,
        `All`, `AllLift`, and `HttpUrl`), routing `refinement!` total and
        partial error blocks through it so streaming DoS caps are preserved
        while emitting mapped flat domain errors without forging `Rejected`
        witnesses or panicking on wire-only residuals (`HttpUrlError::Parse`).
-       Standalone `MapErr`, `Or`, and `Any` take `parse_then_refine` (`MapErr`
-       to preserve mapped domain error text; `Or`/`Any` because `Deserializer`
-       cannot be rewound). Transport-level byte caps and nesting depth limits
-       remain the caller's codec responsibility (`VS-TCB-02`).
+       `Or` and `Any` take `parse_then_refine` because `Deserializer` cannot
+       be rewound. Transport-level byte caps and nesting depth limits remain
+       the caller's codec responsibility (`VS-TCB-02`).
      - **Feature-selected macro dispatch:** `crates/vs-core/src/macros/feature_dispatch.rs`
        activates `__vs_emit_serde!` under `#[cfg(feature = "serde")]` via
        crate-root re-exports (`__serde`, `DeserializeRule`,
@@ -921,7 +988,11 @@ document:
      `SchemaRule` family including `HexFixedLower`, `HexFixedAny`, `Trim`,
      `AsciiLowercase`, and `AsciiUppercase`, and short-circuiting `{[]}` and
      `EachChar<EmptyPred>` cleanly) and fail loudly on uninhabited domains or
-     empty intersections. `FIX-06` closed the full lint-capped
+     empty intersections. `FAB-04` scaled coupled-string `FULL_BOUNDARY` byte
+     caps by alphabet max UTF-8 width (`coupled_byte_caps`), snapped bounded
+     multi-byte gaps downward via `largest_reachable_byte_len` so lengths
+     never exceed `p_hi`, and unified bounded snap scans into monomorphic
+     `snap_in_window`. `FIX-06` closed the full lint-capped
      `boundary/testing.rs` + `boundary/proptest.rs` mutation sweep at **856/856**
      mutants (288 caught, 568 unviable, 0 missed, 0 timeouts).
      - **Trusted boundary contract:** `proptest` strategy construction and
@@ -1140,9 +1211,11 @@ document:
      re-exports); detailed in **Unicode TCB** below.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
-   covered by `rust-script --test` and `tests/verify_gate.rs`
-   (`just verify-gate`); `scripts/verus-mutants-oracle` is a pure-bash
-   zero-compile Verus oracle wrapper invoked by `cargo-verus-mutants`.
+   covered by `rust-script --test` (`26/26`) and `tests/verify_gate.rs`
+   (`44/44`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
+   bash + POSIX `awk` 4-axis branch-coverage wrapper invoked by `just coverage`,
+   `scripts/hooks/pre-push`, and `ci.yml`; `scripts/verus-mutants-oracle` is a
+   pure-bash zero-compile Verus oracle wrapper invoked by `cargo-verus-mutants`.
 
 ### Pattern TCB
 
@@ -1204,12 +1277,13 @@ proofs in Verus above Layer 1 `pure_engines`:
   delegates overflow-free cross-scale rational bounds checking to Layer 1
   `DecimalRangeBound::try_new_same_scale` + `DecimalRangeBound::contains`
   (never calling `Decimal::from_i128_with_scale` at runtime in `refine`).
-- **Machine-checked schema exactness (`VS-SCH-01`):** `DecimalPositive` and
-  `DecimalInRange` prove exact `SchemaRule<Decimal>` denotation
-  (`SchemaRule::lemma_schema_exact`) in pure Verus over Layer 2
-  `IntScalarKind::Decimal { scale }` (`[1e-28, +inf)` and canonically
-  scale-reduced `[MIN_REPR / 10^SCALE, MAX_REPR / 10^SCALE]`, linked to
-  `algebra::schema::lemma_reduce_decimal_props`), with zero `assume`/`admit`.
+- **Machine-checked schema exactness (`VS-SCH-01`, `FAB-03`):**
+  `DecimalPositive` and `DecimalInRange` prove exact `SchemaRule<Decimal>`
+  denotation (`SchemaRule::lemma_schema_exact`) in pure Verus over Layer 2
+  `ScalarInterval::Decimal(DecimalInterval)` with per-endpoint canonically
+  reduced `DecimalBound` endpoints (`[1e-28, +inf)` and
+  `[MIN_REPR / 10^SCALE, MAX_REPR / 10^SCALE]`, linked to
+  `lemma_decimal_interval_intersect_assoc`), with zero `assume`/`admit`.
   `DecimalScale` and `DecimalPrecision` constrain stored representation rather
   than mathematical value and deliberately omit `SchemaRule` (`admitted_set!`
   falls back to `"opaque (hand-written refine)"`).
@@ -1236,8 +1310,9 @@ proofs in Verus above Layer 1 `pure_engines`:
   whereas `Decimal::M = (mantissa, scale)` distinguishes representation scale
   and precision (`(10, 1) != (100, 2)`). Zero `Refined::from_proven` calls and
   zero `#[coverage(off)]` annotations exist in `boundary/decimal.rs`;
-  `boundary/testing.rs` evaluates `IntScalarKind::Decimal` intervals cross-scale
-  via Layer 1 `ScaledDecimal::cmp_value` to match Layer 2 `SpecSchema::denotes`.
+  `boundary/testing.rs` evaluates `ScalarInterval::Decimal` intervals
+  cross-scale via Layer 1 `ScaledDecimal::cmp_value` to match Layer 2
+  `SpecSchema::denotes`.
 
 ### Unicode TCB
 
