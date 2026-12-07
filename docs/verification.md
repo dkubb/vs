@@ -309,7 +309,7 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   and mechanically enforcing **100.00% across all 4 axes** (`0` missed regions,
   functions, lines, and **branches** — fail-closed on the `TOTAL` summary row
   because `cargo-llvm-cov 0.8.7` has no `--fail-uncovered-branches` flag;
-  observed total: `35,470` regions, `2,330` functions, `25,437` lines, `1,474`
+  observed total: `35,826` regions, `2,374` functions, `25,879` lines, `1,488`
   branches, `0` missed). `crates/vs-macros/` is explicitly excluded via
   `--ignore-filename-regex` in `.cargo/config.toml` because proc-macro code
   executes inside `rustc` during expansion rather than inside test binaries,
