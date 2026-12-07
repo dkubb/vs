@@ -1190,12 +1190,16 @@ tasks:
 - id: FAB-05
   title: Enforce 100% branch coverage mechanically and sync README, ARCHITECTURE, verification docs, and CI (M1, M4, L5)
   description: Close M1 (mechanically fail just coverage / pre-push / CI when LLVM branch coverage has any missed branch, and document vs-macros exclusion), M4 (state plain-rustc unreachable-arm caveat upfront in README.md), and L5 (fix README total u64 overflow example, document Layer 1 gate_valid TCB sites, doctest README.md, refresh docs/ARCHITECTURE.md §4 and planned markers, update docs/verification.md Kani/Decimal/count claims, update justfile header, and switch mutants.yml to just mutants).
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - FAB-01
   - FAB-02
   - FAB-04
+  git_branch: dkubb/fix/fab-05-branch-gate-and-docs-sync
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FAB-05
+  git_base_revision: 5071b154a6182636a86f1c2293bebcd024a851e1
+  git_head_revision: 5071b154a6182636a86f1c2293bebcd024a851e1
 - id: FAB-06
   title: 'Run final integrated gates, Fable Pass 2 verification, and push verified main to Draft PR #1'
   description: 'Verify all integrated offline gates (including mechanically enforced 4-axis branch coverage), request Fable Pass 2 review in claude_vs_review_0c120fe to confirm closure of H1, M1..M6, L1..L6, and push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1).'
