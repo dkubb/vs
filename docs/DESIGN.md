@@ -97,11 +97,15 @@ Key design choices compared with the legacy runtime-only `whittle` prototype:
   contract (`VS-CORE-02`).
 - **Foreign carriers (`Opaque<T>` vs local newtypes):** `Opaque<T>` wraps any
   third-party type transparently (`Model::M = T`) with zero orphan-rule
-  friction, supplying `VerifiedClone` **only** when `T: Copy`. Because foreign
-  non-`Copy` `Clone`, `Eq`, and `Ord` need not preserve full identity `M = T`,
-  consumers needing verified cloning, `Distinct`, or `Sorted` over a non-`Copy`
-  foreign type define a small local newtype implementing `Model`,
-  `StableModel`, and the verified law traits with per-type evidence.
+  friction, supplying `StableModel` and `VerifiedClone` **only** when
+  `T: Copy` (blocking owned interior-mutability types such as `Cell<T>` at
+  compile time; consumers remain responsible for not wrapping shared references
+  to interior-mutable state such as `&Cell<T>` or `&Atomic*` because stable
+  Rust has no `Freeze` trait). Because foreign non-`Copy` `Clone`, `Eq`, and
+  `Ord` need not preserve full identity `M = T`, consumers needing verified
+  cloning, `Distinct`, or `Sorted` over a non-`Copy` foreign type define a
+  small local newtype implementing `Model`, `StableModel`, and the verified law
+  traits with per-type evidence.
 - **Sealed trust boundaries (`VS-CORE-02`, `VS-API-02`):** `Gate`,
   `PureFilter`, `PipelineCompatible`, `OrCompatible`, and `Implies` (sealed
   across the full `(S, T, W)` triple) cannot be forged by external crates in

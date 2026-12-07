@@ -54,11 +54,11 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `automatically chose triggers` diagnostic on stdout or stderr (`DOG-05`,
   `0` trigger notes across all `13/13` jobs). Current verified counts across
   all 13 jobs (`0` errors and `0` trigger notes across all jobs):
-  `vs-core:default` (`3,409`), `vs-core:hex` (`3,463`), `vs-core:serde`
-  (`3,409`), `vs-core:proptest` (`3,478`), `vs-core:url` (`3,418`),
-  `vs-core:chrono` (`3,515`), `vs-core:decimal` (`3,443`), `vs-core:unicode`
-  (`3,412`), `vs-core:regex,literals` (`3,428`), `vs-core:all-features`
-  (`3,703`), `arch-blocks` (`14`), `verus_downstream:default` (`446`), and
+  `vs-core:default` (`3,428`), `vs-core:hex` (`3,482`), `vs-core:serde`
+  (`3,428`), `vs-core:proptest` (`3,497`), `vs-core:url` (`3,437`),
+  `vs-core:chrono` (`3,534`), `vs-core:decimal` (`3,462`), `vs-core:unicode`
+  (`3,431`), `vs-core:regex,literals` (`3,447`), `vs-core:all-features`
+  (`3,722`), `arch-blocks` (`14`), `verus_downstream:default` (`446`), and
   `verus_downstream:all-features` (`456`).
 - **AST hygiene & mechanical TCB discipline:** `scripts/verify` never skips
   forbidden-construct checks inside TCB modules (`trusted_std.rs` and
@@ -291,7 +291,7 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   and mechanically enforcing **100.00% across all 4 axes** (`0` missed regions,
   functions, lines, and **branches** — fail-closed on the `TOTAL` summary row
   because `cargo-llvm-cov 0.8.7` has no `--fail-uncovered-branches` flag;
-  observed total: `34,933` regions, `2,305` functions, `25,092` lines, `1,462`
+  observed total: `35,470` regions, `2,330` functions, `25,437` lines, `1,474`
   branches, `0` missed). `crates/vs-macros/` is explicitly excluded via
   `--ignore-filename-regex` in `.cargo/config.toml` because proc-macro code
   executes inside `rustc` during expansion rather than inside test binaries,
