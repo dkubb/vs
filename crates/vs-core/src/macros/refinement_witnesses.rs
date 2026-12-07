@@ -294,6 +294,87 @@ crate::refinement! {
     try_weaken try_into_even => EvenInt;
 }
 
+verus! {
+
+/// Custom error enum with tuple and struct variants for residual-wildcard
+/// positive-control verification (`ABL-03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TupleErr {
+    /// Reachable failure variant.
+    Bad,
+    /// Unreachable tuple-payload residual variant.
+    Pair(i32, i32),
+    /// Unreachable struct-payload residual variant.
+    Labeled {
+        /// Numeric code payload.
+        code: u8,
+        /// Extra detail payload.
+        detail: u8,
+    },
+}
+
+impl Model for TupleErr {
+    type M = Self;
+
+    open spec fn model(&self) -> Self {
+        *self
+    }
+}
+
+impl StableModel for TupleErr {
+
+}
+
+/// Custom `Check<i32>` rejecting zero with `TupleErr::Bad` only.
+pub(crate) struct NonZeroTupleCheck;
+
+impl Check<i32> for NonZeroTupleCheck {
+    type Error = TupleErr;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: int) -> bool {
+        raw != 0
+    }
+
+    open spec fn spec_error(_raw: int) -> TupleErr {
+        TupleErr::Bad
+    }
+
+    fn check(v: &i32) -> (res: Result<(), TupleErr>) {
+        if *v != 0 {
+            Ok(())
+        } else {
+            Err(TupleErr::Bad)
+        }
+    }
+}
+
+} // verus!
+impl core::fmt::Display for TupleErr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("tuple residual check failed")
+    }
+}
+
+crate::refinement! {
+    /// Positive control verifying tuple/struct payload wildcards and
+    /// parenthesized explicit residuals remain accepted (`ABL-03`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) NonZeroTupleInt: i32, Filter<NonZeroTupleCheck>;
+    no_proptest;
+
+    /// Domain error for [`NonZeroTupleInt::try_new`].
+    #[derive(Clone, Copy)]
+    error TupleErr => pub(crate) NonZeroTupleError {
+        /// Input was zero.
+        TupleErr::Bad => Zero: "value must be non-zero",
+        unreachable (TupleErr::Pair(_, _) | TupleErr::Labeled { .. }),
+    }
+}
+
 // ─── Verus Proof Witnesses ──────────────────────────────────────────────────
 verus! {
 
@@ -422,10 +503,10 @@ mod tests {
 
     use super::{
         BinaryBit, BoundedNumeric, BoundedNumericError, BoundedVec, CaseTag, DivError, EvenInt,
-        LiftedPairVec, MultFourInt, OutsideBand, PosAlias, PrivateAnyNum, Slot4, Slug, SlugError,
-        SmallTen, UpperWord, narrow_num, wide_num, witness_cross_module_weaken,
-        witness_custom_try_weaken_always_ok, witness_map_err_weaken, witness_slug_empty_error,
-        witness_tier2_positive_alias,
+        LiftedPairVec, MultFourInt, NonZeroTupleError, NonZeroTupleInt, OutsideBand, PosAlias,
+        PrivateAnyNum, Slot4, Slug, SlugError, SmallTen, TupleErr, UpperWord, narrow_num, wide_num,
+        witness_cross_module_weaken, witness_custom_try_weaken_always_ok, witness_map_err_weaken,
+        witness_slug_empty_error, witness_tier2_positive_alias,
     };
     use crate::composition::MapErr;
     use crate::kernel::{Refined, VerifiedClone, VerifiedEq, VerifiedOrd};
@@ -704,6 +785,29 @@ mod tests {
         assert_eq!(EvenInt::from_refined(ev2.into_refined()).into_inner(), 8);
         assert_eq!(EvenInt::try_from(3), Err(DivError::NotDivisible));
         assert_eq!(MultFourInt::try_new(2), Err(DivError::NotDivisible));
+
+        // Positive control for tuple/struct payload wildcards and parenthesized
+        // explicit residuals in `unreachable`.
+        let nz = NonZeroTupleInt::try_from(9).unwrap();
+        assert_eq!(*nz.as_inner(), 9);
+        assert_eq!(*nz.as_ref(), 9);
+        assert_eq!(*nz.as_refined().as_inner(), 9);
+        assert_eq!(
+            NonZeroTupleInt::from_refined(nz.into_refined()).into_inner(),
+            9
+        );
+        let nz_err = NonZeroTupleInt::try_new(0).unwrap_err();
+        assert_eq!(nz_err, NonZeroTupleError::Zero);
+        assert_eq!(nz_err.to_string(), "value must be non-zero");
+        assert_eq!(TupleErr::Bad.to_string(), "tuple residual check failed");
+        assert_eq!(
+            NonZeroTupleError::try_map_source(TupleErr::Pair(1, 2)),
+            None
+        );
+        assert_eq!(
+            NonZeroTupleError::try_map_source(TupleErr::Labeled { code: 1, detail: 2 }),
+            None
+        );
     }
 
     #[cfg(feature = "proptest")]

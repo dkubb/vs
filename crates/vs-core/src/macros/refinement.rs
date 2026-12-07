@@ -208,6 +208,267 @@
 /// }
 /// ```
 ///
+/// A parenthesized `_` catch-all in `unreachable` is rejected at expansion
+/// time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected parenthesized wildcard residual.
+///     #[derive(Debug)]
+///     pub WildParen: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildParenError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable (_),
+///     }
+/// }
+/// ```
+///
+/// A `_` catch-all inside a parenthesized or-pattern is rejected at expansion
+/// time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected parenthesized or-pattern wildcard residual.
+///     #[derive(Debug)]
+///     pub WildParenOr: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildParenOrError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable (StringError::BadChar { .. } | _),
+///     }
+/// }
+/// ```
+///
+/// A `_` catch-all inside multiply nested parentheses is rejected at expansion
+/// time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected deeply nested wildcard residual (`_ | ...`).
+///     #[derive(Debug)]
+///     pub WildDeepParenLeft: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildDeepParenLeftError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable ((_ | StringError::BadChar { .. })),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected deeply nested wildcard residual (`... | _`).
+///     #[derive(Debug)]
+///     pub WildDeepParenRight: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildDeepParenRightError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable ((StringError::BadChar { .. } | _)),
+///     }
+/// }
+/// ```
+///
+/// A leading-`|` wildcard inside parentheses is rejected at expansion time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected leading-pipe parenthesized wildcard residual.
+///     #[derive(Debug)]
+///     pub WildLeadingPipeParen: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildLeadingPipeParenError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable (| _),
+///     }
+/// }
+/// ```
+///
+/// A wildcard in a later parenthesized alternative is rejected at expansion
+/// time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected trailing parenthesized wildcard residual.
+///     #[derive(Debug)]
+///     pub WildLaterParen: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildLaterParenError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable (StringError::BadFirstChar) | (_),
+///     }
+/// }
+/// ```
+///
+/// An `@`-bound `_` catch-all is rejected at expansion time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected at-bound wildcard residual.
+///     #[derive(Debug)]
+///     pub WildAt: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildAtError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable err @ _,
+///     }
+/// }
+/// ```
+///
+/// An `@`-bound parenthesized or-pattern containing `_` is rejected at
+/// expansion time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected at-bound parenthesized wildcard residual.
+///     #[derive(Debug)]
+///     pub WildAtParenOr: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildAtParenOrError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable err @ (StringError::BadChar { .. } | _),
+///     }
+/// }
+/// ```
+///
+/// `ref` and `mut` `@`-bound wildcards (and bare `ref`/`mut` catch-all
+/// bindings) are rejected at expansion time:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected `ref` at-bound wildcard residual.
+///     #[derive(Debug)]
+///     pub WildRefAt: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildRefAtError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable ref err @ (StringError::BadChar { .. } | _),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected `mut` at-bound wildcard residual.
+///     #[derive(Debug)]
+///     pub WildMutAt: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildMutAtError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable mut err @ (StringError::BadChar { .. } | _),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected bare `ref` catch-all residual.
+///     #[derive(Debug)]
+///     pub WildRefBind: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildRefBindError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable ref _err,
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected bare `mut` catch-all residual.
+///     #[derive(Debug)]
+///     pub WildMutBind: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildMutBindError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable mut _err,
+///     }
+/// }
+/// ```
+///
+/// Explicit residual variants with payload wildcards (such as `{ offset: _ }`
+/// or tuple payload `(_, _)`) and parenthesized explicit residual lists remain
+/// accepted:
+///
+/// ```
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Non-empty string with parenthesized explicit residuals and payload wildcards.
+///     #[derive(Debug, Clone, PartialEq, Eq)]
+///     pub NonEmptyLabel: String, NonEmpty;
+///
+///     /// Domain error.
+///     #[derive(Clone, Copy)]
+///     error StringError => pub NonEmptyLabelError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "label must not be empty",
+///         unreachable (StringError::CharCountOutOfRange { .. }
+///             | StringError::ByteLenOutOfRange { .. })
+///             | StringError::BadChar { offset: _ }
+///             | StringError::BadFirstChar
+///             | StringError::BadHexLength { actual: _ },
+///     }
+/// }
+///
+/// assert_eq!(
+///     NonEmptyLabel::try_new(String::new()).unwrap_err(),
+///     NonEmptyLabelError::Empty,
+/// );
+/// assert_eq!(
+///     NonEmptyLabel::try_new("ok".to_string()).unwrap().as_inner(),
+///     "ok",
+/// );
+/// ```
+///
 /// Repeating a mapped variant in `unreachable` trips `unreachable_patterns`:
 ///
 /// ```compile_fail
@@ -3256,7 +3517,10 @@ macro_rules! refinement {
 
     // ─── Error-block parser, wildcard checker, and `VerifiedErrorMapper` ─────
 
-    // Wildcard rejection across ALL `|`-separated branches of `unreachable`.
+    // Recursive-descent wildcard and catch-all rejection across ALL
+    // `|`-separated branches, parenthesized pattern groups, and `@`-bindings of
+    // `unreachable`. Variant payload wildcards (e.g. `Err::Pair(_, _)` or
+    // `Err::Bad { x: _, .. }`) are scanned in `state = mid` and preserved.
     (@check_residual_no_wildcard state = start, toks = [_ $(,)?],) => {
         ::core::compile_error!(
             "refinement!: `unreachable` requires an explicit list of residual source variants; `_` catch-alls are forbidden"
@@ -3269,6 +3533,32 @@ macro_rules! refinement {
     };
     (@check_residual_no_wildcard state = start, toks = [| $($rest:tt)*],) => {
         $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
+    };
+    (@check_residual_no_wildcard state = start, toks = [($($inner:tt)*) $($rest:tt)*],) => {
+        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($inner)*], }
+        $crate::refinement! { @check_residual_no_wildcard state = mid, toks = [$($rest)*], }
+    };
+    (@check_residual_no_wildcard state = start, toks = [ref mut $ident:ident @ $($rest:tt)*],) => {
+        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
+    };
+    (@check_residual_no_wildcard state = start, toks = [ref $ident:ident @ $($rest:tt)*],) => {
+        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
+    };
+    (@check_residual_no_wildcard state = start, toks = [mut $ident:ident @ $($rest:tt)*],) => {
+        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
+    };
+    (@check_residual_no_wildcard state = start, toks = [$ident:ident @ $($rest:tt)*],) => {
+        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
+    };
+    (@check_residual_no_wildcard state = start, toks = [ref $($rest:tt)*],) => {
+        ::core::compile_error!(
+            "refinement!: `unreachable` requires an explicit list of residual source variants; bare `ref` catch-all bindings are forbidden"
+        );
+    };
+    (@check_residual_no_wildcard state = start, toks = [mut $($rest:tt)*],) => {
+        ::core::compile_error!(
+            "refinement!: `unreachable` requires an explicit list of residual source variants; bare `mut` catch-all bindings are forbidden"
+        );
     };
     (@check_residual_no_wildcard state = start, toks = [$head:tt $($rest:tt)*],) => {
         $crate::refinement! { @check_residual_no_wildcard state = mid, toks = [$($rest)*], }
@@ -3473,11 +3763,12 @@ macro_rules! refinement {
                 /// `Some` and declared residual variants to `None` (never panics).
                 #[deny(unreachable_patterns)]
                 #[allow(
+                    unused_parens,
                     clippy::allow_attributes,
                     clippy::missing_const_for_fn,
                     clippy::rest_pat_in_fully_bound_structs,
                     clippy::rest_pattern_accessible_field,
-                    reason = "macro-generated error mapper handles both Copy and Drop source errors and explicit residual `{ .. }` patterns"
+                    reason = "macro-generated error mapper handles both Copy and Drop source errors and explicit parenthesized or `{ .. }` residual patterns"
                 )]
                 #[inline]
                 fn try_map_source(err: $source) -> (out: ::core::option::Option<Self>)
@@ -3669,11 +3960,12 @@ macro_rules! refinement {
                 /// residual branches.
                 #[deny(unreachable_patterns)]
                 #[allow(
+                    unused_parens,
                     clippy::allow_attributes,
                     clippy::missing_const_for_fn,
                     clippy::rest_pat_in_fully_bound_structs,
                     clippy::rest_pattern_accessible_field,
-                    reason = "macro-generated error mapper handles both Copy and Drop source errors and explicit residual `{ .. }` patterns"
+                    reason = "macro-generated error mapper handles both Copy and Drop source errors and explicit parenthesized or `{ .. }` residual patterns"
                 )]
                 #[inline]
                 fn map_source(err: $source) -> (out: Self)
