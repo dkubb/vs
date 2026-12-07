@@ -434,6 +434,185 @@
 /// }
 /// ```
 ///
+/// Bare identifier catch-all bindings (including parenthesized or `@`-bound
+/// forms) are rejected at expansion time; residual variants must be qualified:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected bare identifier catch-all residual.
+///     #[derive(Debug)]
+///     pub WildIdent: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildIdentError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable _err,
+///     }
+/// }
+/// ```
+///
+/// Array and slice catch-alls (such as `[..]` and `[_, _]` on `Or`/`Any`
+/// disjunction errors) are rejected at expansion time:
+///
+/// ```compile_fail
+/// use vs_core::composition::Or;
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected `[..]` array catch-all residual.
+///     #[derive(Debug)]
+///     pub WildArrayRest: String, Or<NonEmpty, NonEmpty>;
+///
+///     /// Error enum.
+///     error [StringError; 2] => pub WildArrayRestError {
+///         /// Both branches reported empty.
+///         [StringError::Empty, StringError::Empty] => BothEmpty: "empty",
+///         unreachable [..],
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::composition::Or;
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// vs_core::refinement! {
+///     /// Rejected `[_, _]` array catch-all residual.
+///     #[derive(Debug)]
+///     pub WildArrayElems: String, Or<NonEmpty, NonEmpty>;
+///
+///     /// Error enum.
+///     error [StringError; 2] => pub WildArrayElemsError {
+///         /// Both branches reported empty.
+///         [StringError::Empty, StringError::Empty] => BothEmpty: "empty",
+///         unreachable [_, _],
+///     }
+/// }
+/// ```
+///
+/// Tuple catch-alls (such as `(_, _)` and `(..)`) are rejected at expansion
+/// time:
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter};
+/// use vs_core::primitive::StringError;
+///
+/// struct PairCheck;
+/// impl Check<String> for PairCheck {
+///     type Error = (StringError, StringError);
+///     fn check(v: &String) -> Result<(), (StringError, StringError)> {
+///         if v.is_empty() {
+///             Err((StringError::Empty, StringError::Empty))
+///         } else {
+///             Ok(())
+///         }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `(_, _)` tuple catch-all residual.
+///     #[derive(Debug)]
+///     pub WildTuple: String, Filter<PairCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error (StringError, StringError) => pub WildTupleError {
+///         /// Both sides empty.
+///         (StringError::Empty, StringError::Empty) => BothEmpty: "empty",
+///         unreachable (_, _),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter};
+/// use vs_core::primitive::StringError;
+///
+/// struct PairRestCheck;
+/// impl Check<String> for PairRestCheck {
+///     type Error = (StringError, StringError);
+///     fn check(v: &String) -> Result<(), (StringError, StringError)> {
+///         if v.is_empty() {
+///             Err((StringError::Empty, StringError::Empty))
+///         } else {
+///             Ok(())
+///         }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `(..)` tuple catch-all residual.
+///     #[derive(Debug)]
+///     pub WildTupleRest: String, Filter<PairRestCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error (StringError, StringError) => pub WildTupleRestError {
+///         /// Both sides empty.
+///         (StringError::Empty, StringError::Empty) => BothEmpty: "empty",
+///         unreachable (..),
+///     }
+/// }
+/// ```
+///
+/// Reference-pattern catch-alls (`& _`, `&mut _`, `&& _`) are rejected at
+/// expansion time:
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter};
+///
+/// struct StrErrCheck;
+/// impl Check<u32> for StrErrCheck {
+///     type Error = &'static str;
+///     fn check(v: &u32) -> Result<(), &'static str> {
+///         if *v == 0 { Err("zero") } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `& _` reference catch-all residual.
+///     #[derive(Debug)]
+///     pub WildRef: u32, Filter<StrErrCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error &'static str => pub WildRefError {
+///         /// Zero input.
+///         "zero" => Zero: "zero",
+///         unreachable & _,
+///     }
+/// }
+/// ```
+///
+/// Macro invocations inside `unreachable` residual patterns are rejected at
+/// expansion time because declarative macros expand outside-in:
+///
+/// ```compile_fail
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// macro_rules! wild {
+///     () => {
+///         _
+///     };
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected macro-expanded wildcard residual.
+///     #[derive(Debug)]
+///     pub WildMacro: String, NonEmpty;
+///
+///     /// Error enum.
+///     error StringError => pub WildMacroError {
+///         /// Empty input.
+///         StringError::Empty => Empty: "empty",
+///         unreachable wild!(),
+///     }
+/// }
+/// ```
+///
 /// Explicit residual variants with payload wildcards (such as `{ offset: _ }`
 /// or tuple payload `(_, _)`) and parenthesized explicit residual lists remain
 /// accepted:
@@ -3517,59 +3696,329 @@ macro_rules! refinement {
 
     // ─── Error-block parser, wildcard checker, and `VerifiedErrorMapper` ─────
 
-    // Recursive-descent wildcard and catch-all rejection across ALL
-    // `|`-separated branches, parenthesized pattern groups, and `@`-bindings of
-    // `unreachable`. Variant payload wildcards (e.g. `Err::Pair(_, _)` or
-    // `Err::Bad { x: _, .. }`) are scanned in `state = mid` and preserved.
-    (@check_residual_no_wildcard state = start, toks = [_ $(,)?],) => {
+    // Recursive-descent catch-all and macro-invocation rejection across ALL
+    // `|`-separated branches, parenthesized groups, tuples, array/slice
+    // patterns, reference prefixes, and `@`-bindings of `unreachable`.
+    //
+    // Semantics (structural irrefutability):
+    // - `P1 | P2 | ...` is a catch-all iff ANY branch is a catch-all (OR-fold).
+    // - Non-empty `(...)` and `[...]` are catch-alls iff EVERY top-level
+    //   comma-separated element is a catch-all (AND-fold; 1-element grouped
+    //   pattern `(Q)` reduces to `Q`).
+    // - Leading `&` / `&&` / `&mut` / `&&mut` and `[ref] [mut] ident @`
+    //   prefixes are stripped iteratively.
+    // - `_`, `..`, bare `ref`/`mut`, and unqualified bare identifiers (other
+    //   than `true`/`false`) are catch-alls; qualified variant paths (including
+    //   payload wildcards like `Err::Pair(_, _)` or `Err::Bad { x: _, .. }`)
+    //   are accepted.
+    // - Macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at
+    //   branch-head position are rejected because macros expand outside-in.
+    (@check_residual_no_wildcard toks = [$($toks:tt)+],) => {
+        $crate::refinement! {
+            @res_top_or
+            cur = [],
+            rest = [$($toks)+],
+        }
+    };
+
+    // Top-level `|` splitter: dispatches each top-level `|`-separated branch
+    // as an independent item-position check and skips standard qualified
+    // two-segment variants in one step so recursion depth stays minimal even
+    // for large `unreachable` lists.
+    (@res_top_or cur = [], rest = [| $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
+    };
+    (@res_top_or cur = [], rest = [$ty:ident :: $var:ident { $($f:tt)* } | $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
+    };
+    (@res_top_or cur = [], rest = [$ty:ident :: $var:ident ( $($f:tt)* ) | $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
+    };
+    (@res_top_or cur = [], rest = [$ty:ident :: $var:ident | $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
+    };
+    (@res_top_or cur = [], rest = [$ty:ident :: $var:ident { $($f:tt)* } $(,)?],) => {};
+    (@res_top_or cur = [], rest = [$ty:ident :: $var:ident ( $($f:tt)* ) $(,)?],) => {};
+    (@res_top_or cur = [], rest = [$ty:ident :: $var:ident $(,)?],) => {};
+    (@res_top_or cur = [$($cur:tt)+], rest = [| $($rest:tt)*],) => {
+        $crate::refinement! { @res_branch toks = [$($cur)+], cont = [(done)], }
+        $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
+    };
+    (@res_top_or cur = [], rest = [$(,)?],) => {};
+    (@res_top_or cur = [$($cur:tt)+], rest = [$(,)?],) => {
+        $crate::refinement! { @res_branch toks = [$($cur)+], cont = [(done)], }
+    };
+    (@res_top_or cur = [$($cur:tt)*], rest = [$head:tt $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [$($cur)* $head], rest = [$($rest)*], }
+    };
+
+    // Single-pass element/or-pattern scanner inside non-empty `(...)` and `[...]`:
+    // OR-folds `|`-alternatives within each element (`or_hit`) and AND-folds
+    // across `,`-separated elements, tracking `<...>` angle depth so generic
+    // commas (e.g. `MyErr::<A, B>::Bad | _`) are never mistaken for tuple commas.
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [| $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = $or_hit, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    // Fast-path qualified two-segment variants inside `(...)` and `[...]`.
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [$ty:ident :: $var:ident { $($f:tt)* } | $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = $or_hit, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [$ty:ident :: $var:ident ( $($f:tt)* ) | $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = $or_hit, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [$ty:ident :: $var:ident | $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = $or_hit, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = false, cur = [], depth = [], rest = [$ty:ident :: $var:ident { $($f:tt)* } , $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_seq or_hit = false, cur = [], depth = [], rest = [$ty:ident :: $var:ident ( $($f:tt)* ) , $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_seq or_hit = false, cur = [], depth = [], rest = [$ty:ident :: $var:ident , $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_seq or_hit = true, cur = [], depth = [], rest = [$ty:ident :: $var:ident { $($f:tt)* } , $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = true, cur = [], depth = [], rest = [$ty:ident :: $var:ident ( $($f:tt)* ) , $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = true, cur = [], depth = [], rest = [$ty:ident :: $var:ident , $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [$ty:ident :: $var:ident { $($f:tt)* }], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = $or_hit, cont = $cont, }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [$ty:ident :: $var:ident ( $($f:tt)* )], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = $or_hit, cont = $cont, }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [$ty:ident :: $var:ident], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = $or_hit, cont = $cont, }
+    };
+    // General `|` alternative boundary at `depth = []`.
+    (@res_seq or_hit = true, cur = [$($cur:tt)+], depth = [], rest = [| $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = true, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = false, cur = [$($cur:tt)+], depth = [], rest = [| $($rest:tt)*], cont = [$($cont:tt)*],) => {
+        $crate::refinement! {
+            @res_branch
+            toks = [$($cur)+],
+            cont = [(seq_or [$($rest)*]) $($cont)*],
+        }
+    };
+    // General `,` element boundary at `depth = []`.
+    (@res_seq or_hit = true, cur = [$($cur:tt)+], depth = [], rest = [, $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = false, cur = [$($cur:tt)+], depth = [], rest = [, $($rest:tt)*], cont = [$($cont:tt)*],) => {
+        $crate::refinement! {
+            @res_branch
+            toks = [$($cur)+],
+            cont = [(seq_and [$($rest)*]) $($cont)*],
+        }
+    };
+    // End of group: empty remainder after a trailing comma (all prior elements were catch-alls).
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_seq or_hit = true, cur = [$($cur:tt)+], depth = [$($depth:tt)*], rest = [], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_seq or_hit = false, cur = [$($cur:tt)+], depth = [$($depth:tt)*], rest = [], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($cur)+], cont = $cont, }
+    };
+    // Angle-bracket depth tracking for generic commas inside `<...>`.
+    (@res_seq or_hit = $or_hit:ident, cur = [$($cur:tt)*], depth = [$($depth:tt)*], rest = [<< $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = $or_hit,
+            cur = [$($cur)* <<],
+            depth = [() () $($depth)*],
+            rest = [$($rest)*],
+            cont = $cont,
+        }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [$($cur:tt)*], depth = [$($depth:tt)*], rest = [< $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = $or_hit,
+            cur = [$($cur)* <],
+            depth = [() $($depth)*],
+            rest = [$($rest)*],
+            cont = $cont,
+        }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [$($cur:tt)*], depth = [() $($depth:tt)*], rest = [> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = $or_hit,
+            cur = [$($cur)* >],
+            depth = [$($depth)*],
+            rest = [$($rest)*],
+            cont = $cont,
+        }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [$($cur:tt)*], depth = [() () $($depth:tt)*], rest = [>> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = $or_hit,
+            cur = [$($cur)* >>],
+            depth = [$($depth)*],
+            rest = [$($rest)*],
+            cont = $cont,
+        }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [$($cur:tt)*], depth = [() $($depth:tt)*], rest = [>> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = $or_hit,
+            cur = [$($cur)* >>],
+            depth = [],
+            rest = [$($rest)*],
+            cont = $cont,
+        }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [$($cur:tt)*], depth = [$($depth:tt)*], rest = [$head:tt $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = $or_hit,
+            cur = [$($cur)* $head],
+            depth = [$($depth)*],
+            rest = [$($rest)*],
+            cont = $cont,
+        }
+    };
+
+    // Single `|`-free, `,`-free pattern branch evaluator.
+    (@res_branch toks = [&& mut $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [&& $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [& mut $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [& $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [ref mut $ident:ident @ $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [ref $ident:ident @ $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [mut $ident:ident @ $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [$ident:ident @ $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [_], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_branch toks = [..], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_branch toks = [ref $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_branch toks = [mut $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_branch toks = [true], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_branch toks = [false], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_branch toks = [$ident:ident], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_branch toks = [()], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_branch toks = [($($inner:tt)+)], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($inner)+], cont = $cont, }
+    };
+    (@res_branch toks = [[]], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_branch toks = [[$($inner:tt)+]], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($inner)+], cont = $cont, }
+    };
+    // Fast-path for standard two-segment qualified enum variants (no macro `!`).
+    (@res_branch toks = [$ty:ident :: $var:ident], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_branch toks = [$ty:ident :: $var:ident { $($fields:tt)* }], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_branch toks = [$ty:ident :: $var:ident ( $($fields:tt)* )], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_branch toks = [$($other:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_check_path toks = [$($other)+], cont = $cont, }
+    };
+
+    // Reject macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at
+    // pattern-head position; accept all other qualified paths and literals.
+    (@res_check_path toks = [:: $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_check_path toks = [$($rest)*], cont = $cont, }
+    };
+    (@res_check_path toks = [$seg:ident ! ($($m:tt)*) $($rest:tt)*], cont = $_cont:tt,) => {
         ::core::compile_error!(
-            "refinement!: `unreachable` requires an explicit list of residual source variants; `_` catch-alls are forbidden"
+            "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
         );
     };
-    (@check_residual_no_wildcard state = start, toks = [_ | $($rest:tt)*],) => {
+    (@res_check_path toks = [$seg:ident ! [$($m:tt)*] $($rest:tt)*], cont = $_cont:tt,) => {
         ::core::compile_error!(
-            "refinement!: `unreachable` requires an explicit list of residual source variants; `_` catch-alls are forbidden"
+            "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
         );
     };
-    (@check_residual_no_wildcard state = start, toks = [| $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = start, toks = [($($inner:tt)*) $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($inner)*], }
-        $crate::refinement! { @check_residual_no_wildcard state = mid, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = start, toks = [ref mut $ident:ident @ $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = start, toks = [ref $ident:ident @ $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = start, toks = [mut $ident:ident @ $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = start, toks = [$ident:ident @ $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = start, toks = [ref $($rest:tt)*],) => {
+    (@res_check_path toks = [$seg:ident ! {$($m:tt)*} $($rest:tt)*], cont = $_cont:tt,) => {
         ::core::compile_error!(
-            "refinement!: `unreachable` requires an explicit list of residual source variants; bare `ref` catch-all bindings are forbidden"
+            "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
         );
     };
-    (@check_residual_no_wildcard state = start, toks = [mut $($rest:tt)*],) => {
+    (@res_check_path toks = [$seg:ident :: $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_check_path toks = [$($rest)*], cont = $cont, }
+    };
+    (@res_check_path toks = [$($other:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+
+    // CPS boolean continuation dispatcher for `@check_residual_no_wildcard`.
+    (@res_bool val = $val:ident, cont = [(seq_or [$($rest:tt)*]) $($cont:tt)*],) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = $val,
+            cur = [],
+            depth = [],
+            rest = [$($rest)*],
+            cont = [$($cont)*],
+        }
+    };
+    (@res_bool val = true, cont = [(seq_and [$($rest:tt)*]) $($cont:tt)*],) => {
+        $crate::refinement! {
+            @res_seq
+            or_hit = false,
+            cur = [],
+            depth = [],
+            rest = [$($rest)*],
+            cont = [$($cont)*],
+        }
+    };
+    (@res_bool val = false, cont = [(seq_and $_rest:tt) $($cont:tt)*],) => {
+        $crate::refinement! { @res_bool val = false, cont = [$($cont)*], }
+    };
+    (@res_bool val = true, cont = [(done)],) => {
         ::core::compile_error!(
-            "refinement!: `unreachable` requires an explicit list of residual source variants; bare `mut` catch-all bindings are forbidden"
+            "refinement!: `unreachable` requires an explicit list of qualified residual source variants; catch-all wildcards and bare bindings are forbidden"
         );
     };
-    (@check_residual_no_wildcard state = start, toks = [$head:tt $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = mid, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = mid, toks = [| $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = mid, toks = [$head:tt $($rest:tt)*],) => {
-        $crate::refinement! { @check_residual_no_wildcard state = mid, toks = [$($rest)*], }
-    };
-    (@check_residual_no_wildcard state = $state:ident, toks = [],) => {};
+    (@res_bool val = false, cont = [(done)],) => {};
 
     // Terminal with `unreachable` residual list (partial mapping proved dead under Verus).
     (
@@ -3590,7 +4039,7 @@ macro_rules! refinement {
         wire_arms = [$($wire_arms:tt)*],
         body = [unreachable $($res_toks:tt)+],
     ) => {
-        $crate::refinement! { @check_residual_no_wildcard state = start, toks = [$($res_toks)+], }
+        $crate::refinement! { @check_residual_no_wildcard toks = [$($res_toks)+], }
         $crate::refinement! {
             @error_emit_partial
             attrs = [$(#[$eattr])*],
@@ -3965,7 +4414,7 @@ macro_rules! refinement {
                     clippy::missing_const_for_fn,
                     clippy::rest_pat_in_fully_bound_structs,
                     clippy::rest_pattern_accessible_field,
-                    reason = "macro-generated error mapper handles both Copy and Drop source errors and explicit parenthesized or `{ .. }` residual patterns"
+                    reason = "macro-generated total error mapper handles both Copy and Drop source errors and explicit parenthesized or `{ .. }` patterns"
                 )]
                 #[inline]
                 fn map_source(err: $source) -> (out: Self)
