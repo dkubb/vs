@@ -1203,7 +1203,7 @@ tasks:
 - id: FAB-06
   title: 'Run final integrated gates, Fable Pass 2 verification, and push verified main to Draft PR #1'
   description: 'Verify all integrated offline gates (including mechanically enforced 4-axis branch coverage), request Fable Pass 2 review in claude_vs_review_0c120fe to confirm closure of H1, M1..M6, L1..L6, and push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1).'
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - FAB-05
