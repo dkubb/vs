@@ -1336,7 +1336,7 @@ tasks:
 - id: ABL2-04
   title: 'Run full integrated offline gates after ABL2-01..ABL2-03 and push verified main to Draft PR #1'
   description: Sync docs/verification.md counts, run all integrated offline gates (scripts/verify 13/13 with 0 trigger notes, just ci, just coverage 100.00% 4-axis, just verify-gate, just kani, fuzz check, cargo deny, just docs, zero latest tags), and push verified main to origin/dkubb/feat/vs-verus-redesign.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - ABL2-01
