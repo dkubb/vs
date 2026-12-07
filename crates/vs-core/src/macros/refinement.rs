@@ -613,15 +613,501 @@
 /// }
 /// ```
 ///
-/// Explicit residual variants with payload wildcards (such as `{ offset: _ }`
-/// or tuple payload `(_, _)`) and parenthesized explicit residual lists remain
-/// accepted:
+/// Single-segment struct and tuple-struct catch-alls (`Body { .. }`,
+/// `Body(..)`, `Body(_)`) and module-root single-type paths
+/// (`crate::Body { .. }`, `self::Body(..)`, `super::Body { .. }`,
+/// `super::super::Body { .. }`, `::Body { .. }`) are rejected at expansion time
+/// by the fail-closed qualified-variant allowlist grammar:
 ///
-/// ```
-/// use vs_core::primitive::{NonEmpty, StringError};
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// struct Body {
+///     code: u8,
+/// }
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.code)
+///     }
+/// }
+/// struct BodyCheck;
+/// impl Check<u32> for BodyCheck {
+///     type Error = Body;
+///     fn check(v: &u32) -> Result<(), Body> {
+///         if *v == 0 { Err(Body { code: 1 }) } else { Ok(()) }
+///     }
+/// }
 ///
 /// vs_core::refinement! {
-///     /// Non-empty string with parenthesized explicit residuals and payload wildcards.
+///     /// Rejected single-segment struct catch-all residual (`Body { .. }`).
+///     #[derive(Debug)]
+///     pub WildStructBraces: u32, Filter<BodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error Body => pub WildStructBracesError {
+///         /// Code 1.
+///         Body { code: 1 } => CodeOne: "code 1",
+///         unreachable Body { .. },
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// struct Body(u8);
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.0)
+///     }
+/// }
+/// struct BodyCheck;
+/// impl Check<u32> for BodyCheck {
+///     type Error = Body;
+///     fn check(v: &u32) -> Result<(), Body> {
+///         if *v == 0 { Err(Body(1)) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected single-segment tuple-struct catch-all residual (`Body(..)`).
+///     #[derive(Debug)]
+///     pub WildTupleStructRest: u32, Filter<BodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error Body => pub WildTupleStructRestError {
+///         /// Code 1.
+///         Body(1) => CodeOne: "code 1",
+///         unreachable Body(..),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// struct Body(u8);
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.0)
+///     }
+/// }
+/// struct BodyCheck;
+/// impl Check<u32> for BodyCheck {
+///     type Error = Body;
+///     fn check(v: &u32) -> Result<(), Body> {
+///         if *v == 0 { Err(Body(1)) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected single-segment tuple-struct catch-all residual (`Body(_)`).
+///     #[derive(Debug)]
+///     pub WildTupleStructWild: u32, Filter<BodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error Body => pub WildTupleStructWildError {
+///         /// Code 1.
+///         Body(1) => CodeOne: "code 1",
+///         unreachable Body(_),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// pub struct Body {
+///     pub code: u8,
+/// }
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.code)
+///     }
+/// }
+/// pub struct BodyCheck;
+/// impl Check<u32> for BodyCheck {
+///     type Error = Body;
+///     fn check(v: &u32) -> Result<(), Body> {
+///         if *v == 0 { Err(Body { code: 1 }) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `crate::Body { .. }` module-root struct catch-all residual.
+///     #[derive(Debug)]
+///     pub WildCrateStruct: u32, Filter<BodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error crate::Body => pub WildCrateStructError {
+///         /// Code 1.
+///         crate::Body { code: 1 } => CodeOne: "code 1",
+///         unreachable crate::Body { .. },
+///     }
+/// }
+///
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// pub struct Body(pub u8);
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.0)
+///     }
+/// }
+/// pub struct BodyCheck;
+/// impl Check<u32> for BodyCheck {
+///     type Error = Body;
+///     fn check(v: &u32) -> Result<(), Body> {
+///         if *v == 0 { Err(Body(1)) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `self::Body(..)` module-root tuple-struct catch-all residual.
+///     #[derive(Debug)]
+///     pub WildSelfStruct: u32, Filter<BodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error self::Body => pub WildSelfStructError {
+///         /// Code 1.
+///         self::Body(1) => CodeOne: "code 1",
+///         unreachable self::Body(..),
+///     }
+/// }
+///
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// pub struct Body {
+///     pub code: u8,
+/// }
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.code)
+///     }
+/// }
+///
+/// mod inner {
+///     use vs_core::kernel::{Check, Filter};
+///
+///     pub struct BodyCheck;
+///     impl Check<u32> for BodyCheck {
+///         type Error = super::Body;
+///         fn check(v: &u32) -> Result<(), super::Body> {
+///             if *v == 0 {
+///                 Err(super::Body { code: 1 })
+///             } else {
+///                 Ok(())
+///             }
+///         }
+///     }
+///
+///     vs_core::refinement! {
+///         /// Rejected `super::Body { .. }` module-root struct catch-all residual.
+///         #[derive(Debug)]
+///         pub WildSuperStruct: u32, Filter<BodyCheck>;
+///         no_proptest;
+///
+///         /// Error enum.
+///         error super::Body => pub WildSuperStructError {
+///             /// Code 1.
+///             super::Body { code: 1 } => CodeOne: "code 1",
+///             unreachable super::Body { .. },
+///         }
+///     }
+/// }
+///
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// pub struct Body {
+///     pub code: u8,
+/// }
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.code)
+///     }
+/// }
+///
+/// mod outer {
+///     pub mod inner {
+///         use vs_core::kernel::{Check, Filter};
+///
+///         pub struct BodyCheck;
+///         impl Check<u32> for BodyCheck {
+///             type Error = super::super::Body;
+///             fn check(v: &u32) -> Result<(), super::super::Body> {
+///                 if *v == 0 {
+///                     Err(super::super::Body { code: 1 })
+///                 } else {
+///                     Ok(())
+///                 }
+///             }
+///         }
+///
+///         vs_core::refinement! {
+///             /// Rejected `super::super::Body { .. }` multi-root struct catch-all residual.
+///             #[derive(Debug)]
+///             pub WildSuperSuperStruct: u32, Filter<BodyCheck>;
+///             no_proptest;
+///
+///             /// Error enum.
+///             error super::super::Body => pub WildSuperSuperStructError {
+///                 /// Code 1.
+///                 super::super::Body { code: 1 } => CodeOne: "code 1",
+///                 unreachable super::super::Body { .. },
+///             }
+///         }
+///     }
+/// }
+///
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// struct Body {
+///     code: u8,
+/// }
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.code)
+///     }
+/// }
+/// struct BodyCheck;
+/// impl Check<u32> for BodyCheck {
+///     type Error = Body;
+///     fn check(v: &u32) -> Result<(), Body> {
+///         if *v == 0 { Err(Body { code: 1 }) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `::Body { .. }` single-segment global-root residual.
+///     #[derive(Debug)]
+///     pub WildGlobalRootStruct: u32, Filter<BodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error Body => pub WildGlobalRootStructError {
+///         /// Code 1.
+///         Body { code: 1 } => CodeOne: "code 1",
+///         unreachable ::Body { .. },
+///     }
+/// }
+/// ```
+///
+/// Generic single-segment structs (`Body::<u8> { .. }`), module-root struct
+/// catch-alls nested in arrays (`[crate::Body { .. }, _]`), range patterns
+/// (`0..=255`), and empty unit/array patterns (`()`) also fail closed:
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// struct Body<T> {
+///     code: T,
+/// }
+/// impl<T: Copy> Model for Body<T> {
+///     type M = Self;
+/// }
+/// impl<T: Copy> StableModel for Body<T> {}
+/// impl<T: core::fmt::Display> core::fmt::Display for Body<T> {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.code)
+///     }
+/// }
+/// struct GenericBodyCheck;
+/// impl Check<u32> for GenericBodyCheck {
+///     type Error = Body<u8>;
+///     fn check(v: &u32) -> Result<(), Body<u8>> {
+///         if *v == 0 { Err(Body { code: 1 }) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected generic single-segment struct residual (`Body::<u8> { .. }`).
+///     #[derive(Debug)]
+///     pub WildGenericStruct: u32, Filter<GenericBodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error Body<u8> => pub WildGenericStructError {
+///         /// Code 1.
+///         Body { code: 1 } => CodeOne: "code 1",
+///         unreachable Body::<u8> { .. },
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// pub struct Body {
+///     pub code: u8,
+/// }
+/// impl Model for Body {
+///     type M = Self;
+/// }
+/// impl StableModel for Body {}
+/// impl core::fmt::Display for Body {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "body {}", self.code)
+///     }
+/// }
+/// pub struct PairBodyCheck;
+/// impl Check<u32> for PairBodyCheck {
+///     type Error = [Body; 2];
+///     fn check(v: &u32) -> Result<(), [Body; 2]> {
+///         if *v == 0 {
+///             Err([Body { code: 1 }, Body { code: 1 }])
+///         } else {
+///             Ok(())
+///         }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `[crate::Body { .. }, _]` array-nested module-root catch-all.
+///     #[derive(Debug)]
+///     pub WildArrayCrateStruct: u32, Filter<PairBodyCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error [crate::Body; 2] => pub WildArrayCrateStructError {
+///         /// Both code 1.
+///         [crate::Body { code: 1 }, crate::Body { code: 1 }] => BothOne: "both 1",
+///         unreachable [crate::Body { .. }, _],
+///     }
+/// }
+///
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter};
+///
+/// struct ByteErrCheck;
+/// impl Check<u32> for ByteErrCheck {
+///     type Error = u8;
+///     fn check(v: &u32) -> Result<(), u8> {
+///         if *v == 0 { Err(1) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected range-pattern catch-all (`0..=255`).
+///     #[derive(Debug)]
+///     pub WildRange: u32, Filter<ByteErrCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error u8 => pub WildRangeError {
+///         /// Code 1.
+///         1 => One: "one",
+///         unreachable 0..=255,
+///     }
+/// }
+/// ```
+///
+/// Explicit residual variants with payload wildcards (such as `{ offset: _ }`
+/// or tuple payload `(_, _)`), module-qualified paths (such as
+/// `crate::primitive::StringError::BadChar { .. }` and
+/// `self::LocalErr::Variant { .. }`), generic turbofish paths, parenthesized
+/// explicit residual lists, and refutable array patterns (`[StringError::Empty, _]`)
+/// remain accepted:
+///
+/// ```
+/// use vs_core::composition::Or;
+/// use vs_core::kernel::{Check, Filter, Model, StableModel};
+/// use vs_core::primitive::{NonEmpty, StringError};
+///
+/// mod primitive {
+///     pub use vs_core::primitive::StringError;
+/// }
+///
+/// #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// pub enum LocalErr {
+///     Active,
+///     Variant { code: u8 },
+///     Pair(u8, u8),
+/// }
+/// impl Model for LocalErr {
+///     type M = Self;
+/// }
+/// impl StableModel for LocalErr {}
+/// impl core::fmt::Display for LocalErr {
+///     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+///         write!(f, "{self:?}")
+///     }
+/// }
+/// struct LocalCheck;
+/// impl Check<u32> for LocalCheck {
+///     type Error = LocalErr;
+///     fn check(v: &u32) -> Result<(), LocalErr> {
+///         if *v == 0 { Err(LocalErr::Active) } else { Ok(()) }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Non-empty string with qualified `crate::...` and payload wildcards.
 ///     #[derive(Debug, Clone, PartialEq, Eq)]
 ///     pub NonEmptyLabel: String, NonEmpty;
 ///
@@ -632,20 +1118,88 @@
 ///         StringError::Empty => Empty: "label must not be empty",
 ///         unreachable (StringError::CharCountOutOfRange { .. }
 ///             | StringError::ByteLenOutOfRange { .. })
-///             | StringError::BadChar { offset: _ }
+///             | crate::primitive::StringError::BadChar { offset: _ }
 ///             | StringError::BadFirstChar
 ///             | StringError::BadHexLength { actual: _ },
 ///     }
 /// }
 ///
-/// assert_eq!(
-///     NonEmptyLabel::try_new(String::new()).unwrap_err(),
-///     NonEmptyLabelError::Empty,
-/// );
-/// assert_eq!(
-///     NonEmptyLabel::try_new("ok".to_string()).unwrap().as_inner(),
-///     "ok",
-/// );
+/// vs_core::refinement! {
+///     /// Positive control for `self::LocalErr::Variant { .. }` and `LocalErr::Pair(_, _)`.
+///     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///     pub LocalNonZero: u32, Filter<LocalCheck>;
+///     no_proptest;
+///
+///     /// Domain error.
+///     #[derive(Clone, Copy)]
+///     error LocalErr => pub LocalNonZeroError {
+///         /// Zero input.
+///         LocalErr::Active => Zero: "must be non-zero",
+///         unreachable self::LocalErr::Variant { .. } | LocalErr::Pair(_, _),
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Positive control for refutable array residual `[StringError::Empty, _]`.
+///     #[derive(Debug, Clone, PartialEq, Eq)]
+///     pub OrNonEmpty: String, Or<NonEmpty, NonEmpty>;
+///
+///     /// Domain error.
+///     #[derive(Clone, Copy)]
+///     error [StringError; 2] => pub OrNonEmptyError {
+///         /// Non-empty residuals.
+///         [
+///             StringError::CharCountOutOfRange { .. }
+///             | StringError::ByteLenOutOfRange { .. }
+///             | StringError::BadChar { .. }
+///             | StringError::BadFirstChar
+///             | StringError::BadHexLength { .. },
+///             StringError::CharCountOutOfRange { .. }
+///             | StringError::ByteLenOutOfRange { .. }
+///             | StringError::BadChar { .. }
+///             | StringError::BadFirstChar
+///             | StringError::BadHexLength { .. },
+///         ] => Other: "other",
+///         unreachable [StringError::Empty, _] | [_, StringError::Empty],
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Positive control for turbofish qualified enum variant paths.
+///     #[derive(Debug, Clone, PartialEq, Eq)]
+///     pub NonEmptyIds: Vec<u8>, vs_core::primitive::LenItems<1, 4>;
+///     no_proptest;
+///
+///     /// Domain error.
+///     #[derive(Clone, Copy)]
+///     error vs_core::primitive::CollectionError<core::convert::Infallible> => pub NonEmptyIdsError {
+///         /// Length out of range.
+///         vs_core::primitive::CollectionError::LenOutOfRange { actual } => OutOfRange {
+///             /// Observed length.
+///             actual: usize,
+///         }: "length {actual} out of range",
+///         unreachable vs_core::primitive::CollectionError::<core::convert::Infallible>::BadItem { .. }
+///             | vs_core::primitive::CollectionError::DuplicateKey { .. }
+///             | vs_core::primitive::CollectionError::Unsorted { .. }
+///             | vs_core::primitive::CollectionError::ForbiddenItem { .. }
+///             | vs_core::primitive::CollectionError::NoneMatched,
+///     }
+/// }
+///
+/// fn main() {
+///     assert_eq!(
+///         NonEmptyLabel::try_new(String::new()).unwrap_err(),
+///         NonEmptyLabelError::Empty,
+///     );
+///     assert_eq!(
+///         NonEmptyLabel::try_new("ok".to_string()).unwrap().as_inner(),
+///         "ok",
+///     );
+///     assert_eq!(LocalNonZero::try_new(0).unwrap_err(), LocalNonZeroError::Zero);
+///     assert_eq!(*LocalNonZero::try_new(1).unwrap().as_inner(), 1);
+///     assert_eq!(OrNonEmpty::try_new("ok".to_string()).unwrap().as_inner(), "ok");
+///     assert_eq!(NonEmptyIds::try_new(vec![1]).unwrap().as_inner(), &[1]);
+/// }
 /// ```
 ///
 /// Repeating a mapped variant in `unreachable` trips `unreachable_patterns`:
@@ -3696,23 +4250,32 @@ macro_rules! refinement {
 
     // ─── Error-block parser, wildcard checker, and `VerifiedErrorMapper` ─────
 
-    // Recursive-descent catch-all and macro-invocation rejection across ALL
-    // `|`-separated branches, parenthesized groups, tuples, array/slice
-    // patterns, reference prefixes, and `@`-bindings of `unreachable`.
+    // Recursive-descent fail-closed allowlist checker across ALL `|`-separated
+    // branches, parenthesized groups, tuples, array/slice patterns, reference
+    // prefixes, and `@`-bindings of `unreachable`.
     //
-    // Semantics (structural irrefutability):
-    // - `P1 | P2 | ...` is a catch-all iff ANY branch is a catch-all (OR-fold).
-    // - Non-empty `(...)` and `[...]` are catch-alls iff EVERY top-level
-    //   comma-separated element is a catch-all (AND-fold; 1-element grouped
-    //   pattern `(Q)` reduces to `Q`).
+    // Semantics (allowlist polarity — fails closed on any unrecognized shape):
+    // - `P1 | P2 | ...` is rejected iff ANY branch is rejected (OR-fold).
+    // - Non-empty `(...)` and `[...]` are rejected iff EVERY top-level
+    //   comma-separated element is rejected (AND-fold; 1-element grouped
+    //   pattern `(Q)` reduces to `Q`). Empty `()` and `[]` fail closed.
     // - Leading `&` / `&&` / `&mut` / `&&mut` and `[ref] [mut] ident @`
     //   prefixes are stripped iteratively.
-    // - `_`, `..`, bare `ref`/`mut`, and unqualified bare identifiers (other
-    //   than `true`/`false`) are catch-alls; qualified variant paths (including
-    //   payload wildcards like `Err::Pair(_, _)` or `Err::Bad { x: _, .. }`)
-    //   are accepted.
-    // - Macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at
-    //   branch-head position are rejected because macros expand outside-in.
+    // - ONLY explicitly allowlisted refutable forms are accepted (`val = false`):
+    //   - `true`, `false`, and scalar literals (`$lit:literal`, `- $lit:literal`);
+    //   - qualified enum-variant paths with optional leading `::` and zero or
+    //     more leading module-root segments (`crate::`, `self::`, `super::`,
+    //     which do NOT count toward the segment minimum), followed by AT LEAST
+    //     TWO `::`-separated identifier segments (with optional turbofish
+    //     `::<...>` on non-terminal segments), optionally followed by a single
+    //     `{ ... }` or `( ... )` payload group and nothing else.
+    // - Macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at any
+    //   segment position emit an immediate `compile_error!`.
+    // - Every other token sequence (including `_`, `..`, bare bindings,
+    //   single-segment structs `Body { .. }` / `Body(..)` / `Body(_)`,
+    //   module-root single-segment paths `crate::Body { .. }` / `self::Body(..)`
+    //   / `super::Body { .. }` / `::Body { .. }`, and range patterns) fails
+    //   closed (`val = true`).
     (@check_residual_no_wildcard toks = [$($toks:tt)+],) => {
         $crate::refinement! {
             @res_top_or
@@ -3722,11 +4285,21 @@ macro_rules! refinement {
     };
 
     // Top-level `|` splitter: dispatches each top-level `|`-separated branch
-    // as an independent item-position check and skips standard qualified
+    // as an independent item-position check and skips standard non-module-root
     // two-segment variants in one step so recursion depth stays minimal even
     // for large `unreachable` lists.
     (@res_top_or cur = [], rest = [| $($rest:tt)*],) => {
         $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
+    };
+    // Never fast-path module-root prefixes (`crate::`, `self::`, `super::`).
+    (@res_top_or cur = [], rest = [crate $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [crate], rest = [$($rest)*], }
+    };
+    (@res_top_or cur = [], rest = [self $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [self], rest = [$($rest)*], }
+    };
+    (@res_top_or cur = [], rest = [super $($rest:tt)*],) => {
+        $crate::refinement! { @res_top_or cur = [super], rest = [$($rest)*], }
     };
     (@res_top_or cur = [], rest = [$ty:ident :: $var:ident { $($f:tt)* } | $($rest:tt)*],) => {
         $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
@@ -3758,6 +4331,16 @@ macro_rules! refinement {
     // commas (e.g. `MyErr::<A, B>::Bad | _`) are never mistaken for tuple commas.
     (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [| $($rest:tt)*], cont = $cont:tt,) => {
         $crate::refinement! { @res_seq or_hit = $or_hit, cur = [], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    // Never fast-path module-root prefixes (`crate::`, `self::`, `super::`).
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [crate $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = $or_hit, cur = [crate], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [self $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = $or_hit, cur = [self], depth = [], rest = [$($rest)*], cont = $cont, }
+    };
+    (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [super $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_seq or_hit = $or_hit, cur = [super], depth = [], rest = [$($rest)*], cont = $cont, }
     };
     // Fast-path qualified two-segment variants inside `(...)` and `[...]`.
     (@res_seq or_hit = $or_hit:ident, cur = [], depth = [], rest = [$ty:ident :: $var:ident { $($f:tt)* } | $($rest:tt)*], cont = $cont:tt,) => {
@@ -3890,7 +4473,9 @@ macro_rules! refinement {
         }
     };
 
-    // Single `|`-free, `,`-free pattern branch evaluator.
+    // Single `|`-free, `,`-free pattern branch evaluator (allowlist polarity:
+    // ONLY explicitly allowlisted refutable patterns yield `val = false`;
+    // every unrecognized or single-segment shape fails closed to `val = true`).
     (@res_branch toks = [&& mut $($rest:tt)+], cont = $cont:tt,) => {
         $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
     };
@@ -3915,40 +4500,39 @@ macro_rules! refinement {
     (@res_branch toks = [$ident:ident @ $($rest:tt)+], cont = $cont:tt,) => {
         $crate::refinement! { @res_branch toks = [$($rest)+], cont = $cont, }
     };
-    (@res_branch toks = [_], cont = $cont:tt,) => {
-        $crate::refinement! { @res_bool val = true, cont = $cont, }
-    };
-    (@res_branch toks = [..], cont = $cont:tt,) => {
-        $crate::refinement! { @res_bool val = true, cont = $cont, }
-    };
-    (@res_branch toks = [ref $($rest:tt)*], cont = $cont:tt,) => {
-        $crate::refinement! { @res_bool val = true, cont = $cont, }
-    };
-    (@res_branch toks = [mut $($rest:tt)*], cont = $cont:tt,) => {
-        $crate::refinement! { @res_bool val = true, cont = $cont, }
-    };
+    // Allowlisted refutable literal patterns.
     (@res_branch toks = [true], cont = $cont:tt,) => {
         $crate::refinement! { @res_bool val = false, cont = $cont, }
     };
     (@res_branch toks = [false], cont = $cont:tt,) => {
         $crate::refinement! { @res_bool val = false, cont = $cont, }
     };
-    (@res_branch toks = [$ident:ident], cont = $cont:tt,) => {
-        $crate::refinement! { @res_bool val = true, cont = $cont, }
-    };
-    (@res_branch toks = [()], cont = $cont:tt,) => {
+    (@res_branch toks = [$lit:literal], cont = $cont:tt,) => {
         $crate::refinement! { @res_bool val = false, cont = $cont, }
     };
+    (@res_branch toks = [- $lit:literal], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    // Non-empty grouped / tuple / array / slice patterns (recursively checked;
+    // empty `()` and `[]` are NOT allowlisted and fail closed).
     (@res_branch toks = [($($inner:tt)+)], cont = $cont:tt,) => {
         $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($inner)+], cont = $cont, }
-    };
-    (@res_branch toks = [[]], cont = $cont:tt,) => {
-        $crate::refinement! { @res_bool val = false, cont = $cont, }
     };
     (@res_branch toks = [[$($inner:tt)+]], cont = $cont:tt,) => {
         $crate::refinement! { @res_seq or_hit = false, cur = [], depth = [], rest = [$($inner)+], cont = $cont, }
     };
-    // Fast-path for standard two-segment qualified enum variants (no macro `!`).
+    // Module-root prefixes must never hit the two-segment variant fast paths.
+    (@res_branch toks = [crate $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_start toks = [crate $($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [self $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_start toks = [self $($rest)+], cont = $cont, }
+    };
+    (@res_branch toks = [super $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_start toks = [super $($rest)+], cont = $cont, }
+    };
+    // Fast-path for standard non-module-root two-segment qualified enum
+    // variants (no macro `!`).
     (@res_branch toks = [$ty:ident :: $var:ident], cont = $cont:tt,) => {
         $crate::refinement! { @res_bool val = false, cont = $cont, }
     };
@@ -3958,35 +4542,162 @@ macro_rules! refinement {
     (@res_branch toks = [$ty:ident :: $var:ident ( $($fields:tt)* )], cont = $cont:tt,) => {
         $crate::refinement! { @res_bool val = false, cont = $cont, }
     };
+    // All remaining shapes must pass the fail-closed qualified-variant grammar.
     (@res_branch toks = [$($other:tt)+], cont = $cont:tt,) => {
-        $crate::refinement! { @res_check_path toks = [$($other)+], cont = $cont, }
+        $crate::refinement! { @res_path_start toks = [$($other)+], cont = $cont, }
     };
 
-    // Reject macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at
-    // pattern-head position; accept all other qualified paths and literals.
-    (@res_check_path toks = [:: $($rest:tt)*], cont = $cont:tt,) => {
-        $crate::refinement! { @res_check_path toks = [$($rest)*], cont = $cont, }
+    // Fail-closed allowlist grammar for qualified enum-variant paths.
+    //
+    // Accepts ONLY:
+    //   `[::]? (crate:: | self:: | super::)* Seg0 (::<...>)? :: Seg1 (::<...> :: SegN)* ({...} | (...))?`
+    // where `Seg0` and `Seg1` are non-module-root identifiers (at least two
+    // `::`-separated identifier segments after stripping optional leading `::`
+    // and any leading `crate::`/`self::`/`super::` module-root prefixes).
+    // Macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at any
+    // segment position produce an immediate `compile_error!`.
+    // Every other token sequence fails closed (`val = true`).
+    (@res_path_start toks = [:: $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_roots toks = [$($rest)+], cont = $cont, }
     };
-    (@res_check_path toks = [$seg:ident ! ($($m:tt)*) $($rest:tt)*], cont = $_cont:tt,) => {
+    (@res_path_start toks = [$($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_roots toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_start toks = [], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+
+    // Strip leading module-root prefixes (`crate::`, `self::`, `super::`)
+    // without counting them as the enum-type segment (`crate::Body { .. }` has
+    // only 1 non-module-root segment -> rejected).
+    (@res_path_roots toks = [crate $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_root_sep toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_roots toks = [self $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_root_sep toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_roots toks = [super $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_root_sep toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_roots toks = [$($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_seg0 toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_roots toks = [], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_path_root_sep toks = [:: $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_roots toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_root_sep toks = [$($other:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+
+    // Segment 0 (enum type or leading module): must be followed by `::` (after
+    // optional turbofish) and at least one further segment.
+    (@res_path_seg0 toks = [$seg:ident ! ($($m:tt)*) $($rest:tt)*], cont = $_cont:tt,) => {
         ::core::compile_error!(
             "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
         );
     };
-    (@res_check_path toks = [$seg:ident ! [$($m:tt)*] $($rest:tt)*], cont = $_cont:tt,) => {
+    (@res_path_seg0 toks = [$seg:ident ! [$($m:tt)*] $($rest:tt)*], cont = $_cont:tt,) => {
         ::core::compile_error!(
             "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
         );
     };
-    (@res_check_path toks = [$seg:ident ! {$($m:tt)*} $($rest:tt)*], cont = $_cont:tt,) => {
+    (@res_path_seg0 toks = [$seg:ident ! {$($m:tt)*} $($rest:tt)*], cont = $_cont:tt,) => {
         ::core::compile_error!(
             "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
         );
     };
-    (@res_check_path toks = [$seg:ident :: $($rest:tt)*], cont = $cont:tt,) => {
-        $crate::refinement! { @res_check_path toks = [$($rest)*], cont = $cont, }
+    (@res_path_seg0 toks = [$seg:ident :: << $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [() ()], toks = [$($rest)+], cont = $cont, }
     };
-    (@res_check_path toks = [$($other:tt)*], cont = $cont:tt,) => {
+    (@res_path_seg0 toks = [$seg:ident :: < $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [()], toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_seg0 toks = [$seg:ident :: $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_seg1 toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_seg0 toks = [$($other:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+
+    // Segment >= 1 (enum variant or subsequent module/type segment): accepts
+    // unit variant, single `{ ... }` or `( ... )` payload with no trailing
+    // tokens, optional turbofish before another `:: Segment`, or further
+    // `::`-separated segments. Terminal arm fails closed.
+    (@res_path_seg1 toks = [$seg:ident ! ($($m:tt)*) $($rest:tt)*], cont = $_cont:tt,) => {
+        ::core::compile_error!(
+            "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
+        );
+    };
+    (@res_path_seg1 toks = [$seg:ident ! [$($m:tt)*] $($rest:tt)*], cont = $_cont:tt,) => {
+        ::core::compile_error!(
+            "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
+        );
+    };
+    (@res_path_seg1 toks = [$seg:ident ! {$($m:tt)*} $($rest:tt)*], cont = $_cont:tt,) => {
+        ::core::compile_error!(
+            "refinement!: `unreachable` residual patterns must list explicit variants directly; macro invocations are forbidden"
+        );
+    };
+    (@res_path_seg1 toks = [$seg:ident], cont = $cont:tt,) => {
         $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_path_seg1 toks = [$seg:ident { $($fields:tt)* }], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_path_seg1 toks = [$seg:ident ( $($fields:tt)* )], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = false, cont = $cont, }
+    };
+    (@res_path_seg1 toks = [$seg:ident :: << $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [() ()], toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_seg1 toks = [$seg:ident :: < $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [()], toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_seg1 toks = [$seg:ident :: $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_seg1 toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_seg1 toks = [$($other:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+
+    // Skip balanced `<...>` turbofish generic arguments inside a qualified path,
+    // then require `:: Segment` (rejecting generic single-segment structs like
+    // `Body::<u8> { .. }`).
+    (@res_path_skip_args depth = [()], toks = [> :: $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_seg1 toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_skip_args depth = [() ()], toks = [>> :: $($rest:tt)+], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_seg1 toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_skip_args depth = [()], toks = [> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_path_skip_args depth = [() ()], toks = [>> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_path_skip_args depth = [() () $($d:tt)+], toks = [>> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [$($d)+], toks = [$($rest)*], cont = $cont, }
+    };
+    (@res_path_skip_args depth = [() $($d:tt)+], toks = [> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [$($d)+], toks = [$($rest)*], cont = $cont, }
+    };
+    (@res_path_skip_args depth = [$($d:tt)+], toks = [<< $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [() () $($d)+], toks = [$($rest)*], cont = $cont, }
+    };
+    (@res_path_skip_args depth = [$($d:tt)+], toks = [< $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [() $($d)+], toks = [$($rest)*], cont = $cont, }
+    };
+    (@res_path_skip_args depth = [()], toks = [>> $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
+    };
+    (@res_path_skip_args depth = [$($d:tt)+], toks = [$head:tt $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_path_skip_args depth = [$($d)+], toks = [$($rest)*], cont = $cont, }
+    };
+    (@res_path_skip_args depth = [$($d:tt)*], toks = [], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
     };
 
     // CPS boolean continuation dispatcher for `@check_residual_no_wildcard`.

@@ -46,7 +46,7 @@ crate::refinement! {
             /// UTF-8 byte offset of the first offending character.
             offset: usize,
         }: "invalid slug character at byte offset {offset}",
-        unreachable StringError::CharCountOutOfRange { .. }
+        unreachable crate::primitive::StringError::CharCountOutOfRange { .. }
             | StringError::ByteLenOutOfRange { .. }
             | StringError::BadFirstChar
             | StringError::BadHexLength { .. },
@@ -371,7 +371,7 @@ crate::refinement! {
     error TupleErr => pub(crate) NonZeroTupleError {
         /// Input was zero.
         TupleErr::Bad => Zero: "value must be non-zero",
-        unreachable (TupleErr::Pair(_, _) | TupleErr::Labeled { .. }),
+        unreachable (self::TupleErr::Pair(_, _) | TupleErr::Labeled { .. }),
     }
 }
 
