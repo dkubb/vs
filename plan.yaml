@@ -1179,10 +1179,14 @@ tasks:
 - id: FAB-04
   title: Fix coupled-string SizeProfile byte-cap cliff, round-down gap snapping, and snap helper factoring (L3, L4)
   description: Close L3 (prevent SizeProfile::FULL_BOUNDARY 256-byte cliff from shrinking non-ASCII coverage on coupled LenChars∩LenBytes rules) and L4 (round down to largest reachable byte length <= p_hi when >= exact_min_b instead of rounding up past p_hi, and factor duplicated +3/+2 bounded search loops into one clean helper). Verify 100.00% 4-axis coverage, 0 missed mutants, and Verus proofs.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - FAB-03
+  git_branch: dkubb/fix/fab-04-proptest-profile-cliff-and-snap
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FAB-04
+  git_base_revision: b17793c580ca71a0394de6623ad939856cf417e5
+  git_head_revision: b17793c580ca71a0394de6623ad939856cf417e5
 - id: FAB-05
   title: Enforce 100% branch coverage mechanically and sync README, ARCHITECTURE, verification docs, and CI (M1, M4, L5)
   description: Close M1 (mechanically fail just coverage / pre-push / CI when LLVM branch coverage has any missed branch, and document vs-macros exclusion), M4 (state plain-rustc unreachable-arm caveat upfront in README.md), and L5 (fix README total u64 overflow example, document Layer 1 gate_valid TCB sites, doctest README.md, refresh docs/ARCHITECTURE.md §4 and planned markers, update docs/verification.md Kani/Decimal/count claims, update justfile header, and switch mutants.yml to just mutants).
