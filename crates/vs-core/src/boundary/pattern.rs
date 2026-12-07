@@ -204,7 +204,7 @@ impl<S: StrCarrier, P: RegexPattern> SpecRule<S> for Pattern<P> {
     }
 
     open spec fn spec_admits(raw: Seq<char>) -> bool {
-        spec_regex_denotes(P::PATTERN@, raw)
+        spec_regex_valid(P::PATTERN@) && spec_regex_denotes(P::PATTERN@, raw)
     }
 
     open spec fn spec_canon(raw: Seq<char>) -> Seq<char> {
@@ -212,7 +212,7 @@ impl<S: StrCarrier, P: RegexPattern> SpecRule<S> for Pattern<P> {
     }
 
     open spec fn spec_carried(val: Seq<char>) -> bool {
-        spec_regex_denotes(P::PATTERN@, val)
+        spec_regex_valid(P::PATTERN@) && spec_regex_denotes(P::PATTERN@, val)
     }
 
     open spec fn spec_error(_raw: Seq<char>) -> PatternError {
@@ -267,14 +267,36 @@ impl<S: StrCarrier, P: RegexPattern> PreservesAsciiUppercase<S> for Pattern<P> {
     }
 }
 
+#[expect(
+    clippy::option_if_let_else,
+    reason = "Verus model proof uses explicit Result match rather than closure combinator"
+)]
+fn pattern_schema(pattern: &'static str) -> (s: Schema)
+    ensures
+        s.model() == if spec_regex_valid(pattern@) {
+            SpecSchema::Regex(pattern@)
+        } else {
+            SpecSchema::Empty
+        },
+{
+    match Schema::try_regex(pattern) {
+        Ok(s) => s,
+        Err(_) => Schema::empty(),
+    }
+}
+
 impl<S: StrCarrier + StrSchemaValue, P: RegexPattern> SchemaRule<S> for Pattern<P> {
     open spec fn spec_schema() -> SpecSchema {
-        SpecSchema::Regex(P::PATTERN@)
+        if spec_regex_valid(P::PATTERN@) {
+            SpecSchema::Regex(P::PATTERN@)
+        } else {
+            SpecSchema::Empty
+        }
     }
 
     #[inline]
     fn schema() -> (s: Schema) {
-        Schema::regex(P::PATTERN)
+        pattern_schema(P::PATTERN)
     }
 
     proof fn lemma_schema_exact(v: Seq<char>) {
@@ -881,6 +903,17 @@ mod tests {
         assert_eq!(
             Schema::try_regex("a{1000}{1000}{1000}"),
             Err(PatternError::InvalidPattern),
+        );
+
+        // Malformed handwritten `RegexPattern` cannot forge an unvalidated
+        // `SchemaView::Regex` via `SchemaRule::schema()`.
+        assert_eq!(
+            <Pattern<HandwrittenUnclosed> as SchemaRule<String>>::schema(),
+            Schema::empty(),
+        );
+        assert_eq!(
+            <Pattern<HandwrittenGroupBreakout> as SchemaRule<String>>::schema(),
+            Schema::empty(),
         );
     }
 

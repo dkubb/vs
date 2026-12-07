@@ -57,8 +57,8 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `vs-core:default` (`3,409`), `vs-core:hex` (`3,463`), `vs-core:serde`
   (`3,409`), `vs-core:proptest` (`3,478`), `vs-core:url` (`3,418`),
   `vs-core:chrono` (`3,515`), `vs-core:decimal` (`3,443`), `vs-core:unicode`
-  (`3,412`), `vs-core:regex,literals` (`3,427`), `vs-core:all-features`
-  (`3,702`), `arch-blocks` (`14`), `verus_downstream:default` (`446`), and
+  (`3,412`), `vs-core:regex,literals` (`3,428`), `vs-core:all-features`
+  (`3,703`), `arch-blocks` (`14`), `verus_downstream:default` (`446`), and
   `verus_downstream:all-features` (`456`).
 - **AST hygiene & mechanical TCB discipline:** `scripts/verify` never skips
   forbidden-construct checks inside TCB modules (`trusted_std.rs` and
@@ -1257,7 +1257,9 @@ execution in Layer 4:
   `uninterp spec fn` in `crates/vs-core/src/algebra/schema.rs` (registered 1:1
   in `TCB_MANIFEST`). `Pattern<P>` implements `SpecRule<S>` (for all
   `StrCarrier`s: `String`, `&str`, `Box<str>`, `Cow<'_, str>`) and
-  `SchemaRule<S>` (`Schema::regex(P::PATTERN)` -> `SchemaView::Regex`) against
+  `SchemaRule<S>` (routing through `Schema::try_regex(P::PATTERN)`, collapsing
+  malformed handwritten `RegexPattern`s to `Schema::empty()`, and exposing
+  `SchemaView::Regex` only for validated patterns) against
   `spec_regex_denotes`, while public regex schema construction routes through
   validated `Schema::try_regex` (raw `Schema::regex` is `pub(crate)`). In Z3,
   `SchemaRule::lemma_schema_exact` proves only syntactic agreement between

@@ -889,10 +889,12 @@ impl IntInterval {
         lo_ok && hi_ok
     }
 
-    /// Exact intersection of two [`IntInterval`]s of the exact same
+    /// Crate-internal intersection of two [`IntInterval`]s of the exact same
     /// [`IntScalarKind`], returning `None` when disjoint.
+    ///
+    /// External callers must use total [`IntInterval::intersect`].
     #[must_use]
-    pub const fn intersect_same_kind(&self, other: &Self) -> (out: Option<Self>)
+    pub(crate) const fn intersect_same_kind(&self, other: &Self) -> (out: Option<Self>)
         requires
             self.model().kind == other.model().kind,
         ensures
@@ -10707,29 +10709,30 @@ pub trait SchemaInterval<T: SchemaValue + 'static>: SchemaRule<T> {
 
 /// Build the `IntScalarKind::Integer` [`Schema`] directly from a
 /// [`SchemaInterval`] rule's endpoints.
+///
+/// Inverted `(Some(lo), Some(hi))` bounds (`lo > hi`) collapse to
+/// [`Schema::empty`] so `I_repr = ∅` and `SpecSchema::is_canonical` hold
+/// unconditionally even in non-Verus callers.
 #[must_use]
 pub const fn integer_interval_from_bounds(bounds: (Option<i128>, Option<i128>)) -> (s: Schema)
-    requires
-        match (bounds.0, bounds.1) {
-            (Some(lo), Some(hi)) => lo <= hi,
-            _ => true,
-        },
     ensures
-        s.model() == SpecSchema::Interval(
-            SpecScalarInterval::Int(
-                SpecIntInterval {
-                    kind: IntScalarKind::Integer,
-                    lo: spec_opt_i128_model(bounds.0),
-                    hi: spec_opt_i128_model(bounds.1),
-                },
+        match (bounds.0, bounds.1) {
+            (Some(lo), Some(hi)) if lo > hi => s.model() == SpecSchema::Empty,
+            _ => s.model() == SpecSchema::Interval(
+                SpecScalarInterval::Int(
+                    SpecIntInterval {
+                        kind: IntScalarKind::Integer,
+                        lo: spec_opt_i128_model(bounds.0),
+                        hi: spec_opt_i128_model(bounds.1),
+                    },
+                ),
             ),
-        ),
+        },
 {
-    Schema::interval(
-        ScalarInterval::Int(
-            IntInterval { kind: IntScalarKind::Integer, lo: bounds.0, hi: bounds.1 },
-        ),
-    )
+    match IntInterval::try_new(IntScalarKind::Integer, bounds.0, bounds.1) {
+        Ok(iv) => Schema::interval(ScalarInterval::Int(iv)),
+        Err(_) => Schema::empty(),
+    }
 }
 
 /// Build an `IntScalarKind::Duration` [`Schema`] directly from statically
@@ -15043,6 +15046,10 @@ mod tests {
         assert_eq!(
             integer_interval_from_bounds((None, Some(5))),
             Schema::try_interval(IntScalarKind::Integer, None, Some(5)).expect("ok")
+        );
+        assert_eq!(
+            integer_interval_from_bounds((Some(10), Some(5))),
+            Schema::empty(),
         );
 
         let witness_set = AdmittedSet::<i64, WitnessIntRange<0, 10>>::default();
