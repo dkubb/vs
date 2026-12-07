@@ -38,10 +38,10 @@ use std::{
 };
 use support::{ScriptError, enter_repository, finish};
 use verus_syn::{
-    Attribute, ConstParam, Expr, ExprCall, ExprClosure, ExprField, ExprLit, ExprMethodCall,
+    Attribute, Block, ConstParam, Expr, ExprCall, ExprClosure, ExprField, ExprLit, ExprMethodCall,
     ExprStruct, File, FnMode, ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType,
     Ident, ImplItem, ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, Lit, LitBool, Macro,
-    Member, Meta, Pat, Path as SynPath, Publish, Signature, Token, TraitItem, TraitItemConst,
+    Member, Meta, Pat, Path as SynPath, Publish, Signature, Stmt, Token, TraitItem, TraitItemConst,
     TraitItemFn, TraitItemType, Type, TypeParamBound, UseTree,
     buffer::{Cursor, TokenBuffer},
     parenthesized,
@@ -261,6 +261,11 @@ const BENIGN_EXPR_MACROS: &[&str] = &[
 const COVERAGE_OFF_ALLOWED_FILE: &str = "kernel/laws.rs";
 const COVERAGE_OFF_ALLOWED_FN: &str = "unwrap_proved_some";
 
+/// Single audited Layer 2 file and symbol allowed to declare an `uninterp`
+/// spec hook (reconciled 1:1 in `TCB_MANIFEST` and `docs/verification.md`).
+const SCHEMA_UNINTERP_ALLOWED_FILE: &str = "algebra/schema.rs";
+const SCHEMA_UNINTERP_ALLOWED_FN: &str = "spec_regex_denotes";
+
 /// Exact sorted 1:1 TCB ledger across `crates/vs-core/src` (`(rel_path, kind, symbol)`).
 ///
 /// Every live `#[verifier::external_body]`, `#[verifier::external_type_specification]`,
@@ -269,6 +274,7 @@ const COVERAGE_OFF_ALLOWED_FN: &str = "unwrap_proved_some";
 /// must match this manifest 1:1, and every symbol must be documented in
 /// `docs/verification.md`.
 const TCB_MANIFEST: &[(&str, &str, &str)] = &[
+    ("algebra/schema.rs", "uninterp", "spec_regex_denotes"),
     ("boundary/date.rs", "external_body", "naive_date_days_from_ce"),
     ("boundary/date.rs", "external_type_specification", "ExNaiveDate"),
     ("boundary/date.rs", "gate_valid", "DateBoundGate"),
@@ -1754,7 +1760,12 @@ impl FileAuditor<'_> {
             self.push("forbidden `axiom` proof function");
         }
         if matches!(sig.publish, Publish::Uninterp(_)) {
-            if self.is_tcb {
+            let allow_schema_regex_uninterp = self.is_vs_core_src
+                && self.rel_path == SCHEMA_UNINTERP_ALLOWED_FILE
+                && self.inline_mod_depth == 0
+                && !self.inside_cfg_test
+                && symbol == SCHEMA_UNINTERP_ALLOWED_FN;
+            if self.is_tcb || allow_schema_regex_uninterp {
                 self.record_tcb("uninterp", symbol);
             } else {
                 self.push("forbidden `uninterp` spec function outside TCB");
@@ -1772,6 +1783,30 @@ impl FileAuditor<'_> {
         {
             self.push(format!(
                 "forbidden bodyless function `{symbol}` without `uninterp` (use canonical `uninterp spec fn` inside TCB or provide a body)"
+            ));
+        }
+    }
+
+    fn check_opaque_const_stub(
+        &mut self,
+        attrs: &[Attribute],
+        sig: &Signature,
+        block: &Block,
+        symbol: &str,
+    ) {
+        if !matches!(sig.mode, FnMode::Spec(_) | FnMode::SpecChecked(_)) {
+            return;
+        }
+        let mut verifier_names = Vec::new();
+        for attr in attrs {
+            let _ = extract_verifier_attr_names(attr, &mut verifier_names);
+        }
+        if !verifier_names.iter().any(|name| name == "opaque") {
+            return;
+        }
+        if let Some(val) = block_bare_bool_literal(block) {
+            self.push(format!(
+                "forbidden `#[verifier::opaque]` spec function `{symbol}` with bare boolean constant body `{val}` (disguised `uninterp` stub; use canonical `uninterp spec fn` in TCB_MANIFEST or provide a real body)"
             ));
         }
     }
@@ -2601,6 +2636,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.check_item_attrs(&item_fn.attrs, false, &fn_name);
                 self.check_signature(&item_fn.sig, &fn_name);
                 self.check_bodyless_fn(&item_fn.sig, item_fn.semi_token.is_some(), &fn_name);
+                self.check_opaque_const_stub(&item_fn.attrs, &item_fn.sig, &item_fn.block, &fn_name);
                 let allow_cov = self.is_vs_core_src
                     && self.rel_path == COVERAGE_OFF_ALLOWED_FILE
                     && self.inline_mod_depth == 0
@@ -2709,6 +2745,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             ImplItem::Fn(ImplItemFn {
                 attrs,
                 sig,
+                block,
                 semi_token,
                 ..
             }) => {
@@ -2716,6 +2753,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.check_item_attrs(attrs, false, &sym);
                 self.check_signature(sig, &sym);
                 self.check_bodyless_fn(sig, semi_token.is_some(), &sym);
+                self.check_opaque_const_stub(attrs, sig, block, &sym);
             }
             ImplItem::Const(ImplItemConst { attrs, ident, .. }) => {
                 let allow_gate_valid = self.inside_gate_impl && ident_eq(ident, "VALID");
@@ -2767,10 +2805,18 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             .unwrap_or("<trait>")
             .to_string();
         match item {
-            TraitItem::Fn(TraitItemFn { attrs, sig, .. }) => {
+            TraitItem::Fn(TraitItemFn {
+                attrs,
+                sig,
+                default,
+                ..
+            }) => {
                 let sym = format!("{prefix}::{}", ident_name(&sig.ident));
                 self.check_item_attrs(attrs, false, &sym);
                 self.check_signature(sig, &sym);
+                if let Some(block) = default {
+                    self.check_opaque_const_stub(attrs, sig, block, &sym);
+                }
             }
             TraitItem::Const(TraitItemConst { attrs, ident, .. }) => {
                 let sym = format!("{prefix}::{}", ident_name(ident));
@@ -3025,6 +3071,60 @@ fn peel_expr_parens(mut expr: &Expr) -> &Expr {
             _ => return expr,
         }
     }
+}
+
+/// Return `Some(val)` when `expr` reduces purely to a bare boolean literal
+/// (`true` or `false`) after peeling parentheses, macro groups, single-expression
+/// unlabeled blocks, and explicit `return` wrappers.
+fn expr_bare_bool_literal(mut expr: &Expr) -> Option<bool> {
+    loop {
+        match expr {
+            Expr::Paren(paren) => expr = &paren.expr,
+            Expr::Group(group) => expr = &group.expr,
+            Expr::Block(expr_block) => {
+                if expr_block.label.is_none() && expr_block.block.stmts.len() == 1 {
+                    match &expr_block.block.stmts[0] {
+                        Stmt::Expr(inner, None) => {
+                            expr = inner;
+                            continue;
+                        }
+                        Stmt::Expr(Expr::Return(ret), _) => {
+                            if let Some(inner) = ret.expr.as_deref() {
+                                expr = inner;
+                                continue;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return None;
+            }
+            Expr::Return(ret) => {
+                expr = ret.expr.as_deref()?;
+            }
+            Expr::Lit(ExprLit {
+                lit: Lit::Bool(lit_bool),
+                ..
+            }) => return Some(lit_bool.value),
+            _ => return None,
+        }
+    }
+}
+
+/// Return `Some(val)` when `block` consists solely of a bare boolean literal
+/// expression (`true` or `false`), used to ban disguised `uninterp` stubs on
+/// `#[verifier::opaque]` spec functions.
+fn block_bare_bool_literal(block: &Block) -> Option<bool> {
+    if block.stmts.len() == 1 {
+        match &block.stmts[0] {
+            Stmt::Expr(expr, None) => return expr_bare_bool_literal(expr),
+            Stmt::Expr(Expr::Return(ret), _) => {
+                return ret.expr.as_deref().and_then(expr_bare_bool_literal);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn impl_self_type_name(ty: &verus_syn::Type) -> String {
@@ -6425,5 +6525,114 @@ verus! {
             .expect_err("non-UTF-8 bytes must not bypass trigger ratchet");
         assert!(err_non_utf8.contains("verus_downstream profile `default`"), "got: {err_non_utf8}");
         assert!(err_non_utf8.contains("automatically chose triggers"), "got: {err_non_utf8}");
+    }
+
+    #[test]
+    fn hygiene_rejects_opaque_spec_fn_with_constant_bool_body() {
+        let forbidden_cases = [
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake(_p: Seq<char>, _i: Seq<char>) -> bool {\n    false\n}\n}\n",
+                "bare boolean constant body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub open spec fn fake_true(x: int) -> bool {\n    true\n}\n}\n",
+                "bare boolean constant body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_paren(x: int) -> bool {\n    ({ (false) })\n}\n}\n",
+                "bare boolean constant body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[cfg_attr(verus_only, verifier::opaque)]\npub closed spec fn fake_cfg_attr(x: int) -> bool {\n    false\n}\n}\n",
+                "bare boolean constant body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\nstruct S;\nimpl S {\n    #[verifier::opaque]\n    pub closed spec fn fake_impl(self) -> bool { false }\n}\n}\n",
+                "bare boolean constant body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\ntrait T {\n    #[verifier::opaque]\n    open spec fn fake_trait(self) -> bool { true }\n}\n}\n",
+                "bare boolean constant body `true`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::opaque]\npub closed spec fn fake_return(x: int) -> bool {\n    return false;\n}\n}\n",
+                "bare boolean constant body `false`",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\npub uninterp spec fn sneaky_uninterp(x: int) -> bool;\n}\n",
+                "forbidden `uninterp` spec function outside TCB",
+            ),
+            (
+                "algebra/schema.rs",
+                "verus! {\n#[verifier::external_body]\npub fn sneaky_ext() {}\n}\n",
+                "forbidden verifier attribute `#[verifier::external_body]`",
+            ),
+        ];
+        for (path, src, expected) in forbidden_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must reject `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+
+        // Single audited `algebra/schema.rs::spec_regex_denotes` `uninterp` hook is recorded
+        // as a live TCB site without error.
+        let mut live_sites = Vec::new();
+        let mut uninterp_violations = Vec::new();
+        audit_source_file(
+            "algebra/schema.rs",
+            "verus! {\npub uninterp spec fn spec_regex_denotes(pattern: Seq<char>, input: Seq<char>) -> bool;\n}\n",
+            true,
+            &mut uninterp_violations,
+            Some(&mut live_sites),
+        );
+        assert!(
+            uninterp_violations.is_empty(),
+            "audited spec_regex_denotes uninterp must pass, got: {uninterp_violations:?}"
+        );
+        assert_eq!(
+            live_sites,
+            vec![TcbSite::new(
+                "algebra/schema.rs",
+                "uninterp",
+                "spec_regex_denotes"
+            )],
+        );
+
+        // Legitimate `#[verifier::opaque]` spec functions with real bodies remain allowed.
+        let allowed = r#"
+verus! {
+#[verifier::opaque]
+pub open spec fn real_predicate(x: int) -> bool {
+    x > 0
+}
+
+struct S;
+impl S {
+    #[verifier::opaque]
+    pub open spec fn is_canonical(self) -> bool {
+        match self {
+            _ => true,
+        }
+    }
+}
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("algebra/schema.rs", allowed, true, &mut violations, None);
+        assert!(
+            violations.is_empty(),
+            "legitimate opaque spec fns must pass, got: {violations:?}"
+        );
     }
 }

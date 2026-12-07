@@ -121,11 +121,33 @@ fn schema_denotes_interval(iv: ScalarInterval, probe: &SchemaProbe) -> bool {
     }
 }
 
+#[cfg(feature = "regex")]
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "explicit field wildcards satisfy clippy::rest_pattern_accessible_field"
+)]
+fn schema_denotes_regex(pattern: &'static str, probe: &SchemaProbe) -> bool {
+    match probe {
+        SchemaProbe::Str(s) => crate::boundary::pattern::matches_anchored_pattern(pattern, s),
+        SchemaProbe::Int { kind: _, value: _ }
+        | SchemaProbe::Decimal {
+            mantissa: _,
+            scale: _,
+        }
+        | SchemaProbe::Float(_)
+        | SchemaProbe::Collection(_) => false,
+    }
+}
+
 /// Evaluate whether `schema` denotes `probe` at runtime, mirroring Layer 2's
 /// `SpecSchema::denotes` (`ARC-TEST-01`, `VS-SCH-01`).
 ///
-/// Uninterpreted `SchemaView::Regex` nodes evaluate to `false` (matching
-/// `spec_regex_denotes` in Layer 2).
+/// Under `#[cfg(feature = "regex")]`, `SchemaView::Regex(pattern)` evaluates
+/// `SchemaProbe::Str(s)` through Layer 4's exact standalone + anchored
+/// `\A(?:pattern)\z` matcher (matching `Pattern::refine` 1:1) and returns
+/// `false` for non-`Str` probes. Without the `regex` feature, `Pattern<P>` and
+/// `Schema::try_regex` are not compiled and `SchemaView::Regex(_)` evaluates
+/// to `false`.
 #[expect(
     clippy::unneeded_field_pattern,
     reason = "explicit field wildcards satisfy clippy::rest_pattern_accessible_field"
@@ -133,7 +155,11 @@ fn schema_denotes_interval(iv: ScalarInterval, probe: &SchemaProbe) -> bool {
 #[must_use]
 pub fn schema_denotes(schema: &Schema, probe: &SchemaProbe) -> bool {
     match schema.view() {
-        SchemaView::Empty | SchemaView::Regex(_) => false,
+        SchemaView::Empty => false,
+        #[cfg(feature = "regex")]
+        SchemaView::Regex(pattern) => schema_denotes_regex(pattern, probe),
+        #[cfg(not(feature = "regex"))]
+        SchemaView::Regex(_) => false,
         SchemaView::Interval(iv) => schema_denotes_interval(iv, probe),
         SchemaView::Str {
             len,
@@ -544,6 +570,17 @@ fn collect_str_node_probes(
     }
 }
 
+#[cfg(feature = "regex")]
+fn collect_regex_probes(pattern: &'static str, out: &mut Vec<String>) {
+    push_unique_str(out, String::new());
+    push_unique_str(out, String::from("a"));
+    push_unique_str(out, String::from("0"));
+    push_unique_str(out, String::from("a\nb"));
+    if let Some(sample) = crate::boundary::pattern::sample_regex_probe(pattern) {
+        push_unique_str(out, sample);
+    }
+}
+
 #[expect(
     clippy::unneeded_field_pattern,
     reason = "explicit field wildcards satisfy clippy::rest_pattern_accessible_field"
@@ -561,6 +598,10 @@ fn collect_string_probes(schema: &Schema, out: &mut Vec<String>) {
             first,
         } => {
             collect_str_node_probes(len, unit, alphabet, first, out);
+        }
+        #[cfg(feature = "regex")]
+        SchemaView::Regex(pattern) => {
+            collect_regex_probes(pattern, out);
         }
         SchemaView::Enumerated(labels) => {
             for label in labels.as_slice() {
@@ -596,8 +637,9 @@ fn collect_string_probes(schema: &Schema, out: &mut Vec<String>) {
                 collect_string_probes(branch, out);
             }
         }
+        #[cfg(not(feature = "regex"))]
+        SchemaView::Regex(_) => {}
         SchemaView::Interval(_)
-        | SchemaView::Regex(_)
         | SchemaView::Collection {
             len: _,
             element: _,

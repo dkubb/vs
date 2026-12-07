@@ -4133,16 +4133,14 @@ pub open spec fn spec_schema_val_lt(a: SpecSchemaValue, b: SpecSchemaValue) -> b
     }
 }
 
-/// Opaque denotation hook for [`SpecSchema::Regex`] (`ARC-L2-02`, `VS-SCH-01`).
+/// Uninterpreted Layer 2 -> Layer 4 TCB denotation hook for
+/// [`SpecSchema::Regex`] (`ARC-L2-02`, `VS-SCH-01`, `VS-TCB-01`).
 ///
-/// Marked `#[verifier::opaque]` and `closed` so neither Layer 2 nor downstream
-/// crates unfold it in Z3: regular-expression matching belongs strictly to the
-/// Layer 4 TCB (`boundary/pattern.rs`) and is never claimed as SMT-proved
-/// exactness.
-#[verifier::opaque]
-pub closed spec fn spec_regex_denotes(_pattern: Seq<char>, _input: Seq<char>) -> bool {
-    false
-}
+/// Declared `uninterp` and ledgered 1:1 in `TCB_MANIFEST` and
+/// `docs/verification.md` so neither Layer 2 nor downstream crates unfold it in
+/// Z3: regular-expression matching belongs strictly to the Layer 4 TCB
+/// (`boundary/pattern.rs`) and is never claimed as SMT-proved exactness.
+pub uninterp spec fn spec_regex_denotes(pattern: Seq<char>, input: Seq<char>) -> bool;
 
 /// Abstract canonical schema model (`ARC-L2-02`).
 pub enum SpecSchema {
@@ -4661,6 +4659,11 @@ impl SpecSchema {
     /// - `Canonicalized`: `inner` is canonical, neither `Empty` nor a
     ///   non-string carrier (`Interval` / `Collection`), and not an immediately
     ///   nested `Canonicalized` with the same [`Morphism`].
+    /// - `Regex`: structurally canonical; public construction via
+    ///   `Schema::try_regex` (under `feature = "regex"`) and `define_pattern!`
+    ///   guarantees standalone and anchored (`\A(?:RE)\z`) syntactic validity,
+    ///   while full regular-language emptiness or equivalence (such as
+    ///   `r"\b\B"`) remains outside Layer 2's decidable fragment.
     /// - `Union` / `Intersection`: valid flat strictly sorted branch list with
     ///   canonical children (and pairwise incompatible branches for
     ///   `Intersection`).
@@ -4743,6 +4746,13 @@ enum SchemaNode {
     Empty,
     Interval(ScalarInterval),
     Str { len: LenBound, unit: LenUnit, alphabet: CharSet, first: Option<CharSet> },
+    #[cfg_attr(
+        not(any(feature = "regex", test)),
+        expect(
+            dead_code,
+            reason = "Regex schemas are constructed only when `feature = \"regex\"` or crate tests are enabled"
+        )
+    )]
     Regex(&'static str),
     Enumerated(LabelSet),
     Collection { len: LenBound, element: Option<Box<Schema>>, sorted: bool, unique: bool },
@@ -5782,6 +5792,16 @@ pub enum SchemaView<'schema> {
     },
     /// Whole-string regular expression pattern fragment (`\A(?:RE)\z`; Layer 4
     /// TCB denotation, not claimed as SMT-proved exactness).
+    ///
+    /// Raw unvalidated `Schema::regex` is crate-private; downstream crates must
+    /// construct regex schemas through validated `Schema::try_regex` (under
+    /// `feature = "regex"`) or `Pattern<P>::schema()`:
+    ///
+    /// ```compile_fail
+    /// use vs_core::Schema;
+    ///
+    /// let _ = Schema::regex("(");
+    /// ```
     Regex(&'static str),
     /// Canonical non-empty, strictly sorted enumerated wire-string set.
     Enumerated(&'schema LabelSet),
@@ -9960,13 +9980,26 @@ impl Schema {
         out
     }
 
-    /// Construct a whole-string regex schema (`\A(?:RE)\z`).
+    /// Crate-internal raw constructor for a whole-string regex schema
+    /// (`\A(?:RE)\z`).
+    ///
+    /// Restricted to `pub(crate)` so downstream crates cannot forge unvalidated
+    /// regex schemas such as `Schema::regex("(")`; external callers must use
+    /// validated `Schema::try_regex` (under `feature = "regex"`) or
+    /// `Pattern<P>::schema()`.
     ///
     /// Regex denotation belongs to the Layer 4 TCB (`boundary/pattern.rs`) and
     /// is never claimed as SMT-proved exactness (`VS-SCH-01`, `ARC-L2-02`).
+    #[cfg_attr(
+        not(any(feature = "regex", test)),
+        expect(
+            dead_code,
+            reason = "Regex schemas are constructed only when `feature = \"regex\"` or crate tests are enabled"
+        )
+    )]
     #[inline]
     #[must_use]
-    pub const fn regex(pattern: &'static str) -> (s: Self)
+    pub(crate) const fn regex(pattern: &'static str) -> (s: Self)
         ensures
             s.model() == SpecSchema::Regex(pattern@),
     {

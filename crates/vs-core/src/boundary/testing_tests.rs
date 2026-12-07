@@ -95,8 +95,18 @@ fn schema_denotes_covers_scalar_string_and_enum_views() {
     let str_probe = SchemaProbe::Str(String::from("ab"));
     let coll_probe = SchemaProbe::Collection(vec![SchemaProbe::int(1), SchemaProbe::int(2)]);
 
-    // Empty & Regex always denote false.
+    // Empty always denotes false; Regex evaluates via Layer 4 anchored matcher under `feature = "regex"`.
     assert!(!schema_denotes(&Schema::empty(), &int_probe));
+    #[cfg(feature = "regex")]
+    assert!(schema_denotes(&Schema::regex("ab"), &str_probe));
+    #[cfg(feature = "regex")]
+    assert!(!schema_denotes(
+        &Schema::regex("ab"),
+        &SchemaProbe::Str(String::from("abc")),
+    ));
+    #[cfg(feature = "regex")]
+    assert!(!schema_denotes(&Schema::regex("ab"), &int_probe));
+    #[cfg(not(feature = "regex"))]
     assert!(!schema_denotes(&Schema::regex("ab"), &str_probe));
 
     // Int interval: matching kind, wrong kind, wrong probe variant.
@@ -221,6 +231,12 @@ fn schema_denotes_covers_collection_compound_and_canonicalized_views() {
         Schema::try_intersection_branches(vec![Schema::regex("ab"), Schema::regex("cd")])
             .expect("two distinct regex branches");
     assert!(!schema_denotes(&inter_schema, &str_probe));
+    #[cfg(feature = "regex")]
+    assert!(schema_denotes(
+        &Schema::try_intersection_branches(vec![Schema::regex("[a-z]+"), Schema::regex("a.")])
+            .expect("two distinct matching regex branches"),
+        &str_probe,
+    ));
 
     // Canonicalized (Trim, AsciiLowercase, AsciiUppercase) + mismatch probe variants.
     let canon_trim = Schema::canonicalized(Morphism::Trim, str_schema.clone());
@@ -689,21 +705,21 @@ fn rule_schema_cross_check_catches_generator_outside_schema() {
     });
 }
 
-struct VacuousRegexStrRule;
+struct VacuousIntervalStrRule;
 
-impl SpecRule<String> for VacuousRegexStrRule {
+impl SpecRule<String> for VacuousIntervalStrRule {
     type Error = DummyErr;
 }
 
-impl Rule<String> for VacuousRegexStrRule {
+impl Rule<String> for VacuousIntervalStrRule {
     fn refine(raw: String) -> Result<String, DummyErr> {
         Ok(raw)
     }
 }
 
-impl SchemaRule<String> for VacuousRegexStrRule {
+impl SchemaRule<String> for VacuousIntervalStrRule {
     fn schema() -> Schema {
-        Schema::regex("opaque")
+        Schema::try_interval(IntScalarKind::Integer, Some(0), Some(1)).expect("valid")
     }
 }
 
@@ -772,7 +788,7 @@ impl SchemaRule<Vec<i32>> for DisagreeingCollRule {
 #[test]
 #[should_panic(expected = "assert_string_boundary_matrix was vacuous")]
 fn string_boundary_matrix_rejects_vacuous_schema() {
-    assert_string_boundary_matrix::<VacuousRegexStrRule>();
+    assert_string_boundary_matrix::<VacuousIntervalStrRule>();
 }
 
 #[test]
@@ -803,4 +819,112 @@ fn collection_boundary_matrix_catches_runtime_vs_schema_disagreement() {
         |i| i32::try_from(i).expect("small"),
         |v| SchemaProbe::int(i128::from(*v)),
     );
+}
+
+#[cfg(feature = "regex")]
+#[expect(
+    clippy::needless_raw_strings,
+    reason = "regex patterns stay raw strings so adding a backslash escape never silently changes meaning"
+)]
+mod regex_oracle_tests {
+    use super::*;
+    use crate::boundary::pattern::{Pattern, PatternError, RegexPattern};
+    use crate::composition::{AndLift, ErrorLift};
+    use crate::define_pattern;
+    use crate::primitive::string::StringError;
+
+    define_pattern!(Digits = r"[0-9]+");
+    define_pattern!(UpperLetters = r"^[A-Z]+$");
+    define_pattern!(UninhabitedWordBoundary = r"\b\B");
+
+    struct MalformedUnclosed;
+    impl RegexPattern for MalformedUnclosed {
+        const PATTERN: &'static str = "(";
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum DigitsLenError {
+        Pattern(PatternError),
+        Len(StringError),
+    }
+
+    impl Model for DigitsLenError {
+        type M = Self;
+    }
+
+    impl StableModel for DigitsLenError {}
+
+    struct LiftPattern;
+    impl ErrorLift<PatternError, DigitsLenError> for LiftPattern {
+        fn lift(err: PatternError) -> DigitsLenError {
+            DigitsLenError::Pattern(err)
+        }
+    }
+
+    struct LiftLen;
+    impl ErrorLift<StringError, DigitsLenError> for LiftLen {
+        fn lift(err: StringError) -> DigitsLenError {
+            DigitsLenError::Len(err)
+        }
+    }
+
+    type Digits3To8 = AndLift<Digits, LiftPattern, LenChars<3, 8>, LiftLen, DigitsLenError>;
+
+    #[test]
+    fn regex_schema_denotes_and_oracles_agree_with_pattern() {
+        let digits_schema = <Digits as SchemaRule<String>>::schema();
+        assert!(schema_denotes(
+            &digits_schema,
+            &SchemaProbe::Str(String::from("12345")),
+        ));
+        assert!(!schema_denotes(
+            &digits_schema,
+            &SchemaProbe::Str(String::from("12a45")),
+        ));
+        assert!(!schema_denotes(
+            &digits_schema,
+            &SchemaProbe::Str(String::from("123\n456")),
+        ));
+        assert!(!schema_denotes(&digits_schema, &SchemaProbe::int(123)));
+        assert!(!schema_denotes(
+            &digits_schema,
+            &SchemaProbe::decimal(123, 0),
+        ));
+        assert!(!schema_denotes(
+            &digits_schema,
+            &SchemaProbe::Float(NonNanCanonicalF64::try_new(1.5).expect("finite")),
+        ));
+        assert!(!schema_denotes(
+            &digits_schema,
+            &SchemaProbe::Collection(vec![SchemaProbe::Str(String::from("123"))]),
+        ));
+
+        assert_string_boundary_matrix::<Digits>();
+        assert_string_boundary_matrix::<UpperLetters>();
+        assert_string_boundary_matrix::<UninhabitedWordBoundary>();
+        assert_string_boundary_matrix::<Pattern<MalformedUnclosed>>();
+        assert_string_boundary_matrix::<Trim<Digits>>();
+        prop_string_schema_cross_check::<Digits>();
+        prop_string_schema_cross_check::<Digits3To8>();
+        prop_schema_cross_check::<String, Trim<Digits>, _, _>(any::<String>(), |s| {
+            SchemaProbe::Str(s.clone())
+        });
+
+        let mut upper_probes = Vec::new();
+        collect_string_probes(
+            &<UpperLetters as SchemaRule<String>>::schema(),
+            &mut upper_probes,
+        );
+        assert!(upper_probes.contains(&String::new()));
+        assert!(upper_probes.contains(&String::from("a")));
+        assert!(upper_probes.contains(&String::from("0")));
+        assert!(upper_probes.contains(&String::from("a\nb")));
+        assert!(
+            upper_probes.iter().any(|s| schema_denotes(
+                &<UpperLetters as SchemaRule<String>>::schema(),
+                &SchemaProbe::Str(s.clone()),
+            )),
+            "collect_string_probes must include a matching witness for generatable regexes",
+        );
+    }
 }

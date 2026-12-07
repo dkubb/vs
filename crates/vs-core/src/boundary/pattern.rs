@@ -282,6 +282,65 @@ impl<S: StrCarrier + StrSchemaValue, P: RegexPattern> SchemaRule<S> for Pattern<
     }
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "Layer 4 regex constructor lives in boundary/pattern.rs so Layer 2 algebra/schema.rs stays regex-free"
+)]
+impl Schema {
+    /// Fallibly construct a whole-string regex [`Schema`] (`\A(?:RE)\z`),
+    /// validating both standalone `pattern` and its anchored form
+    /// `\A(?:pattern)\z` under `regex::RegexBuilder` defaults (identical to
+    /// [`crate::define_pattern!`] and [`Pattern`]).
+    ///
+    /// Guarantees syntactic and anchoring validity (rejecting malformed
+    /// patterns such as `"("`, group-breakout delimiter injections such as
+    /// `"a)(?:b"`, unterminated extended-mode comments such as
+    /// `"(?x)a # comment"`, and compiled size-limit overflows). Full
+    /// regular-language emptiness or equivalence (such as `r"\b\B"`) remains
+    /// outside Layer 2's decidable schema fragment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PatternError::InvalidPattern`] if either standalone `pattern`
+    /// or anchored `\A(?:pattern)\z` fails to compile.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use vs_core::{PatternError, Schema, SchemaView};
+    ///
+    /// let s = Schema::try_regex(r"[0-9]+").expect("valid regex");
+    /// assert_eq!(s.view(), SchemaView::Regex(r"[0-9]+"));
+    ///
+    /// assert_eq!(Schema::try_regex("("), Err(PatternError::InvalidPattern));
+    /// assert_eq!(Schema::try_regex("a)(?:b"), Err(PatternError::InvalidPattern));
+    /// assert_eq!(Schema::try_regex("(?x)a # comment"), Err(PatternError::InvalidPattern));
+    /// ```
+    ///
+    /// Raw unvalidated `Schema::regex` is crate-private and cannot be called by
+    /// downstream crates:
+    ///
+    /// ```compile_fail
+    /// use vs_core::Schema;
+    ///
+    /// let _ = Schema::regex("(");
+    /// ```
+    #[inline]
+    pub fn try_regex(pattern: &'static str) -> (res: Result<Self, PatternError>)
+        ensures
+            res.is_ok() <==> spec_regex_valid(pattern@),
+            match res {
+                Ok(s) => s.model() == SpecSchema::Regex(pattern@),
+                Err(e) => e == PatternError::InvalidPattern,
+            },
+    {
+        match check_anchored(pattern, "") {
+            Ok(()) | Err(PatternError::NoMatch) => Ok(Self::regex(pattern)),
+            Err(PatternError::InvalidPattern) => Err(PatternError::InvalidPattern),
+        }
+    }
+}
+
 /// Number of consecutive trailing backslash bytes (`0x5C`) in `bytes[start..end]`.
 pub open spec fn spec_trailing_backslashes(bytes: Seq<u8>, start: int, end: int) -> nat
     decreases
@@ -465,6 +524,32 @@ fn check_anchored_runtime(pattern: &'static str, input: &str) -> Result<(), Patt
     } else {
         Err(PatternError::NoMatch)
     }
+}
+
+/// Layer 4 crate-internal anchored regex matcher reusing the exact standalone
+/// + `\A(?:RE)\z` validation and cache as [`Pattern::refine`].
+#[cfg(feature = "proptest")]
+pub(crate) fn matches_anchored_pattern(pattern: &'static str, input: &str) -> bool {
+    check_anchored_runtime(pattern, input).is_ok()
+}
+
+/// Deterministically sample one matching string witness for `pattern` when it
+/// is both valid under `\A(?:RE)\z` and generatable by `proptest` once outer
+/// anchors are stripped.
+#[cfg(feature = "proptest")]
+pub(crate) fn sample_regex_probe(pattern: &'static str) -> Option<String> {
+    use proptest::strategy::{Strategy as _, ValueTree as _};
+    use proptest::test_runner::TestRunner;
+
+    let _compiled = cached_regex(pattern)?;
+    let strat = proptest::string::string_regex(strip_outer_anchors(pattern)).ok()?;
+    let mut runner = TestRunner::deterministic();
+    Some(
+        strat
+            .new_tree(&mut runner)
+            .expect("valid string_regex strategy always produces a value tree")
+            .current(),
+    )
 }
 
 // ─── Serde `DeserializeRule` (Layer 4 TCB, `VS-CORE-06`) ─────────────────────
@@ -762,6 +847,52 @@ mod tests {
             admitted_set!(String, Digits),
             "whole string matches /[0-9]+/",
         );
+    }
+
+    #[test]
+    fn schema_try_regex_validates_standalone_and_anchored_patterns() {
+        use crate::algebra::schema::Schema;
+
+        // Valid patterns matching "" (Ok(())) and non-matching "" (NoMatch).
+        let empty = Schema::try_regex("").expect("empty regex is valid");
+        assert_eq!(empty.view(), SchemaView::Regex(""));
+
+        let digits = Schema::try_regex(r"[0-9]+").expect("digits regex is valid");
+        assert_eq!(digits.view(), SchemaView::Regex(r"[0-9]+"));
+
+        let comment_ok =
+            Schema::try_regex("(?x)a # comment\n").expect("newline-terminated comment is valid");
+        assert_eq!(comment_ok.view(), SchemaView::Regex("(?x)a # comment\n"));
+
+        // Syntactically valid uninhabited pattern is accepted by try_regex.
+        let uninhabited = Schema::try_regex(r"\b\B").expect("syntactically valid uninhabited");
+        assert_eq!(uninhabited.view(), SchemaView::Regex(r"\b\B"));
+
+        // Malformed standalone, group-breakout, unterminated (?x) comment, and size overflow.
+        assert_eq!(Schema::try_regex("("), Err(PatternError::InvalidPattern));
+        assert_eq!(
+            Schema::try_regex("a)(?:b"),
+            Err(PatternError::InvalidPattern),
+        );
+        assert_eq!(
+            Schema::try_regex("(?x)a # comment"),
+            Err(PatternError::InvalidPattern),
+        );
+        assert_eq!(
+            Schema::try_regex("a{1000}{1000}{1000}"),
+            Err(PatternError::InvalidPattern),
+        );
+    }
+
+    #[cfg(feature = "proptest")]
+    #[test]
+    fn sample_regex_probe_returns_matching_witness_or_none() {
+        use super::{matches_anchored_pattern, sample_regex_probe};
+
+        let sample = sample_regex_probe(r"^[A-Z]+$").expect("valid generatable regex");
+        assert!(matches_anchored_pattern(r"^[A-Z]+$", &sample));
+        assert_eq!(sample_regex_probe(r"\b\B"), None);
+        assert_eq!(sample_regex_probe("("), None);
     }
 
     #[test]

@@ -31,7 +31,7 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   lower-to-higher layer-import acyclicity (normalizing both `crate::` and
   relative `super::` prefixes against each file's module path and inline `mod`
   nesting), enforces the mechanical **1:1 TCB ledger cardinality
-  reconciliation** across all **134** live Verus TCB sites in
+  reconciliation** across all **135** live Verus TCB sites in
   `crates/vs-core/src` against `TCB_MANIFEST` and file-scoped backticked code
   spans in this document's TCB inventory section, and then executes all **13**
   isolated Verus jobs concurrently across a bounded worker pool (default `4`
@@ -57,8 +57,8 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `vs-core:default` (`3,409`), `vs-core:hex` (`3,463`), `vs-core:serde`
   (`3,409`), `vs-core:proptest` (`3,478`), `vs-core:url` (`3,418`),
   `vs-core:chrono` (`3,515`), `vs-core:decimal` (`3,443`), `vs-core:unicode`
-  (`3,412`), `vs-core:regex,literals` (`3,426`), `vs-core:all-features`
-  (`3,701`), `arch-blocks` (`14`), `verus_downstream:default` (`446`), and
+  (`3,412`), `vs-core:regex,literals` (`3,427`), `vs-core:all-features`
+  (`3,702`), `arch-blocks` (`14`), `verus_downstream:default` (`446`), and
   `verus_downstream:all-features` (`456`).
 - **AST hygiene & mechanical TCB discipline:** `scripts/verify` never skips
   forbidden-construct checks inside TCB modules (`trusted_std.rs` and
@@ -94,7 +94,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `Publish::Uninterp` or `FnMode::ProofAxiom`) both outside and inside TCB
   modules so every uninterpreted spec function must use canonical
   `uninterp spec fn` and pass 1:1 `TCB_MANIFEST` accounting (while continuing
-  to allow bodyless `TraitItem::Fn` declarations); parses `#[cfg_attr(...)]`
+  to allow bodyless `TraitItem::Fn` declarations); forbids disguised `uninterp`
+  stubs (`#[verifier::opaque]` spec functions whose body reduces to a bare
+  boolean constant literal `true` or `false`, across free, `impl`, and trait
+  default methods); parses `#[cfg_attr(...)]`
   fail-closed (supporting Rust 1.88+ `cfg_boolean_literals` such as `true`,
   `not(false)`, `all(...)`, and `any(...)`, recursively descending into nested
   `cfg_attr(...)`, and emitting an explicit hygiene violation on any
@@ -127,10 +130,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned inside
   a backticked code span scoped to its owning file in `docs/verification.md`'s
   TCB inventory section.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **49/49**
+- **Verify-gate negative controls (`just verify-gate`):** runs all **50/50**
   control tests in `tests/verify_gate.rs` via `cargo nextest` (triggered in
   `.github/workflows/ci.yml` on `push` to `main` and on `pull_request` in the
-  pinned `ubuntu-24.04` `verify-gate` job alongside all **34/34**
+  pinned `ubuntu-24.04` `verify-gate` job alongside all **35/35**
   `rust-script --test scripts/verify` unit tests), covering AST hygiene
   rejections (including `assume(false)` inside TCB files, unlisted
   `#[verifier::external_body]` inside TCB files, `macro_rules!` hiding
@@ -144,7 +147,8 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   macro entrypoints such as `verus_keep_ghost!`, two-step `vstd::prelude` alias
   smuggling, `extern crate vstd as v`, `Item::Verbatim` braced leading-`::`
   `use` group bypasses, legacy bodyless free and impl `spec fn` declarations
-  without `uninterp`, `Refined::from_proven` inside `boundary/`, and
+  without `uninterp`, `#[verifier::opaque]` constant-boolean disguised
+  `uninterp` stubs, `Refined::from_proven` inside `boundary/`, and
   unauthorized `#[coverage(off)]`), fail-closed missing
   `tests/verus_downstream`, under-floor verified body counts, Verus
   `automatically chose triggers` diagnostics (`DOG-05`), `admit()` inside
@@ -597,7 +601,7 @@ superseded `spike02_witnesses.rs` prototype):
   `SchemaRule`, `SchemaInterval` + `integer_interval_from_bounds` +
   `duration_interval_from_bounds`, `SchemaChar` (`Option<CharSet>` so empty
   character differences remain total while preserving `CharSet`'s non-empty
-  invariant), `#[verifier::opaque]` `spec_regex_denotes` (keeping regex
+  invariant), ledgered `uninterp` `spec_regex_denotes` (keeping regex
   denotation in Layer 4 TCB), and `AdmittedSet` / `DescribeAdmitted` /
   `DescribeOpaque` / `admitted_set!` autoref residual reporting.
 - `crates/vs-core/src/algebra/schema_rules.rs` (`L2-02b`): machine-checked
@@ -811,8 +815,8 @@ with zero new TCB sites and zero `#[verifier::external_body]` annotations:
 ## 3. Trusted Computing Base (TCB) Inventory
 
 The following components are outside direct Z3 discharge. Across
-`crates/vs-core/src`, `scripts/verify` mechanically reconciles all **134**
-live Verus TCB sites (`54` `gate_valid`, `45` `external_body`, `21` `uninterp`,
+`crates/vs-core/src`, `scripts/verify` mechanically reconciles all **135**
+live Verus TCB sites (`54` `gate_valid`, `45` `external_body`, `22` `uninterp`,
 `12` `external_type_specification`, `2` `external_trait_specification`) 1:1
 against `TCB_MANIFEST` and confirms every symbol below appears in a file-scoped
 backticked code span in this section:
@@ -1037,7 +1041,9 @@ backticked code span in this section:
      `vs::testing`, `ARC-TEST-01`, `VS-SCH-01`, `VS-TEST-01`): quarantined
      property-testing harness and oracle surface providing `prop_total`,
      `prop_image_refines`, `SchemaProbe` / `schema_denotes` (mirroring Layer 2
-     `SpecSchema::denotes` with uninterpreted `SchemaView::Regex => false`),
+     `SpecSchema::denotes`, evaluating `SchemaView::Regex` via Layer 4's
+     anchored regex matcher under `feature = "regex"` and returning `false`
+     when `regex` is disabled),
      non-vacuous boundary matrices (`assert_schema_boundary_matrix`,
      `assert_int_boundary_matrix`, `assert_string_boundary_matrix`,
      `assert_collection_boundary_matrix`), and runtime-vs-schema cross-check
@@ -1233,8 +1239,8 @@ backticked code span in this section:
      re-exports); detailed in **Unicode TCB** below.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
-   covered by `rust-script --test` (`34/34`) and `tests/verify_gate.rs`
-   (`49/49`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
+   covered by `rust-script --test` (`35/35`) and `tests/verify_gate.rs`
+   (`50/50`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
    bash + POSIX `awk` 4-axis branch-coverage wrapper invoked by `just coverage`,
    `scripts/hooks/pre-push`, and `ci.yml`; `scripts/verus-mutants-oracle` is a
    pure-bash zero-compile Verus oracle wrapper invoked by `cargo-verus-mutants`.
@@ -1246,15 +1252,18 @@ backticked code span in this section:
 `ARC-L4-02`, `ARC-L3-03`, `ARC-MIG-01`) quarantines external regular-expression
 execution in Layer 4:
 
-- **Uninterpreted denotation (`spec_regex_denotes`)**: `Pattern<P>` implements
-  `SpecRule<S>` (for all `StrCarrier`s: `String`, `&str`, `Box<str>`,
-  `Cow<'_, str>`) and `SchemaRule<S>` (`Schema::regex(P::PATTERN)` ->
-  `SchemaView::Regex`) against Layer 2's `#[verifier::opaque]` closed
-  `spec_regex_denotes(pattern, input)`. In Z3, `SchemaRule::lemma_schema_exact`
-  proves only syntactic agreement between `SpecSchema::Regex(P::PATTERN@)` and
-  `Pattern::<P>::spec_carried`, never regex-engine semantics: regular-expression
-  denotation is explicitly **uninterpreted** and outside SMT proof claims
-  (`VS-SCH-01`, `VS-TCB-01`).
+- **Uninterpreted denotation (`crates/vs-core/src/algebra/schema.rs`):**
+  `spec_regex_denotes(pattern, input)` is declared as a ledgered
+  `uninterp spec fn` in `crates/vs-core/src/algebra/schema.rs` (registered 1:1
+  in `TCB_MANIFEST`). `Pattern<P>` implements `SpecRule<S>` (for all
+  `StrCarrier`s: `String`, `&str`, `Box<str>`, `Cow<'_, str>`) and
+  `SchemaRule<S>` (`Schema::regex(P::PATTERN)` -> `SchemaView::Regex`) against
+  `spec_regex_denotes`, while public regex schema construction routes through
+  validated `Schema::try_regex` (raw `Schema::regex` is `pub(crate)`). In Z3,
+  `SchemaRule::lemma_schema_exact` proves only syntactic agreement between
+  `SpecSchema::Regex(P::PATTERN@)` and `Pattern::<P>::spec_carried`, never
+  regex-engine semantics: regular-expression denotation is explicitly
+  **uninterpreted** and outside SMT proof claims (`VS-SCH-01`, `VS-TCB-01`).
 - **Engine bridge (`spec_regex_valid`, `check_anchored`)**: `spec_regex_valid`
   is an `uninterp spec fn` in Layer 4, and `check_anchored` is a single
   `#[verifier::external_body]` wrapper delegating to `check_anchored_runtime`

@@ -248,6 +248,13 @@ impl VerifyGateFixture {
                 fs::remove_dir_all(&extra).expect("remove extra source dir from sentinel fixture");
             }
         }
+        let sentinel_algebra = repo.join("crates/vs-core/src/algebra");
+        fs::create_dir_all(&sentinel_algebra).expect("create sentinel algebra dir");
+        fs::write(
+            sentinel_algebra.join("schema.rs"),
+            "use vstd::prelude::*;\nverus! {\npub uninterp spec fn spec_regex_denotes(pattern: Seq<char>, input: Seq<char>) -> bool;\n}\n",
+        )
+        .expect("write sentinel algebra/schema.rs");
         Self {
             _temp: temp,
             repo,
@@ -437,7 +444,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (32 tests)
+// VerifyGate controls (33 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -934,6 +941,29 @@ pub proof fn lemma_unannotated_auto_trigger(a: Seq<(int, int)>, b: Seq<(int, int
     result.assert_failure("scripts/verify on unannotated Verus quantifier emitting auto triggers");
     result.assert_stderr_contains("`automatically chose triggers` note(s) for vs-core profile");
     result.assert_stderr_contains("note: automatically chose triggers for this expression:");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_opaque_constant_bool_stub() {
+    let fixture = VerifyGateFixture::new();
+    let bad = replace_unique(
+        SENTINEL_LIB,
+        "} // verus!",
+        "/// Disguised `uninterp` stub hiding `{ false }` behind `#[verifier::opaque]`.
+#[verifier::opaque]
+pub closed spec fn fake(_pattern: Seq<char>, _input: Seq<char>) -> bool {
+    false
+}
+
+} // verus!",
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on #[verifier::opaque] constant-bool stub");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden `#[verifier::opaque]` spec function `fake` with bare boolean constant body `false`",
+    );
 }
 
 // ---------------------------------------------------------------------------
