@@ -47,15 +47,10 @@ assert_eq!(apply_discount(p, 100), 85);
 assert_eq!(apply_discount(p, u64::MAX), 15_679_732_462_653_118_873);
 ```
 
-**Dual-mode caveat (plain `rustc` vs. Verus):** Under plain `cargo` without
-Verus, `Refined::try_new` still enforces every built-in rule at construction,
-but Verus proof obligations are not checked: listing a reachable error variant
-in a `refinement!` `unreachable` arm still compiles under plain `rustc` and
-panics at runtime via `unwrap_proved_some` if reached, and hand-written
-`Rule` / `Check` contracts are unchecked without Verus. Plain-`rustc` consumers
-should map every error variant explicitly (omitting `unreachable` arms) or
-verify their crate with `cargo verus verify` — see
-[`docs/verification.md`](docs/verification.md).
+**Plain Rust vs. Verus:** Under ordinary `cargo`, `Refined::try_new` and every
+compile-time gate still enforce all built-in rules, while custom `Rule`/`Check`
+proof obligations remain unchecked unless your crate runs `cargo verus verify`
+(see [`docs/verification.md`](docs/verification.md)).
 
 ## Workspace and Install
 
@@ -126,16 +121,17 @@ refinement! {
 }
 
 let code = FlightCode::try_from("BA2490").unwrap();
-assert_eq!(code.as_inner(), "BA2490");
+assert_eq!(code.as_ref(), "BA2490");
 assert_eq!(FlightCode::try_from("AB").unwrap_err(), FlightCodeError::Length { actual: 2 });
 ```
 
 Under Verus, every listed `unreachable` variant is proved dead by Z3; in both
-ordinary and verified builds, `_` catch-alls are rejected at compile time.
-**Plain-`rustc` caveat:** without Verus, listing a reachable variant under
-`unreachable` compiles and panics at runtime via `unwrap_proved_some` if hit.
-Map every error variant explicitly unless your crate runs `cargo verus verify`
-(see [`docs/verification.md`](docs/verification.md)).
+ordinary and verified builds, catch-all wildcards and unqualified patterns are
+rejected at compile time by a fail-closed allowlist grammar. **Plain-`rustc`
+caveat:** without Verus, listing a *reachable* variant under `unreachable`
+compiles and panics at runtime if hit; plain-`rustc` consumers should map every
+error variant explicitly (omitting `unreachable`) unless verifying with
+`cargo verus verify`.
 
 ### Cross-Field Records (`record!`)
 
