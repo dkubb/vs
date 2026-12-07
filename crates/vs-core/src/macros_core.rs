@@ -1092,7 +1092,7 @@ macro_rules! record_core {
                 type M = ($(<$fty as $crate::kernel::Model>::M,)+);
 
                 closed spec fn model(&self) -> Self::M {
-                    self.0.model()
+                    $crate::kernel::Model::model(&self.0)
                 }
             }
 
@@ -1120,7 +1120,7 @@ macro_rules! record_core {
                 /// Expose the carried cross-field invariant in Verus proof mode.
                 $($vis)* proof fn lemma_wf(tracked &self)
                     ensures
-                        Self::spec_admits(self.model()),
+                        Self::spec_admits($crate::kernel::Model::model(self)),
                 {
                     self.0.lemma_carried();
                 }
@@ -1136,12 +1136,14 @@ macro_rules! record_core {
                 #[inline]
                 $($vis)* fn try_new($($field: $fty),+) -> (res: ::core::result::Result<Self, $error>)
                     ensures
-                        res.is_ok() <==> Self::spec_admits(($($field.model(),)+)),
+                        res.is_ok()
+                            <==> Self::spec_admits(($($crate::kernel::Model::model(&$field),)+)),
                         match res {
-                            ::core::result::Result::Ok(v) => v.model() == ($($field.model(),)+)
-                                && Self::spec_admits(v.model()),
+                            ::core::result::Result::Ok(v) => $crate::kernel::Model::model(&v)
+                                == ($($crate::kernel::Model::model(&$field),)+)
+                                && Self::spec_admits($crate::kernel::Model::model(&v)),
                             ::core::result::Result::Err(e) => e == Self::spec_error(
-                                ($($field.model(),)+),
+                                ($($crate::kernel::Model::model(&$field),)+),
                             ),
                         },
                 {
@@ -1162,8 +1164,9 @@ macro_rules! record_core {
                 #[must_use]
                 $($vis)* fn into_parts(self) -> (ret: ($($fty,)+))
                     ensures
-                        ret.model() == self.model(),
-                        Self::spec_admits(ret.model()),
+                        $crate::kernel::Model::model(&ret)
+                            == $crate::kernel::Model::model(&self),
+                        Self::spec_admits($crate::kernel::Model::model(&ret)),
                 {
                     proof {
                         self.0.lemma_carried();
@@ -1198,6 +1201,15 @@ macro_rules! record_core {
                         $exec_rule
                     };
                     proof {
+                        #[allow(unused_imports)]
+                        use $crate::__vstd::prelude::{
+                            DeepView as _, SpecAdd as _, SpecBitAnd as _, SpecBitOr as _,
+                            SpecBitXor as _, SpecEuclideanMod as _, SpecEuclideanOrRealDiv as _,
+                            SpecMul as _, SpecNeg as _, SpecOrd as _, SpecShl as _, SpecShr as _,
+                            SpecSub as _, View as _,
+                        };
+                        #[allow(unused_imports)]
+                        use $crate::kernel::Model as _;
                         $(let tracked $pfield = &v.$pidx;)*
                         $($proof_equiv)?
                     }
@@ -1254,8 +1266,9 @@ macro_rules! record_core {
                 #[must_use]
                 $($vis)* const fn $field(&self) -> (ret: &$fty)
                     ensures
-                        ret.model() == self.model().$idx,
-                        Self::spec_admits(self.model()),
+                        $crate::kernel::Model::model(ret)
+                            == $crate::kernel::Model::model(self).$idx,
+                        Self::spec_admits($crate::kernel::Model::model(self)),
                 {
                     proof {
                         self.0.lemma_carried();
@@ -1291,6 +1304,15 @@ macro_rules! record_core {
                 $($spec_vis)* spec fn spec_check(
                     raw: ($(<$fty as $crate::kernel::Model>::M,)+),
                 ) -> ::core::result::Result<(), $error> {
+                    #[allow(unused_imports)]
+                    use $crate::__vstd::prelude::{
+                        DeepView as _, SpecAdd as _, SpecBitAnd as _, SpecBitOr as _,
+                        SpecBitXor as _, SpecEuclideanMod as _, SpecEuclideanOrRealDiv as _,
+                        SpecMul as _, SpecNeg as _, SpecOrd as _, SpecShl as _, SpecShr as _,
+                        SpecSub as _, View as _,
+                    };
+                    #[allow(unused_imports)]
+                    use $crate::kernel::Model as _;
                     $(let $sfield = &raw.$idx;)+
                     $spec_rule
                 }
@@ -1316,6 +1338,15 @@ macro_rules! record_core {
                 $($spec_vis)* spec fn spec_check(
                     raw: ($(<$fty as $crate::kernel::Model>::M,)+),
                 ) -> ::core::result::Result<(), $error> {
+                    #[allow(unused_imports)]
+                    use $crate::__vstd::prelude::{
+                        DeepView as _, SpecAdd as _, SpecBitAnd as _, SpecBitOr as _,
+                        SpecBitXor as _, SpecEuclideanMod as _, SpecEuclideanOrRealDiv as _,
+                        SpecMul as _, SpecNeg as _, SpecOrd as _, SpecShl as _, SpecShr as _,
+                        SpecSub as _, View as _,
+                    };
+                    #[allow(unused_imports)]
+                    use $crate::kernel::Model as _;
                     $(let $sfield = raw.$idx;)+
                     $spec_rule
                 }
@@ -1379,7 +1410,7 @@ macro_rules! record_core {
                     proof {
                         self.0.lemma_carried();
                     }
-                    Self(self.0.verified_clone())
+                    Self($crate::kernel::VerifiedClone::verified_clone(&self.0))
                 }
             }
         }
@@ -1395,7 +1426,7 @@ macro_rules! record_core {
             impl $crate::kernel::VerifiedEq for $name {
                 #[inline]
                 fn verified_eq(&self, other: &Self) -> (eq: bool) {
-                    self.0.verified_eq(&other.0)
+                    $crate::kernel::VerifiedEq::verified_eq(&self.0, &other.0)
                 }
             }
         }
@@ -1427,7 +1458,7 @@ macro_rules! record_core {
 
                 #[inline]
                 fn verified_cmp(&self, other: &Self) -> (ord: ::core::cmp::Ordering) {
-                    self.0.verified_cmp(&other.0)
+                    $crate::kernel::VerifiedOrd::verified_cmp(&self.0, &other.0)
                 }
             }
         }

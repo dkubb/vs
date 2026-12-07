@@ -2647,6 +2647,127 @@ pub mod char_literal_in_refinement {
     }
 }
 
+/// Regression fixture verifying `vs::record!` compiles and Verus-verifies
+/// cleanly with NO `use vstd::prelude::*;`, NO `use vs::Model;`, and NO
+/// `use vs::{VerifiedClone, VerifiedEq, VerifiedOrd};` under `#[deny(missing_docs)]`
+/// (`DOG-12`).
+#[deny(missing_docs)]
+pub mod record_without_vstd_prelude {
+    vs::record! {
+        /// Half-open byte span (`start < end`) using pure `rule(...)` with `<`,
+        /// `<=`, `+`, `-`, and `verified(Clone, Eq, Ord)`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct NoPreludeEditSpan {
+            /// Inclusive start byte offset.
+            start: usize,
+            /// Exclusive end byte offset.
+            end: usize,
+        }
+
+        rule(start, end) {
+            if *start < *end && *end - *start >= 1 {
+                Ok(())
+            } else {
+                Err(NoPreludeEditSpanError::InvalidRange)
+            }
+        }
+
+        verified(Clone, Eq, Ord)
+
+        /// Error when `start >= end`.
+        #[derive(Clone, Copy)]
+        error NoPreludeEditSpanError {
+            /// Start offset was not strictly less than end offset.
+            InvalidRange => "span start must be strictly less than end",
+        }
+    }
+
+    vs::record! {
+        /// Split-form `record!` without `vstd::prelude::*` or `vs::Model`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct NoPreludeSplitSpan {
+            /// Lower bound.
+            lo: u32,
+            /// Upper bound.
+            hi: u32,
+        }
+
+        exec_rule(lo, hi) {
+            if *lo <= *hi && *hi - *lo <= 100 {
+                Ok(())
+            } else {
+                Err(NoPreludeSplitSpanError::OutOfBounds { lo: *lo, hi: *hi })
+            }
+        }
+
+        spec_rule(lo, hi) {
+            if lo <= hi && hi - lo <= 100 {
+                Ok(())
+            } else {
+                Err(NoPreludeSplitSpanError::OutOfBounds {
+                    lo: lo as u32,
+                    hi: hi as u32,
+                })
+            }
+        }
+
+        proof_equiv(lo, hi) {}
+
+        verified(Clone, Eq)
+
+        /// Error when `lo > hi` or span exceeds 100.
+        #[derive(Clone, Copy)]
+        error NoPreludeSplitSpanError {
+            /// Bounds were invalid.
+            OutOfBounds {
+                /// Lower bound.
+                lo: u32,
+                /// Upper bound.
+                hi: u32,
+            } => "invalid bounds {lo}..={hi}",
+        }
+    }
+}
+
+/// Regression fixture verifying `vs::refinement!` (Tier 1 + Tier 2 + error
+/// block + `verified(Clone, Eq, Ord)`) compiles and Verus-verifies cleanly with
+/// NO `use vstd::prelude::*;`, NO `use vs::Model;`, and NO
+/// `use vs::{VerifiedClone, VerifiedEq, VerifiedOrd};` under `#[deny(missing_docs)]`.
+#[deny(missing_docs)]
+pub mod refinement_without_vstd_prelude {
+    use alloc::string::String;
+    use vs::{And, AsciiAlphanumeric, CharEither, EachChar, NonEmpty, NumericError, Trim, Within};
+
+    vs::refinement! {
+        /// Bounded positive port with Tier-1 flat specs, error block, and
+        /// `verified(Clone, Eq, Ord)` without prelude imports.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub NoPreludePort: u16, Within<1, 65535>;
+        impl Display;
+        verified(Clone, Eq, Ord);
+
+        /// Port out of range.
+        #[derive(Clone, Copy)]
+        error NumericError => pub NoPreludePortError {
+            /// Out of `1..=65535`.
+            NumericError::OutOfRange { value } => OutOfRange {
+                /// Offending port.
+                value: i128,
+            }: "port {value} out of range",
+        }
+    }
+
+    vs::refinement! {
+        /// Trimmed alphanumeric-or-hyphen slug with Tier-1 flat specs and
+        /// `verified(Clone, Eq, Ord)` without prelude imports.
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub NoPreludeSlug: String, And<Trim<NonEmpty>, EachChar<CharEither<AsciiAlphanumeric, vs::char_literal!('-')>>>;
+        impl Display;
+        no_proptest;
+        verified(Clone, Eq, Ord);
+    }
+}
+
 /// Regression fixture verifying all public `vs` macros compile and Verus-verify
 /// cleanly under strict `#[deny(missing_docs)]` with NO `verus_only` allow
 /// (`DOG-09`).
@@ -2702,11 +2823,6 @@ pub mod strict_missing_docs_macros {
 
     /// Nested `record!` fixture under strict `#[deny(missing_docs)]`.
     pub mod strict_record {
-        #[cfg(verus_only)]
-        use vs::Model;
-        #[cfg(verus_only)]
-        use vstd::prelude::*;
-
         vs::record! {
             /// Ordered range with `pub` error enum carrying payload fields.
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]

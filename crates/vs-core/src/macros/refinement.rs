@@ -2164,6 +2164,7 @@ macro_rules! refinement {
                 $($spec_vis)* spec fn spec_admits(
                     $raw_id: <$inner as $crate::kernel::Model>::M,
                 ) -> bool {
+                    #[allow(unused_imports)]
                     use $crate::__vstd::prelude::SpecOrd as _;
                     $($admits_expr)+
                 }
@@ -2172,6 +2173,7 @@ macro_rules! refinement {
                 $($spec_vis)* spec fn spec_canon(
                     $raw_id: <$inner as $crate::kernel::Model>::M,
                 ) -> <$inner as $crate::kernel::Model>::M {
+                    #[allow(unused_imports)]
                     use $crate::__vstd::prelude::SpecOrd as _;
                     $($canon_expr)+
                 }
@@ -2180,6 +2182,7 @@ macro_rules! refinement {
                 $($spec_vis)* spec fn spec_carried(
                     $val_id: <$inner as $crate::kernel::Model>::M,
                 ) -> bool {
+                    #[allow(unused_imports)]
                     use $crate::__vstd::prelude::SpecOrd as _;
                     $($carried_expr)+
                 }
@@ -3106,7 +3109,7 @@ macro_rules! refinement {
             impl $crate::kernel::VerifiedClone for $name {
                 #[inline]
                 fn verified_clone(&self) -> (out: Self) {
-                    Self(self.0.verified_clone())
+                    Self($crate::kernel::VerifiedClone::verified_clone(&self.0))
                 }
             }
         }
@@ -3116,7 +3119,7 @@ macro_rules! refinement {
             impl $crate::kernel::VerifiedEq for $name {
                 #[inline]
                 fn verified_eq(&self, other: &Self) -> (eq: bool) {
-                    self.0.verified_eq(&other.0)
+                    $crate::kernel::VerifiedEq::verified_eq(&self.0, &other.0)
                 }
             }
         }
@@ -3142,7 +3145,7 @@ macro_rules! refinement {
 
                 #[inline]
                 fn verified_cmp(&self, other: &Self) -> (ord: ::core::cmp::Ordering) {
-                    self.0.verified_cmp(&other.0)
+                    $crate::kernel::VerifiedOrd::verified_cmp(&self.0, &other.0)
                 }
             }
         }
