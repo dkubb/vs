@@ -931,7 +931,7 @@ fn run_cargo_verus_job(
     let error = if !output.status.success() {
         Some(format!("{fail_prefix} for {subject}"))
     } else {
-        check_verified_project_bodies(&output.stdout, min_bodies, subject).err()
+        validate_verus_job_output(&output.stdout, &output.stderr, min_bodies, subject).err()
     };
 
     JobOutcome {
@@ -1011,6 +1011,57 @@ fn check_verified_project_bodies(
             "Verus verified only {count} bodies for {subject}, below required minimum floor of {min_bodies}"
         )),
     }
+}
+
+/// Diagnostic substring emitted by Verus whenever a quantifier lacks explicit
+/// trigger annotations (`DOG-05`).
+const AUTO_TRIGGER_NOTE_NEEDLE: &str = "automatically chose triggers";
+
+/// Fail closed if Verus emitted any `automatically chose triggers` diagnostic
+/// on stdout or stderr for `subject` (`DOG-05`).
+fn check_no_auto_triggers(stdout: &[u8], stderr: &[u8], subject: &str) -> Result<(), String> {
+    let mut offending = Vec::new();
+    for (stream_name, bytes) in [("stdout", stdout), ("stderr", stderr)] {
+        let text = String::from_utf8_lossy(bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if line.contains(AUTO_TRIGGER_NOTE_NEEDLE) {
+                let mut detail = format!("  [{stream_name}] {}", line.trim());
+                if let Some(next_line) = lines.get(idx + 1) {
+                    let next_trimmed = next_line.trim();
+                    if next_trimmed.starts_with("-->") {
+                        detail.push_str(" (");
+                        detail.push_str(next_trimmed);
+                        detail.push(')');
+                    }
+                }
+                offending.push(detail);
+            }
+        }
+    }
+    if offending.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Verus emitted {} `{AUTO_TRIGGER_NOTE_NEEDLE}` note(s) for {subject}:\n{}",
+            offending.len(),
+            offending.join("\n")
+        ))
+    }
+}
+
+/// Validate a successful Verus invocation: require the final verified-body
+/// count to meet `min_bodies` and fail closed on any Verus
+/// `automatically chose triggers` note across stdout or stderr (`DOG-05`).
+fn validate_verus_job_output(
+    stdout: &[u8],
+    stderr: &[u8],
+    min_bodies: usize,
+    subject: &str,
+) -> Result<usize, String> {
+    let count = check_verified_project_bodies(stdout, min_bodies, subject)?;
+    check_no_auto_triggers(stdout, stderr, subject)?;
+    Ok(count)
 }
 
 /// Require the final verifier summary for the library to report at least one verified body.
@@ -3875,8 +3926,9 @@ impl Model for Schema {
             "Verus verification failed for active verbatim docs/ARCHITECTURE.md blocks",
         ))
     } else {
-        check_verified_project_bodies(
+        validate_verus_job_output(
             &output.stdout,
+            &output.stderr,
             min_bodies,
             "active docs/ARCHITECTURE.md blocks",
         )
@@ -3931,12 +3983,13 @@ mod tests {
     use super::{
         ACTIVE_ARCH_SECTIONS, ARCH_BLOCKS_MIN_VERIFIED_BODIES, ArchRustBlock, DEFAULT_VERIFY_JOBS,
         TCB_MANIFEST, TcbSite, VERIFY_PROFILES, VerifyJob, audit_architecture_blocks,
-        audit_repository, audit_source_file, build_verify_jobs, check_verified_project_bodies,
-        collect_rs_files, ensure_unique_target_dirs, extract_architecture_rust_blocks,
-        file_module_path, format_env_override_warnings, has_verified_project_body, markdown_mentions_symbol,
-        reconcile_tcb_ledger, resolve_allow_missing_downstream, resolve_crate_path,
-        resolve_min_bodies_override, resolve_verify_jobs, sanitize_profile_label,
-        slice_tcb_inventory_section, verus_dir_name,
+        audit_repository, audit_source_file, build_verify_jobs, check_no_auto_triggers,
+        check_verified_project_bodies, collect_rs_files, ensure_unique_target_dirs,
+        extract_architecture_rust_blocks, file_module_path, format_env_override_warnings,
+        has_verified_project_body, markdown_mentions_symbol, reconcile_tcb_ledger,
+        resolve_allow_missing_downstream, resolve_crate_path, resolve_min_bodies_override,
+        resolve_verify_jobs, sanitize_profile_label, slice_tcb_inventory_section,
+        validate_verus_job_output, verus_dir_name,
     };
     use std::collections::BTreeSet;
     use std::fs;
@@ -6339,5 +6392,38 @@ verus! {
             collected.iter().any(|p| p.ends_with("evil.RS")),
             "collect_rs_files must include uppercase `.RS` files, got: {collected:?}"
         );
+    }
+
+    #[test]
+    fn auto_trigger_ratchet_passes_clean_output_and_rejects_trigger_notes() {
+        let clean_stdout = b"verification results:: 14 verified, 0 errors\n";
+        let clean_stderr = b"note: some unrelated compiler note\n";
+        assert!(check_no_auto_triggers(clean_stdout, clean_stderr, "arch-blocks").is_ok());
+        assert_eq!(
+            validate_verus_job_output(clean_stdout, clean_stderr, 10, "arch-blocks").unwrap(),
+            14
+        );
+
+        let stderr_trigger = b"note: automatically chose triggers for this expression:\n  --> active_arch_blocks.rs:212:13\n   |\n212| forall|i: int| ...\n";
+        let err = check_no_auto_triggers(clean_stdout, stderr_trigger, "active docs/ARCHITECTURE.md blocks")
+            .expect_err("stderr trigger note must fail");
+        assert!(err.contains("active docs/ARCHITECTURE.md blocks"), "got: {err}");
+        assert!(err.contains("1 `automatically chose triggers` note(s)"), "got: {err}");
+        assert!(err.contains("[stderr] note: automatically chose triggers for this expression:"), "got: {err}");
+        assert!(err.contains("--> active_arch_blocks.rs:212:13"), "got: {err}");
+
+        let stdout_trigger = b"note: automatically chose triggers for this expression:\nverification results:: 14 verified, 0 errors\n";
+        let err_stdout = validate_verus_job_output(stdout_trigger, b"", 10, "vs-core profile `default`")
+            .expect_err("stdout trigger note must fail validation even when body floor passes");
+        assert!(err_stdout.contains("vs-core profile `default`"), "got: {err_stdout}");
+        assert!(err_stdout.contains("[stdout] note: automatically chose triggers for this expression:"), "got: {err_stdout}");
+
+        // Non-UTF-8 bytes elsewhere in the stream must never hide a trigger note.
+        let mut non_utf8_stderr = vec![0xff, b'\n'];
+        non_utf8_stderr.extend_from_slice(b"note: automatically chose triggers for this expression:\n");
+        let err_non_utf8 = check_no_auto_triggers(clean_stdout, &non_utf8_stderr, "verus_downstream profile `default`")
+            .expect_err("non-UTF-8 bytes must not bypass trigger ratchet");
+        assert!(err_non_utf8.contains("verus_downstream profile `default`"), "got: {err_non_utf8}");
+        assert!(err_non_utf8.contains("automatically chose triggers"), "got: {err_non_utf8}");
     }
 }

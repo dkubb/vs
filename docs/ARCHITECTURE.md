@@ -1002,9 +1002,12 @@ pub trait ClosedSet: Copy + PartialEq + Sized + 'static {
     fn members() -> (table: &'static [(&'static str, Self)])
         ensures
             table@.len() == Self::spec_members().len(),
-            forall|i: int| 0 <= i < table@.len() ==>
-                table@[i].0@ == Self::spec_members()[i].0
-                && table@[i].1 == Self::spec_members()[i].1;
+            forall|i: int|
+                #![trigger table@[i]]
+                #![trigger Self::spec_members()[i]]
+                0 <= i < table@.len() ==>
+                    table@[i].0@ == Self::spec_members()[i].0
+                    && table@[i].1 == Self::spec_members()[i].1;
 
     /// Total fallible indexed access (no erased bounds precondition).
     fn member_at(idx: usize) -> (entry: Option<(&'static str, Self)>)
@@ -1026,7 +1029,7 @@ pub trait ClosedSet: Copy + PartialEq + Sized + 'static {
             Self::spec_members().len() > 0,
             forall|i: int, j: int|
                 0 <= i < j < Self::spec_members().len() ==>
-                    Self::spec_members()[i].0 != Self::spec_members()[j].0
+                    (#[trigger] Self::spec_members()[i]).0 != (#[trigger] Self::spec_members()[j]).0
                     && Self::spec_members()[i].1 != Self::spec_members()[j].1;
 
     /// Total variant coverage (`Self <-> 0..spec_members().len()`).

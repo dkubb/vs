@@ -437,7 +437,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (31 tests)
+// VerifyGate controls (32 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -909,6 +909,31 @@ fn verify_gate_rejects_missing_tcb_inventory_heading() {
     let result = fixture.verify();
     result.assert_failure("scripts/verify when docs/verification.md lacks level-2 TCB heading");
     result.assert_stderr_contains("docs/verification.md: missing required level-2");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_auto_chosen_verus_triggers() {
+    let fixture = VerifyGateFixture::new();
+    let bad = replace_unique(
+        SENTINEL_LIB,
+        "} // verus!",
+        "/// Negative control with competing `Seq::index` tuple triggers emitting Verus auto-trigger notes.
+pub proof fn lemma_unannotated_auto_trigger(a: Seq<(int, int)>, b: Seq<(int, int)>)
+    requires
+        a == b,
+    ensures
+        forall|i: int| 0 <= i < a.len() ==> a[i].0 == b[i].0 && a[i].1 == b[i].1,
+{
+}
+
+} // verus!",
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on unannotated Verus quantifier emitting auto triggers");
+    result.assert_stderr_contains("`automatically chose triggers` note(s) for vs-core profile");
+    result.assert_stderr_contains("note: automatically chose triggers for this expression:");
 }
 
 // ---------------------------------------------------------------------------
