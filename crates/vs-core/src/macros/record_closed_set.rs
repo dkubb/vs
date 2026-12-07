@@ -278,6 +278,13 @@ pub proof fn lemma_closed_set_schema_exact<E: ClosedSet>(labels: Seq<&str>, sche
 ///
 /// let _bypass = inner::Pair(todo!());
 /// ```
+///
+/// Unrecognized internal `@dispatch_l3` invocations fail closed instead of
+/// silently expanding to empty:
+///
+/// ```compile_fail
+/// vs_core::record! { @dispatch_l3 unrecognized_tokens }
+/// ```
 #[macro_export]
 macro_rules! record {
     // ─── Public entry: private / pub(...) / pub ───────────────────────────────
@@ -582,8 +589,40 @@ macro_rules! record {
         }
     };
 
-    // Out-of-range arities are already reported by `record_core!`.
-    (@dispatch_l3 $($rest:tt)*) => {};
+    // Fail closed on unsupported arities or unrecognized `@dispatch_l3` tokens
+    // so Layer-3 bridge emission can never silently drop on drift or misuse.
+    (
+        @dispatch_l3
+        vis = [$($vis:tt)*],
+        name = [$name:ident],
+        fields = [($f0:ident: $t0:ty)],
+        error = [$error:ident],
+    ) => {
+        ::core::compile_error!("record!: requires between 2 and 8 fields (1 field given)");
+    };
+    (
+        @dispatch_l3
+        vis = [$($vis:tt)*],
+        name = [$name:ident],
+        fields = [
+            ($f0:ident: $t0:ty),
+            ($f1:ident: $t1:ty),
+            ($f2:ident: $t2:ty),
+            ($f3:ident: $t3:ty),
+            ($f4:ident: $t4:ty),
+            ($f5:ident: $t5:ty),
+            ($f6:ident: $t6:ty),
+            ($f7:ident: $t7:ty),
+            ($f8:ident: $t8:ty)
+            $(, ($fextra:ident: $textra:ty))*
+        ],
+        error = [$error:ident],
+    ) => {
+        ::core::compile_error!("record!: supports at most 8 fields");
+    };
+    (@dispatch_l3 $($rest:tt)*) => {
+        ::core::compile_error!("record!: unrecognized `@dispatch_l3` invocation");
+    };
 
     // ─── Emit Layer 3 carrier bridges + feature-selected serde / proptest ────
     (
