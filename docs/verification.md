@@ -50,14 +50,16 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   enforces per-profile verified-body floors (`vs-core:* >= 3,000`,
   `vs-core:all-features >= 3,300`, `arch-blocks >= 10`,
   `verus_downstream:* >= 200`, with fail-closed `VS_VERIFY_MIN_BODIES_OVERRIDE`
-  for tiny sentinel fixtures). Current verified counts across all 13 jobs
-  (`0` errors across all jobs): `vs-core:default` (`3,381`), `vs-core:hex`
-  (`3,435`), `vs-core:serde` (`3,381`), `vs-core:proptest` (`3,450`),
-  `vs-core:url` (`3,390`), `vs-core:chrono` (`3,487`), `vs-core:decimal`
-  (`3,415`), `vs-core:unicode` (`3,384`), `vs-core:regex,literals` (`3,398`),
-  `vs-core:all-features` (`3,673`), `arch-blocks` (`14`),
-  `verus_downstream:default` (`422`), and `verus_downstream:all-features`
-  (`432`).
+  for tiny sentinel fixtures), and fails closed if any Verus job emits any
+  `automatically chose triggers` diagnostic on stdout or stderr (`DOG-05`,
+  `0` trigger notes across all `13/13` jobs). Current verified counts across
+  all 13 jobs (`0` errors and `0` trigger notes across all jobs):
+  `vs-core:default` (`3,409`), `vs-core:hex` (`3,463`), `vs-core:serde`
+  (`3,409`), `vs-core:proptest` (`3,478`), `vs-core:url` (`3,418`),
+  `vs-core:chrono` (`3,515`), `vs-core:decimal` (`3,443`), `vs-core:unicode`
+  (`3,412`), `vs-core:regex,literals` (`3,426`), `vs-core:all-features`
+  (`3,701`), `arch-blocks` (`14`), `verus_downstream:default` (`446`), and
+  `verus_downstream:all-features` (`456`).
 - **AST hygiene & mechanical TCB discipline:** `scripts/verify` never skips
   forbidden-construct checks inside TCB modules (`trusted_std.rs` and
   `boundary/*.rs`): `assume(...)`, `admit()`, `assume_new()`, desugared
@@ -125,10 +127,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned inside
   a backticked code span scoped to its owning file in `docs/verification.md`'s
   TCB inventory section.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **44/44**
+- **Verify-gate negative controls (`just verify-gate`):** runs all **49/49**
   control tests in `tests/verify_gate.rs` via `cargo nextest` (triggered in
   `.github/workflows/ci.yml` on `push` to `main` and on `pull_request` in the
-  pinned `ubuntu-24.04` `verify-gate` job alongside all **26/26**
+  pinned `ubuntu-24.04` `verify-gate` job alongside all **34/34**
   `rust-script --test scripts/verify` unit tests), covering AST hygiene
   rejections (including `assume(false)` inside TCB files, unlisted
   `#[verifier::external_body]` inside TCB files, `macro_rules!` hiding
@@ -144,7 +146,8 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `use` group bypasses, legacy bodyless free and impl `spec fn` declarations
   without `uninterp`, `Refined::from_proven` inside `boundary/`, and
   unauthorized `#[coverage(off)]`), fail-closed missing
-  `tests/verus_downstream`, under-floor verified body counts, `admit()` inside
+  `tests/verus_downstream`, under-floor verified body counts, Verus
+  `automatically chose triggers` diagnostics (`DOG-05`), `admit()` inside
   `docs/ARCHITECTURE.md`, layer-import violation rejections (both `crate::` and
   relative `super::` imports), Verus negative fail-to-verify fixtures
   (including dead-arm unsoundness), and downstream proof-bypass controls.
@@ -267,11 +270,11 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `Schema::intersect` associativity); `FAB-03` subsequently redesigned decimal
   intervals into per-endpoint canonically reduced `DecimalBound` /
   `DecimalInterval` with Verus-proved structural associativity
-  (`lemma_decimal_interval_intersect_assoc`), removing
-  `has_unrepresentable_decimal_pair` from `fuzz_schema_proptest` so strict
-  structural associativity is asserted across all schemas with zero decimal
-  exception (expanded decimal scales `0..=28`, `29`, `30`, `38`, `39`, `100`,
-  `255` and extreme `i128` mantissas; `1.91M` 60s executions, `0` failures);
+  (`lemma_decimal_interval_intersect_assoc`), while full `Schema::intersect`'s
+  structural associativity is fuzz-checked in `fuzz_schema_proptest` with
+  `has_unrepresentable_decimal_pair` removed so there is zero decimal exception
+  (expanded decimal scales `0..=28`, `29`, `30`, `38`, `39`, `100`, `255` and
+  extreme `i128` mantissas; `1.91M` 60s executions, `0` failures);
   and `fuzz_verify_ast` (`scripts/verify` in-process AST-hygiene fuzzer
   compiling the exact live `audit_source_file` via `fuzz/build.rs` over raw
   UTF-8 inputs and a structure-aware Rust/Verus cheat generator) ran
@@ -284,7 +287,7 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   and mechanically enforcing **100.00% across all 4 axes** (`0` missed regions,
   functions, lines, and **branches** — fail-closed on the `TOTAL` summary row
   because `cargo-llvm-cov 0.8.7` has no `--fail-uncovered-branches` flag;
-  observed total: `34,446` regions, `2,258` functions, `24,580` lines, `1,450`
+  observed total: `34,933` regions, `2,305` functions, `25,092` lines, `1,462`
   branches, `0` missed). `crates/vs-macros/` is explicitly excluded via
   `--ignore-filename-regex` in `.cargo/config.toml` because proc-macro code
   executes inside `rustc` during expansion rather than inside test binaries,
@@ -311,8 +314,11 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   forging `PureFilter` or `Implies` edges in ordinary non-Verus builds.
 - `crates/vs-core/src/kernel/traits.rs`: `Model`, `StableModel`,
   `VerifiedClone`, `VerifiedEq`, `VerifiedOrd`, `Opaque<T>` (`Copy`-only
-  `StableModel` and `VerifiedClone`, blocking interior-mutability carriers such
-  as `Opaque<Cell<i32>>` at compile time), `SpecRule<T>`, `Rule<T>`
+  `StableModel` and `VerifiedClone`, blocking owned interior-mutability types
+  such as `Opaque<Cell<i32>>` at compile time while consumers must still uphold
+  the documented contract against wrapping shared references to interior-mutable
+  state such as `&Cell<T>` or `&Atomic*`, since stable Rust has no `Freeze`
+  trait), `SpecRule<T>`, `Rule<T>`
   (authoritative `refine` and `accepts`), `Check<T>`, and library-owned
   `Filter<P>`.
 - `crates/vs-core/src/kernel/laws.rs`: sealed `PureFilter<T>`, sealed
@@ -448,12 +454,16 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `NonLoopback`, `NonUnspecified`, `NonMulticast`, and
   `HostPort<R: PureFilter<IpAddr>>` (returning `raw` untouched so ports, IPv6
   flow info, and scope IDs are preserved without `set_ip` bridges).
-- `crates/vs-core/src/primitive/path.rs`: `RelativePath` pure filter over
-  `String`, `&str`, and `Cow<'_, str>` proving exact 4-stage precedence (empty
-  -> left-to-right control-char/backslash UTF-8 byte-offset scan -> Unix `/`
-  and Windows drive `X:` root checks -> left-to-right `/` segment scan
-  accepting `.` and rejecting `..` / empty segments), plus the formal
-  mixed-failure witness `"/a\\b"` -> `Backslash { offset: 2 }`.
+- `crates/vs-core/src/primitive/path.rs`: `RelativePath` and
+  `NormalRelativePath` (`DOG-06`) pure filters over `String`, `&str`, and
+  `Cow<'_, str>` proving exact 4-stage precedence (empty -> left-to-right
+  control-char/backslash UTF-8 byte-offset scan -> Unix `/` and Windows drive
+  `X:` root checks -> left-to-right `/` segment scan rejecting `..` / empty
+  segments, admitting `.` in `RelativePath` and rejecting `.` as
+  `PathError::CurrentDir` in `NormalRelativePath`), plus the formal
+  mixed-failure witness `"/a\\b"` -> `Backslash { offset: 2 }` and pure-Verus
+  sealed `Implies<S, RelativePath>` weakening for `NormalRelativePath` with
+  zero TCB.
 
 ### Layer 1 `BTreeMap` Laws, Rules, and Heterogeneous Lifts (`L1-03b`)
 
@@ -676,8 +686,11 @@ and downstream Verus witnesses in `tests/verus_downstream/src/lib.rs` and
 - **Biconditional `try_new` and Z3-proved dead error arms (`VS-CORE-05`,
   `VS-VERUS-05`):** simple and error-block forms wrap `Refined<Inner, Rule>`
   uniformly with `from_refined`, `as_refined`, `into_refined`, `as_inner`,
-  `into_inner`, `AsRef<Inner>`, concrete `TryFrom<Inner>`, opt-in `Display`,
-  `TryFrom<&str>`, `AsRef<str>`, `verified(Clone, Eq, Ord)`, and optional
+  `into_inner`, default `AsRef<Inner>` (suppressed automatically whenever one
+  or more explicit `impl AsRef<Target>;` clauses such as `impl AsRef<str>;` are
+  declared so unannotated `.as_ref()` resolves without `E0282`/`E0283`,
+  `DOG-04`), concrete `TryFrom<Inner>`, opt-in `Display`, `TryFrom<&str>`,
+  `verified(Clone, Eq, Ord)`, and optional
   `const try_new` (auto-resolved for `Within` / `IndexBelow` or explicit
   `const try_new = path;`). Error blocks route construction through
   `MapErr::try_new_refined` (pure Verus in `crates/vs-core/src/composition.rs`)
@@ -934,7 +947,7 @@ backticked code span in this section:
        `All::refine_after_first`, `LiftErr::from_inner_refined`,
        `AndLift::refine_after_first`, `AllLift::refine_after_first`,
        `AllMap::refine_after_len`, `parse_closed_set`, and `TotalMap::try_new`).
-     - **Streaming & resource-exhaustion posture (`FIX-04`, `FAB-02`):**
+     - **Streaming & resource-exhaustion posture (`FIX-04`, `FAB-02`, `POL-02`):**
        `LenItems` and `LenEntries` visitors drive Layer 1's verified
        `StreamingSeqBound` and `StreamingMapBound` state machines;
        `LenItemsSeqVisitor` clamps wire `SeqAccess::size_hint` pre-allocation
@@ -945,20 +958,29 @@ backticked code span in this section:
        `MapAccess` directly into `TotalMap::try_new` for hard duplicate
        rejection in `<= |K| + 1` steps. `FAB-02` makes streaming DoS caps
        order-independent across `And`, `AndLift`, `All` (`2..=8`), `AllLift`
-       (`2..=8`), `LiftErr`, `AllMap`, and `MapErr` via `HAS_STREAMING_CAP`,
-       `PRESERVES_STREAMING_BOUND`, and `deserialize_capped_raw`, enforcing
-       trailing and wrapped streaming caps before full materialization while
-       preserving exact declared-order validation and error precedence on
-       non-overflow payloads. `FIX-04` adds
+       (`2..=8`), `LiftErr`, `AllMap`, and `MapErr` via `STREAMING_CAP` /
+       `HAS_STREAMING_CAP`, `PRESERVES_STREAMING_BOUND`, and
+       `deserialize_capped_raw`, enforcing trailing and wrapped streaming caps
+       before full materialization while preserving exact declared-order
+       validation and error precedence on non-overflow payloads. `POL-02` adds
+       unit-tagged `StreamingCap` (`Seq`/`Map`) and witness-carrying
+       `deserialize_capped_with_witness` so disjunctions (`Or` and `Any`
+       `2..=8`) enforce the loosest same-unit streaming cap across all bounded
+       branches (aborting unbounded wire payloads at `max(MAX_i) + 1` while
+       surfacing genuine `[E; N]` rejections) and `MapErr` overflow routes
+       through `Self::refine` so `VerifiedErrorMapper::map_error` always runs
+       on genuine Verus-verified `Rejected` witnesses (and `LiftErr` applies
+       `ErrorLift::lift` consistently). `FIX-04` adds
        `DeserializeRule::deserialize_refined_with_err` and `MappedWireError`
        (for `LenItems`, `LenEntries`, `AllMap`, `And`, `LiftErr`, `AndLift`,
-       `All`, `AllLift`, and `HttpUrl`), routing `refinement!` total and
-       partial error blocks through it so streaming DoS caps are preserved
-       while emitting mapped flat domain errors without forging `Rejected`
-       witnesses or panicking on wire-only residuals (`HttpUrlError::Parse`).
-       `Or` and `Any` take `parse_then_refine` because `Deserializer` cannot
-       be rewound. Transport-level byte caps and nesting depth limits remain
-       the caller's codec responsibility (`VS-TCB-02`).
+       `All`, `AllLift`, `Or`, `Any`, `MapErr`, and `HttpUrl`), routing
+       `refinement!` total and partial error blocks through it so streaming
+       DoS caps are preserved while emitting mapped flat domain errors without
+       forging `Rejected` witnesses or panicking on wire-only residuals
+       (`HttpUrlError::Parse`). `DOG-06` wires `DeserializeRule` for
+       `NormalRelativePath` across `String`, `&str`, and `Cow<'_, str>` via
+       `parse_then_refine`. Transport-level byte caps and nesting depth limits
+       remain the caller's codec responsibility (`VS-TCB-02`).
      - **Feature-selected macro dispatch:** `crates/vs-core/src/macros/feature_dispatch.rs`
        activates `__vs_emit_serde!` under `#[cfg(feature = "serde")]` via
        crate-root re-exports (`__serde`, `DeserializeRule`,
@@ -1211,8 +1233,8 @@ backticked code span in this section:
      re-exports); detailed in **Unicode TCB** below.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
-   covered by `rust-script --test` (`26/26`) and `tests/verify_gate.rs`
-   (`44/44`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
+   covered by `rust-script --test` (`34/34`) and `tests/verify_gate.rs`
+   (`49/49`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
    bash + POSIX `awk` 4-axis branch-coverage wrapper invoked by `just coverage`,
    `scripts/hooks/pre-push`, and `ci.yml`; `scripts/verus-mutants-oracle` is a
    pure-bash zero-compile Verus oracle wrapper invoked by `cargo-verus-mutants`.

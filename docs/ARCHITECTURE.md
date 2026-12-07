@@ -477,7 +477,7 @@ impl<T> Model for Opaque<T> {
     open spec fn model(&self) -> T { self.0 }
 }
 
-impl<T> StableModel for Opaque<T> {}
+impl<T: Copy> StableModel for Opaque<T> {}
 
 } // verus!
 ```
@@ -486,15 +486,20 @@ impl<T> StableModel for Opaque<T> {}
 is enabled. Because `Clone`, `Eq`, and `Ord` on arbitrary foreign types need
 not preserve full structural identity `M = T` (for example, a lawful `Clone`
 may clear a cached field, or `Eq` may compare only an ID field), `vs-core`
-provides ONLY `impl<T: Copy> VerifiedClone for Opaque<T>` (where bitwise
-`Copy` preserves exact value identity) and does NOT supply blanket
-`VerifiedClone` (for non-`Copy` `T`), `VerifiedEq`, or `VerifiedOrd` impls on
-`Opaque<T>`. Consumers needing verified cloning, `Distinct`, or `Sorted` over
-a non-`Copy` foreign type define a local newtype implementing `Model`,
-`StableModel`, and the corresponding verified law traits with per-type
-evidence. Wrapping an interior-mutability type (such as `Rc<Cell<u8>>`) inside
-`Opaque<T>` or a custom `StableModel` violates the documented conditional
-persistence contract (`VS-CORE-02`).
+provides `StableModel` and `VerifiedClone` ONLY when `T: Copy` (where bitwise
+`Copy` preserves exact value identity and Rust structurally forbids `Copy` on
+owned interior-mutability types such as `UnsafeCell`, `Cell`, `RefCell`,
+`Mutex`, and atomics — blocking `Opaque<Cell<i32>>` and `Opaque<Rc<Cell<u8>>>`
+at compile time) and does NOT supply blanket `StableModel` or `VerifiedClone`
+for non-`Copy` `T`, nor blanket `VerifiedEq` or `VerifiedOrd` impls on
+`Opaque<T>`. Consumers needing verified persistence, cloning, `Distinct`, or
+`Sorted` over a non-`Copy` foreign type define a local newtype implementing
+`Model`, `StableModel`, and the corresponding verified law traits with per-type
+evidence. Because shared references are `Copy` and stable Rust has no `Freeze`
+trait, consumers must still uphold the documented conditional persistence
+contract (`VS-CORE-02`) by not wrapping shared references to interior-mutable
+state (such as `&Cell<T>` or `&Atomic*`) inside `Opaque<T>` or implementing a
+custom `StableModel` over interior-mutable state.
 
 The Layer 0 carrier (empirically verified against pinned Verus `0.2026.11.02`
 and Rust `1.99.1`):
@@ -1420,12 +1425,13 @@ Satisfies: `VS-CORE-06`, `VS-CORE-07`, `VS-SCH-02`, `VS-TCB-01`, `VS-TCB-02`.
     error-precedence fixtures; `TotalMap` rejects duplicate wire keys
     immediately. Documentation explicitly records that transport-level byte
     and nesting depth limits remain the caller's codec responsibility.
-  - `And` / `All` / `AndLift` / `AllLift` forward the streaming hook of their
-    **leading** bounded operand (`LenItems`, `LenEntries`). Compositions that
-    place a cardinality bound first enforce streaming bounds before
-    materializing full collections; compositions placing an unbounded element
-    rule first decode via `parse_then_refine` (documented as the canonical
-    ordering guideline rather than claiming streaming for arbitrary orderings).
+  - `And` / `All` / `LiftErr` / `AndLift` / `AllLift` / `AllMap` / `MapErr`
+    preserve streaming bounds order-independently whenever every preceding stage
+    preserves wire streaming bounds (`FAB-02`, `POL-02`), and `Or` / `Any`
+    enforce the loosest same-unit streaming cap across bounded branches
+    (`max(MAX_i) + 1`) while surfacing genuine `[E; N]` rejections.
+    Compositions without a finite wire streaming cap decode via
+    `parse_then_refine`.
   - `Serialize` delegates transparently to `inner`.
 - **`proptest` (`boundary/proptest.rs`)**:
   - `ArbitraryRule<T>` supplies constructive generators for inhabited
@@ -1540,11 +1546,13 @@ Satisfies: `VS-ID-01`, `VS-PRIM-01`, `VS-PRIM-03`, `VS-PRIM-04`,
   `ClosedSet::members()` linked directly to `spec_members()` (eliminating
   shadow-table divergence); `TotalMap::try_get` added alongside `get`/`Index`.
 - Third-party foreign carriers (e.g., `uuid::Uuid`) — **Change**: wrapped in
-  zero-cost `#[repr(transparent)]` `Opaque<T>` (`VerifiedClone` supplied only
-  for `T: Copy` under `VS-CORE-02` conditional persistence; non-`Copy`
-  `VerifiedClone`/`VerifiedEq`/`VerifiedOrd` use a local newtype with per-type
-  evidence) to satisfy `Model` + `StableModel` without orphan-rule conflicts;
-  custom filters implement `Check<T>` + `Filter<P>`.
+  zero-cost `#[repr(transparent)]` `Opaque<T>` (`StableModel` and
+  `VerifiedClone` supplied only for `T: Copy`, blocking owned
+  interior-mutability types at compile time while requiring consumers not to
+  wrap shared references to interior-mutable state under `VS-CORE-02`;
+  non-`Copy` persistence/`VerifiedClone`/`VerifiedEq`/`VerifiedOrd` use a local
+  newtype with per-type evidence) without orphan-rule conflicts; custom filters
+  implement `Check<T>` + `Filter<P>`.
 - `Refined::try_push`, `try_extend` (`&mut self`) — **Change**: returns
   `PushError<P>` (`CapacityFull` vs `AllocFailed`), preserving original
   receiver and separating fallible `try_reserve` from domain-bound overflow.

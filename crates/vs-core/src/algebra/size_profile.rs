@@ -21,6 +21,25 @@ verus! {
 /// guaranteed admissible sub-bound: their exact intersection when they overlap,
 /// or the closest admissible endpoint of the rule when disjoint.
 ///
+/// # Unit Semantics (Bytes vs. Chars)
+///
+/// `SizeProfile` bounds are interpreted in each rule family's native length
+/// unit: element/entry count for collections and maps, Unicode scalar count
+/// (`chars`) for char-bounded string rules (`LenChars`, `NonEmpty`), and UTF-8
+/// byte length for byte-bounded string rules (`LenBytes`).
+///
+/// On coupled UTF-8 string schemas that combine both `LenChars` and `LenBytes`,
+/// the Layer 4 `proptest` generator targets UTF-8 byte length directly: under
+/// [`SizeProfile::FULL_BOUNDARY`], its internal `coupled_byte_caps` scales the
+/// default and exact byte caps by the character alphabet's maximum UTF-8 byte
+/// width (`max_width` in `1..=4`) so multi-byte alphabets never hit an
+/// artificial byte cliff under `LenChars` + `LenBytes`. Under an explicit
+/// non-[`SizeProfile::FULL_BOUNDARY`] profile (such as
+/// [`SizeProfile::small_valid`]), `profile` clamps the coupled UTF-8 byte range
+/// directly and snaps to the nearest reachable UTF-8 byte length within the
+/// rule's admissible `LenChars` + `LenBytes` intersection (never emitting
+/// inadmissible samples).
+///
 /// # Examples
 ///
 /// ```

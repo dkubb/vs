@@ -123,6 +123,12 @@ pub trait ArbitraryRule<T: StableModel + fmt::Debug + 'static>: Rule<T> {
 
     /// Construct a strategy producing admissible values of `T` clamped to
     /// `profile` when this rule has a size dimension.
+    ///
+    /// For string rules, `profile` bounds Unicode scalar counts on pure
+    /// `LenChars` paths and UTF-8 byte lengths on `LenBytes` and coupled
+    /// `LenChars` + `LenBytes` paths (where [`SizeProfile::FULL_BOUNDARY`]
+    /// scales the effective byte cap by the alphabet's maximum UTF-8 character
+    /// width via `coupled_byte_caps`).
     fn strategy_with_profile(_profile: SizeProfile) -> BoxedStrategy<T> {
         Self::arbitrary_strategy().boxed()
     }
@@ -201,6 +207,20 @@ where
 /// [`SizeProfile`] (`ARC-L4-01`, `ARC-MIG-01`, `VS-SCH-02`).
 ///
 /// Every generated value passes through [`Refined::try_new`].
+///
+/// # `SizeProfile` Byte vs. Char Semantics on Coupled UTF-8 Strings
+///
+/// Pure `LenChars` string strategies interpret `profile` as Unicode scalar
+/// (`char`) counts, whereas `LenBytes` and coupled `LenChars` + `LenBytes`
+/// string strategies interpret `profile` as UTF-8 byte lengths. Under
+/// [`SizeProfile::FULL_BOUNDARY`], coupled UTF-8 string generation scales its
+/// effective default and exact byte caps by the character alphabet's maximum
+/// UTF-8 byte width (`max_width` in `1..=4` via `coupled_byte_caps`) so
+/// multi-byte alphabets never suffer an artificial byte cliff when combining
+/// `LenChars` and `LenBytes`. Explicit profiles (e.g.
+/// [`SizeProfile::small_valid`]) clamp the coupled UTF-8 byte range directly
+/// and snap to a reachable admissible byte length without producing invalid
+/// samples.
 ///
 /// # Panics
 ///
@@ -3035,6 +3055,10 @@ fn snap_in_window(
     }
 }
 
+/// Scale the `FULL_BOUNDARY` default and exact UTF-8 byte caps by `max_width`
+/// (`1..=4`) of the combined head/tail character alphabet so multi-byte
+/// alphabets never suffer an artificial byte cliff under coupled `LenChars` +
+/// `LenBytes` schemas (`G6`).
 fn coupled_byte_caps(head_mask: u8, tail_mask: u8) -> (usize, usize) {
     let max_width = mask_max_width(head_mask).max(mask_max_width(tail_mask));
     let default_cap = DEFAULT_STR_LEN_CAP
