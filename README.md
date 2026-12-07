@@ -149,6 +149,32 @@ compiles and panics at runtime if hit; plain-`rustc` consumers should map every
 error variant explicitly (omitting `unreachable`) unless verifying with
 `cargo verus verify`.
 
+### Bounded Wire Deserialization (`serde`)
+
+With `serde` enabled, `Refined<T, R>` and `refinement!` newtypes deserialize
+through the same verified boundary and enforce streaming / pre-allocation DoS
+caps before buffering unbounded payloads:
+
+```rust
+use vs::Refined;
+use vs::primitive::{LenBytes, LenItems};
+
+type ShortTag = Refined<String, LenBytes<1, 8>>;
+type SmallBatch = Refined<Vec<u16>, LenItems<1, 3>>;
+
+let tag: ShortTag = serde_json::from_str(r#""alpha""#).unwrap();
+assert_eq!(tag.as_inner(), "alpha");
+
+// Rejected pre-allocation when the wire string exceeds 8 bytes.
+assert!(serde_json::from_str::<ShortTag>(r#""way-too-long""#).is_err());
+
+let batch: SmallBatch = serde_json::from_str("[10, 20, 30]").unwrap();
+assert_eq!(batch.as_inner(), &[10, 20, 30]);
+
+// Aborts immediately at MAX + 1 (4th element) without decoding tail items.
+assert!(serde_json::from_str::<SmallBatch>("[1, 2, 3, 4, 5, 6]").is_err());
+```
+
 ### Cross-Field Records (`record!`)
 
 Use `record!` for static product invariants across owned fields:

@@ -324,6 +324,7 @@ pub use vs_core::*;
 
 #[cfg(all(
     doctest,
+    feature = "serde",
     feature = "literals",
     feature = "chrono",
     feature = "decimal",
