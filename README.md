@@ -10,6 +10,23 @@ ordinary `cargo`, Verus ghosts erase to zero runtime overhead; under Verus,
 every refined value carries a machine-checked `#[verifier::type_invariant]`
 exposing the exact carried set `carried(R)` to verified callers.
 
+What sets `vs` apart from plain validation libraries:
+
+- **Single audited construction boundary:** private fields, zero `unsafe`, and
+  sealed `Implies` / `PureFilter` / `Gate` traits enforce invariants at
+  construction in both ordinary Rust and Verus.
+- **Zero-cost proof-preserving weakening:** widen types such as
+  `Within<10, 20>` → `Within<0, 100>` or `NormalRelativePath` → `RelativePath`
+  with `.weaken()` over compile-time-gated, Verus-proved edges.
+- **DoS-capped wire deserialization:** `LenItems`, `LenEntries`, `LenBytes`,
+  `LenChars`, `HexFixed*`, and `HttpUrl` enforce pre-allocation / pre-parse
+  bounds across combinators (`And`, `Or`, `All`, `Any`, `MapErr`, `LiftErr`).
+- **Self-hosted schema algebra:** sealed canonical `Schema` intersections,
+  unions, runtime reflection (`admitted_set!`), and constructive `proptest`
+  generation.
+- **`#![no_std]` + `alloc` core:** zero default dependencies; only `regex` and
+  `proptest` pull in `std`.
+
 ## Why
 
 Primitive types remember nothing. Every callee either re-validates "just in
@@ -47,15 +64,10 @@ assert_eq!(apply_discount(p, 100), 85);
 assert_eq!(apply_discount(p, u64::MAX), 15_679_732_462_653_118_873);
 ```
 
-**Dual-mode caveat (plain `rustc` vs. Verus):** Under plain `cargo` without
-Verus, `Refined::try_new` still enforces every built-in rule at construction,
-but Verus proof obligations are not checked: listing a reachable error variant
-in a `refinement!` `unreachable` arm still compiles under plain `rustc` and
-panics at runtime via `unwrap_proved_some` if reached, and hand-written
-`Rule` / `Check` contracts are unchecked without Verus. Plain-`rustc` consumers
-should map every error variant explicitly (omitting `unreachable` arms) or
-verify their crate with `cargo verus verify` — see
-[`docs/verification.md`](docs/verification.md).
+**Plain Rust vs. Verus:** Under ordinary `cargo`, `Refined::try_new` and every
+compile-time gate still enforce all built-in rules, while custom `Rule`/`Check`
+proof obligations remain unchecked unless your crate runs `cargo verus verify`
+(see [`docs/verification.md`](docs/verification.md)).
 
 ## Workspace and Install
 
@@ -70,13 +82,17 @@ The `dkubb/vs` workspace ships three crates (`edition = "2024"`,
   literal and pattern helpers (`duration!`, `date!`, `float_range!`,
   `decimal!`, `define_pattern!`).
 
+`vs` is currently unreleased (`0.0.0`); depend on it directly from git:
+
 ```toml
 [dependencies]
-vs = "0.0"
+vs = { git = "https://github.com/dkubb/vs" }
+
+# Or opt into additive features as needed:
+# vs = { git = "https://github.com/dkubb/vs", features = ["serde", "literals"] }
 ```
 
-Default features are empty (`default = []`). `vs` is `#![no_std]` with
-`extern crate alloc`; only `regex` and `proptest` pull in `std`.
+Default features are empty (`default = []`).
 
 ## Quick Start
 
@@ -121,16 +137,43 @@ refinement! {
 }
 
 let code = FlightCode::try_from("BA2490").unwrap();
-assert_eq!(code.as_inner(), "BA2490");
+assert_eq!(code.as_ref(), "BA2490");
 assert_eq!(FlightCode::try_from("AB").unwrap_err(), FlightCodeError::Length { actual: 2 });
 ```
 
 Under Verus, every listed `unreachable` variant is proved dead by Z3; in both
-ordinary and verified builds, `_` catch-alls are rejected at compile time.
-**Plain-`rustc` caveat:** without Verus, listing a reachable variant under
-`unreachable` compiles and panics at runtime via `unwrap_proved_some` if hit.
-Map every error variant explicitly unless your crate runs `cargo verus verify`
-(see [`docs/verification.md`](docs/verification.md)).
+ordinary and verified builds, catch-all wildcards and unqualified patterns are
+rejected at compile time by a fail-closed allowlist grammar. **Plain-`rustc`
+caveat:** without Verus, listing a *reachable* variant under `unreachable`
+compiles and panics at runtime if hit; plain-`rustc` consumers should map every
+error variant explicitly (omitting `unreachable`) unless verifying with
+`cargo verus verify`.
+
+### Bounded Wire Deserialization (`serde`)
+
+With `serde` enabled, `Refined<T, R>` and `refinement!` newtypes deserialize
+through the same verified boundary and enforce streaming / pre-allocation DoS
+caps before buffering unbounded payloads:
+
+```rust
+use vs::Refined;
+use vs::primitive::{LenBytes, LenItems};
+
+type ShortTag = Refined<String, LenBytes<1, 8>>;
+type SmallBatch = Refined<Vec<u16>, LenItems<1, 3>>;
+
+let tag: ShortTag = serde_json::from_str(r#""alpha""#).unwrap();
+assert_eq!(tag.as_inner(), "alpha");
+
+// Rejected pre-allocation when the wire string exceeds 8 bytes.
+assert!(serde_json::from_str::<ShortTag>(r#""way-too-long""#).is_err());
+
+let batch: SmallBatch = serde_json::from_str("[10, 20, 30]").unwrap();
+assert_eq!(batch.as_inner(), &[10, 20, 30]);
+
+// Aborts immediately at MAX + 1 (4th element) without decoding tail items.
+assert!(serde_json::from_str::<SmallBatch>("[1, 2, 3, 4, 5, 6]").is_err());
+```
 
 ### Cross-Field Records (`record!`)
 
@@ -203,7 +246,7 @@ assert!(desc.contains("0..=100"));
 
 ### Compile-Time Literal and Pattern Macros
 
-With `literals` (and `chrono` / `decimal`) or `regex` enabled, compile-time
+With `literals` (plus `chrono` / `decimal`) or `regex` enabled, compile-time
 validated macros expand on 100% stable Rust:
 
 ```rust
@@ -226,26 +269,31 @@ assert!(vs::Refined::<&str, FlightPattern>::try_new("BA2490").is_ok());
 ## Feature Flags
 
 All optional features are off by default (`default = []`) and strictly
-additive:
+additive. Built-in numeric, `IndexBelow`, string (`LenChars`, `LenBytes`,
+`Trim`, `AsciiLowercase`, `AsciiUppercase`, `PrintableLine`, `BoundedLine`,
+`BoundedText`), `Vec`, `BTreeMap`, `Duration`, `IpAddr`/`SocketAddr`,
+`RelativePath`, `NormalRelativePath`, `ClosedSet`, `TotalMap`, `Schema`,
+`refinement!`, and `record!` require **zero** optional features.
 
-| Feature | Dependency | Layer | Surface |
-| --- | --- | --- | --- |
-| `serde` | `serde` (`alloc`) | L4 | Gated codecs, streaming bounds |
-| `proptest` | `proptest` (`std`) | L4 | `ArbitraryRule`, `testing` |
-| `literals` | `vs-macros` | L3 | `duration!`, `date!`, `decimal!` |
-| `hex` | (none) | L1 | `HexChar`, `HexFixed*` |
-| `url` | `url` | L4 | `HttpUrl` (`<= 2_048` byte cap) |
-| `regex` | `regex`, `vs-macros` | L4 | `Pattern<P>`, `define_pattern!` |
-| `chrono` | `chrono` | L4 | `Date*`, `DateTime*` (`Utc`) |
-| `decimal` | `rust_decimal` | L4 | `Decimal{Positive,Scale,...}` |
-| `unicode` | `unicode-general-category` | L4 | `PrintableChar` allowlist |
+| Feature | Dependencies | Surface |
+| --- | --- | --- |
+| `serde` | `serde` (`alloc`) | Gated codecs, streaming/pre-alloc DoS caps |
+| `proptest` | `proptest` (`std`) | `ArbitraryRule`, `testing` oracles |
+| `literals` | `vs-macros` | `duration!`, `float_range!`, `date!`, `decimal!` |
+| `hex` | (none) | `HexChar`, `HexFixed{Lower,Any,Normalized}` |
+| `url` | `url` | `HttpUrl` (`<= 2_048` byte cap) |
+| `url-serde` | `url`, `serde` | `HttpUrl` serde (`StrBytes(2048)` cap) |
+| `regex` | `regex`, `vs-macros` | `Pattern<P>`, `define_pattern!`, `try_regex` |
+| `chrono` | `chrono` | `Date*`, `DateTime*` (`Utc`, leap-second aware) |
+| `chrono-serde` | `chrono`, `serde` | `NaiveDate` / `DateTime<Utc>` serde |
+| `decimal` | `rust_decimal` | `Decimal{Positive,Scale,Precision,InRange}` |
+| `decimal-serde` | `rust_decimal`, `serde` | `DeserializeRule` for `Decimal` |
+| `unicode` | `unicode-general-category` | `PrintableChar` allowlist |
 
-(`literals` also enables `float_range!`; `date!` additionally requires `chrono`
-and `decimal!` additionally requires `decimal`.)
-
-`PrintableLine`, `PrintableMultiline`, `BoundedLine`, and `BoundedText` live in
-unconditional Layer 1 (zero external dependencies) and are also re-exported
-under `unicode`.
+`url-serde`, `chrono-serde`, and `decimal-serde` are split from `url`,
+`chrono`, and `decimal` so enabling `serde` alongside a foreign carrier does
+not pull in unnecessary serialization glue unless opted into. (`date!` requires
+`literals` + `chrono`; `decimal!` requires `literals` + `decimal`.)
 
 ## `AllItems<R>` vs `Vec<Refined<T, R>>`
 
@@ -263,7 +311,7 @@ Choose based on how downstream code consumes collection elements:
 See [`SKILL.md`](SKILL.md) and [`docs/DESIGN.md`](docs/DESIGN.md) for the full
 decision guide.
 
-## Stratified 5-Layer Architecture and TCB
+## Stratified 5-Layer Architecture and Assurance
 
 `vs-core` enforces a strictly acyclic module stack checked by `verus_syn` AST
 hygiene on every `just verify` run:
@@ -277,35 +325,43 @@ hygiene on every `just verify` run:
   `Check`, `Filter`, sealed `PureFilter`/`Implies`, `Rejected`, `Refined`).
 - **Layer 1 (`primitive`, `transform`, `composition`, `implies`,
   `macros_core`)** — verified numeric, `IndexBelow`, string, transformer,
-  collection, `BTreeMap`, duration, network, path, core `ClosedSet`,
-  `NonNanCanonicalF64`, pure streaming/range engines, and `record_core!`, plus
-  **38** audited Layer 1 `Gate::VALID` (`#[verifier::external_body] const VALID`)
-  compile-time assertion sites whose `assert!` ↔ `gate_wf()` pairing is part of
-  the TCB and checked by compile-fail tests.
+  collection, `BTreeMap`, duration, network, `RelativePath`,
+  `NormalRelativePath`, core `ClosedSet`, `NonNanCanonicalF64`, pure streaming
+  and range engines (including monotone `O(MAX)` wire-entry caps on
+  `StreamingMapBound`), and `record_core!`, plus **38** audited Layer 1
+  `Gate::VALID` compile-time assertion sites.
 - **Layer 2 (`algebra`)** — self-hosted "vs-on-vs" `LenBound`, `CharRange`,
-  surrogate-aware `CharSet`, sealed regime-typed `Schema` with `Schema::Empty`
-  and Z3-proved `SchemaRule`, `ClosedSetError`, `TotalMap`, and `SizeProfile`.
+  surrogate-aware `CharSet`, sealed canonical `Schema` (with per-endpoint
+  reduced `DecimalBound`/`DecimalInterval`, `Schema::Empty`, and single audited
+  `uninterp` `spec_regex_denotes`), Z3-proved `SchemaRule`, `ClosedSetError`,
+  `TotalMap`, and `SizeProfile`.
 - **Layer 3 (`macros`, `vs-macros`)** — dual-target `refinement!`, `record!`,
   `closed_set!`, `deserialize_rule!`, `serialize_flat!`, and compile-time
-  literal proc-macros.
+  literal/pattern proc-macros.
 - **Layer 4 (`boundary`, TCB)** — quarantined external adapters (`serde`,
   `proptest`, `testing`, `float`, `url`, `pattern`, `date`, `datetime`,
-  `decimal`, `unicode`, including 15 Layer 4 `Gate::VALID` sites and external
-  `external_body`/`uninterp` bridges) with zero `Refined::from_proven` calls.
+  `decimal`, `unicode`, including `Schema::try_regex`, 15 Layer 4 `Gate::VALID`
+  sites, and external `external_body`/`uninterp` bridges) with zero
+  `Refined::from_proven` calls.
 - **Consumer-supplied contracts** — user-written `Rule`/`Check` implementations
   and `refinement!` `unreachable` error arms are outside `vs-core`'s proofs and
   remain unchecked under plain `rustc` unless verified with Verus.
 
-See [`docs/verification.md`](docs/verification.md) for the complete proved
-contracts, TCB inventory, non-goals audit (`VS-NG-01`..`VS-NG-07`), and CI gate
-evidence.
+Verification gates enforce **13/13** Verus profiles with **0** auto-chosen
+trigger notes, exact 1:1 `TCB_MANIFEST` (`135/135`) and `OPAQUE_SPEC_MANIFEST`
+(`11/11`) reconciliation, **100.00%** 4-axis execution coverage (regions,
+functions, lines, and branches), **53/53** negative-control `verify-gate`
+tests, plus opt-in Kani (`17/17` TCB harnesses), `cargo-mutants` /
+`cargo-verus-mutants`, and differential `cargo-fuzz` targets. See
+[`docs/verification.md`](docs/verification.md) for the complete proved
+contracts, TCB inventory, and non-goals audit (`VS-NG-01`..`VS-NG-07`).
 
 ## Documentation and Examples
 
 - [`docs/README.md`](docs/README.md) — index of authoritative specifications
   and live engineering references.
 - [`docs/verification.md`](docs/verification.md) — proved contracts, complete
-  TCB inventory, non-goals audit, and deferred milestones.
+  TCB & opaque-spec inventories, non-goals audit, and CI gate evidence.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — one-sitting narrative design overview.
 - [`SKILL.md`](SKILL.md) — practitioner and AI-agent guide covering every rule
   family, macro, pitfall, and pattern.
