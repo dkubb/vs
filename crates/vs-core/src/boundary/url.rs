@@ -500,7 +500,46 @@ where
 }
 
 #[cfg(feature = "url-serde")]
+struct HttpUrlCappedRawVisitor<F>(F);
+
+#[cfg(feature = "url-serde")]
+impl<Out, F> serde::de::Visitor<'_> for HttpUrlCappedRawVisitor<F>
+where
+    Out: Display,
+    F: FnMut(HttpUrlError) -> Out,
+{
+    type Value = Url;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a URL string")
+    }
+
+    #[inline]
+    fn visit_str<E>(mut self, value: &str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        match HttpUrlLenGuard::check_str(value) {
+            Ok(()) | Err(HttpUrlLenError::Empty) => Url::parse(value).map_err(E::custom),
+            Err(HttpUrlLenError::TooLong { actual }) => {
+                let err = HttpUrlError::TooLong {
+                    actual,
+                    max: HTTP_URL_MAX_LEN,
+                };
+                Err(E::custom((self.0)(err)))
+            }
+        }
+    }
+}
+
+#[cfg(feature = "url-serde")]
 impl<'de> crate::boundary::serde::DeserializeRule<'de, Url> for HttpUrl {
+    const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<crate::boundary::serde::StreamingCap> = Some(
+        crate::boundary::serde::StreamingCap::StrBytes(HTTP_URL_MAX_LEN),
+    );
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<Url, Self>, D::Error>
     where
@@ -521,6 +560,31 @@ impl<'de> crate::boundary::serde::DeserializeRule<'de, Url> for HttpUrl {
         F: FnMut(Self::Error) -> E,
     {
         deserializer.deserialize_str(HttpUrlVisitor(map_err))
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, E, F>(deserializer: D, map_err: F) -> Result<Url, D::Error>
+    where
+        Url: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        deserializer.deserialize_str(HttpUrlCappedRawVisitor(map_err))
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        _on_overflow: F,
+    ) -> Result<Url, D::Error>
+    where
+        Url: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(Url) -> Result<Url, E>,
+    {
+        Self::deserialize_capped_raw(deserializer, core::convert::identity)
     }
 }
 
@@ -963,6 +1027,252 @@ mod tests {
         assert_eq!(
             ok_mapped.as_inner().as_str(),
             "https://example.com/hook?ok=1"
+        );
+    }
+
+    #[cfg(feature = "url-serde")]
+    mod combinator_cap_helpers {
+        use super::{Check, HttpUrl, HttpUrlError, Model, Url};
+        use crate::kernel::laws::{Rejected, VerifiedErrorMapper};
+        use core::fmt::{self, Display, Formatter};
+
+        pub(super) struct HttpsOnly;
+        impl Check<Url> for HttpsOnly {
+            type Error = HttpUrlError;
+
+            fn check(v: &Url) -> Result<(), HttpUrlError> {
+                if v.scheme() == "https" {
+                    Ok(())
+                } else {
+                    Err(HttpUrlError::UnsupportedScheme)
+                }
+            }
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(super) struct DomainUrlErr;
+        impl Model for DomainUrlErr {
+            type M = Self;
+        }
+        impl Display for DomainUrlErr {
+            fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("domain url rejected")
+            }
+        }
+
+        pub(super) struct DomainUrlMapper;
+        impl VerifiedErrorMapper<Url, HttpUrl> for DomainUrlMapper {
+            type Error = DomainUrlErr;
+
+            fn map_error(rejected: Rejected<Url, HttpUrl>) -> DomainUrlErr {
+                let _err = rejected.into_err();
+                DomainUrlErr
+            }
+        }
+    }
+
+    #[cfg(feature = "url-serde")]
+    #[test]
+    fn repro_av2_m1_http_url_combinators_enforce_pre_parse_byte_cap() {
+        use crate::boundary::serde::{DeserializeRule, StreamingCap};
+        use crate::composition::{All, AllLift, AndLift, Any, IdLift, LiftErr, MapErr, Or};
+        use combinator_cap_helpers::{DomainUrlMapper, HttpsOnly};
+
+        type MappedUrl = Refined<Url, MapErr<HttpUrl, DomainUrlMapper>>;
+        type LiftedUrl = Refined<Url, LiftErr<HttpUrl, IdLift, HttpUrlError>>;
+        type LeadingAndUrl = Refined<Url, And<HttpUrl, Filter<HttpsOnly>>>;
+        type TrailingAndUrl = Refined<Url, And<Filter<HttpsOnly>, HttpUrl>>;
+        type TrailingAndLiftUrl =
+            Refined<Url, AndLift<Filter<HttpsOnly>, IdLift, HttpUrl, IdLift, HttpUrlError>>;
+        type TrailingAllUrl = Refined<Url, All<(Filter<HttpsOnly>, HttpUrl)>>;
+        type TrailingAllLiftUrl =
+            Refined<Url, AllLift<((Filter<HttpsOnly>, IdLift), (HttpUrl, IdLift)), HttpUrlError>>;
+        type OrUrl = Refined<Url, Or<HttpUrl, HttpUrl>>;
+        type AnyUrl = Refined<Url, Any<(HttpUrl, HttpUrl)>>;
+
+        const {
+            assert!(<HttpUrl as DeserializeRule<'_, Url>>::HAS_STREAMING_CAP);
+            assert!(<HttpUrl as DeserializeRule<'_, Url>>::PRESERVES_STREAMING_BOUND);
+            assert!(matches!(
+                <HttpUrl as DeserializeRule<'_, Url>>::STREAMING_CAP,
+                Some(StreamingCap::StrBytes(HTTP_URL_MAX_LEN))
+            ));
+            assert!(
+                <MapErr<HttpUrl, DomainUrlMapper> as DeserializeRule<'_, Url>>::HAS_STREAMING_CAP
+            );
+            assert!(
+                <And<Filter<HttpsOnly>, HttpUrl> as DeserializeRule<'_, Url>>::HAS_STREAMING_CAP
+            );
+            assert!(<Or<HttpUrl, HttpUrl> as DeserializeRule<'_, Url>>::HAS_STREAMING_CAP);
+        }
+
+        // Malformed >2048-byte string: `Url::deserialize` would fail with
+        // `relative URL without a base`, whereas `HttpUrlLenGuard` aborts
+        // pre-parse with `exceeds maximum 2048`.
+        let huge_malformed = alloc::format!(r#""not-a-url-{}""#, "a".repeat(100_000));
+        let expected_needle = "url byte length 100010 exceeds maximum 2048";
+
+        for (name, msg) in [
+            (
+                "MapErr",
+                serde_json::from_str::<MappedUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "LiftErr",
+                serde_json::from_str::<LiftedUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "LeadingAnd",
+                serde_json::from_str::<LeadingAndUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "TrailingAnd",
+                serde_json::from_str::<TrailingAndUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "TrailingAndLift",
+                serde_json::from_str::<TrailingAndLiftUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "TrailingAll",
+                serde_json::from_str::<TrailingAllUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "TrailingAllLift",
+                serde_json::from_str::<TrailingAllLiftUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "Or",
+                serde_json::from_str::<OrUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "Any",
+                serde_json::from_str::<AnyUrl>(&huge_malformed)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+        ] {
+            assert!(
+                msg.contains(expected_needle),
+                "{name}: expected pre-parse cap error {expected_needle:?}, got {msg:?}",
+            );
+        }
+    }
+
+    #[cfg(feature = "url-serde")]
+    #[test]
+    fn http_url_combinators_preserve_valid_and_mapped_short_paths() {
+        use crate::composition::{MapErr, Or};
+        use combinator_cap_helpers::{DomainUrlMapper, HttpsOnly};
+
+        type MappedUrl = Refined<Url, MapErr<HttpUrl, DomainUrlMapper>>;
+        type TrailingAndUrl = Refined<Url, And<Filter<HttpsOnly>, HttpUrl>>;
+        type OrUrl = Refined<Url, Or<HttpUrl, HttpUrl>>;
+
+        // Exact 2048-byte URL succeeds through combinators; 2049-byte malformed aborts pre-parse.
+        let prefix = "https://example.com/";
+        let exact_cap = alloc::format!(
+            r#""{prefix}{}""#,
+            "a".repeat(HTTP_URL_MAX_LEN - prefix.len())
+        );
+        let ok_mapped: MappedUrl = serde_json::from_str(&exact_cap).unwrap();
+        assert_eq!(ok_mapped.as_inner().as_str().len(), HTTP_URL_MAX_LEN);
+        let ok_trailing: TrailingAndUrl = serde_json::from_str(&exact_cap).unwrap();
+        assert_eq!(ok_trailing.as_inner().as_str().len(), HTTP_URL_MAX_LEN);
+
+        let over_by_one = alloc::format!(r#""not-a-url-{}""#, "a".repeat(HTTP_URL_MAX_LEN - 9));
+        let over_one_err = serde_json::from_str::<MappedUrl>(&over_by_one).unwrap_err();
+        assert!(
+            over_one_err
+                .to_string()
+                .contains("url byte length 2049 exceeds maximum 2048"),
+            "unexpected error: {over_one_err}",
+        );
+
+        // `MapErr<HttpUrl, DomainUrlMapper>` preserves domain error mapping on `<= 2048`-byte
+        // invalid URLs (policy violation and canonical expansion over cap).
+        for short_invalid in [
+            r#""ftp://example.com/file""#.to_string(),
+            r#""https://user@example.com/""#.to_string(),
+            alloc::format!(r#""https://example.com/?q={}""#, "<".repeat(700)),
+        ] {
+            let err = serde_json::from_str::<MappedUrl>(&short_invalid).unwrap_err();
+            assert!(
+                err.to_string().contains("domain url rejected"),
+                "expected mapped domain error for {short_invalid}, got {err}",
+            );
+        }
+
+        // Short empty / malformed strings and wrong JSON types hit `HttpUrlCappedRawVisitor`
+        // expecting/parse paths cleanly without panicking.
+        let empty_err = serde_json::from_str::<MappedUrl>(r#""""#).unwrap_err();
+        assert!(
+            empty_err
+                .to_string()
+                .contains("relative URL without a base"),
+            "unexpected empty err: {empty_err}",
+        );
+        let short_bad = serde_json::from_str::<TrailingAndUrl>(r#""not a url""#).unwrap_err();
+        assert!(
+            short_bad
+                .to_string()
+                .contains("relative URL without a base"),
+            "unexpected short bad err: {short_bad}",
+        );
+        let wrong_type = serde_json::from_str::<MappedUrl>("42").unwrap_err();
+        assert!(
+            wrong_type.to_string().contains("a URL string"),
+            "unexpected wrong type err: {wrong_type}",
+        );
+
+        // Direct `deserialize_capped_raw` forwards `map_err` on pre-parse overflow.
+        let mut de = serde_json::Deserializer::from_str(&over_by_one);
+        let capped_err =
+            <HttpUrl as crate::boundary::serde::DeserializeRule<'_, Url>>::deserialize_capped_raw(
+                &mut de,
+                |err| alloc::format!("capped:{err}"),
+            )
+            .unwrap_err();
+        assert!(
+            capped_err
+                .to_string()
+                .contains("capped:url byte length 2049 exceeds maximum 2048"),
+            "unexpected capped err: {capped_err}",
+        );
+
+        // Trailing `And<Filter<HttpsOnly>, HttpUrl>` preserves declared pipeline order on `<= 2048` bytes.
+        let http_err =
+            serde_json::from_str::<TrailingAndUrl>(r#""http://example.com/ok""#).unwrap_err();
+        assert!(
+            http_err
+                .to_string()
+                .contains("url scheme must be http or https"),
+            "unexpected http err: {http_err}",
+        );
+
+        // Disjunction `Or` over `HttpUrl` branches still accepts valid URLs and rejects invalid ones.
+        let or_ok: OrUrl = serde_json::from_str(r#""http://example.com/ok""#).unwrap();
+        assert_eq!(or_ok.as_inner().as_str(), "http://example.com/ok");
+        let or_bad = serde_json::from_str::<OrUrl>(r#""ftp://example.com/""#).unwrap_err();
+        assert!(
+            or_bad.to_string().contains("none of the branches accepted"),
+            "unexpected or bad err: {or_bad}",
         );
     }
 

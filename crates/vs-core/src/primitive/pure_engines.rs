@@ -150,6 +150,12 @@ pub enum StreamBoundError {
         /// Maximum permitted count.
         max: usize,
     },
+    /// Total wire map entries exceeded the `O(max)` streaming wire-entry cap
+    /// (for example, via duplicate-key flooding).
+    WireCapExceeded {
+        /// Maximum permitted total wire entries (`max_map_wire_entries(max)`).
+        max_wire_entries: usize,
+    },
 }
 
 impl Model for StreamBoundError {
@@ -182,8 +188,13 @@ impl VerifiedEq for StreamBoundError {
             (Self::TooShort { actual: a1, min: b1 }, Self::TooShort { actual: a2, min: b2 })
             | (Self::TooLong { actual: a1, max: b1 }, Self::TooLong { actual: a2, max: b2 }) => *a1
                 == *a2 && *b1 == *b2,
-            (Self::TooShort { .. }, Self::TooLong { .. })
-            | (Self::TooLong { .. }, Self::TooShort { .. }) => false,
+            (
+                Self::WireCapExceeded { max_wire_entries: m1 },
+                Self::WireCapExceeded { max_wire_entries: m2 },
+            ) => *m1 == *m2,
+            (Self::TooShort { .. }, Self::TooLong { .. } | Self::WireCapExceeded { .. })
+            | (Self::TooLong { .. }, Self::TooShort { .. } | Self::WireCapExceeded { .. })
+            | (Self::WireCapExceeded { .. }, Self::TooShort { .. } | Self::TooLong { .. }) => false,
         }
     }
 }
@@ -529,6 +540,7 @@ impl<const MIN: usize, const MAX: usize> StreamingSeqBound<MIN, MAX> {
                 } else {
                     usize::MAX
                 },
+                Err(StreamBoundError::WireCapExceeded { .. }) => false,
             },
     {
         proof {
@@ -546,17 +558,57 @@ impl<const MIN: usize, const MAX: usize> Default for StreamingSeqBound<MIN, MAX>
 }
 
 // ─── Engine 2: StreamingMapBound ─────────────────────────────────────────────
+/// Mathematical `O(max_distinct)` wire-entry cap for [`StreamingMapBound`].
+///
+/// Permits up to `2 * max_distinct` wire entries (saturating at `usize::MAX`)
+/// so legitimate duplicate-key overwrites succeed while hostile duplicate-key
+/// floods abort in strictly bounded `O(max_distinct)` wire work.
+pub open spec fn spec_max_map_wire_entries(max_distinct: usize) -> nat {
+    if (max_distinct as nat) * 2 <= usize::MAX as nat {
+        (max_distinct as nat) * 2
+    } else {
+        usize::MAX as nat
+    }
+}
+
+/// Compute the `O(max_distinct)` total wire-entry cap (`2 * max_distinct`,
+/// saturating at `usize::MAX`) enforced by [`StreamingMapBound`].
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "Verus proves max_distinct <= usize::MAX / 2 before multiplying by 2"
+)]
+#[inline]
+#[must_use]
+pub const fn max_map_wire_entries(max_distinct: usize) -> (cap: usize)
+    ensures
+        cap as nat == spec_max_map_wire_entries(max_distinct),
+        cap >= max_distinct,
+{
+    if max_distinct <= usize::MAX / 2 {
+        max_distinct * 2
+    } else {
+        usize::MAX
+    }
+}
+
 /// Outcome of stepping [`StreamingMapBound`] with one wire map key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapStreamStep {
-    /// New distinct key within `MAX`; insert into the map.
+    /// New distinct key within `MAX` and within the wire-entry cap; insert into
+    /// the map.
     Insert,
-    /// Duplicate of an already accepted key; overwrite existing entry without
-    /// increasing the distinct-key count.
+    /// Duplicate of an already accepted key within the wire-entry cap;
+    /// overwrite existing entry without increasing the distinct-key count.
     Overwrite,
     /// More than `MAX` distinct keys observed; drain remaining entries without
     /// growing the map.
     Drain,
+    /// Total wire entries exceeded `max_map_wire_entries(MAX)` (for example,
+    /// via duplicate-key flooding); abort immediately without decoding further
+    /// values or tail entries.
+    WireCapExceeded,
 }
 
 /// Strictly ascending key sequence under `K::spec_lt`.
@@ -730,26 +782,36 @@ fn binary_search_key<K: VerifiedOrd>(keys: &[K], target: &K) -> (lookup: KeyLook
 }
 
 enum MapPhase<K> {
-    Accepting { keys: Vec<K> },
+    Accepting { keys: Vec<K>, wire_entries: usize },
     Draining,
+    WireCapExceeded { buffered: usize },
 }
 
 spec fn spec_map_phase_wf<K: VerifiedOrd>(
     phase: MapPhase<K>,
     seen_keys: Set<K::M>,
+    total_wire_entries: nat,
+    accepted_wire_entries: nat,
     max: usize,
 ) -> bool {
-    match phase {
-        MapPhase::Accepting { keys } => keys@.len() <= max && spec_strictly_sorted_keys(keys@)
-            && seen_keys == spec_keys_set(keys@) && seen_keys.len() == keys@.len(),
+    accepted_wire_entries <= spec_max_map_wire_entries(max) && accepted_wire_entries
+        <= total_wire_entries && match phase {
+        MapPhase::Accepting { keys, wire_entries } => keys@.len() <= max
+            && spec_strictly_sorted_keys(keys@) && seen_keys == spec_keys_set(keys@)
+            && seen_keys.len() == keys@.len() && wire_entries as nat == total_wire_entries
+            && wire_entries as nat == accepted_wire_entries && wire_entries as nat
+            <= spec_max_map_wire_entries(max),
         MapPhase::Draining => seen_keys.len() > max as nat,
+        MapPhase::WireCapExceeded { buffered } => buffered <= max && total_wire_entries
+            > spec_max_map_wire_entries(max),
     }
 }
 
 spec fn spec_map_phase_buffered<K>(phase: MapPhase<K>, max: usize) -> nat {
     match phase {
-        MapPhase::Accepting { keys } => keys@.len(),
+        MapPhase::Accepting { keys, .. } => keys@.len(),
         MapPhase::Draining => max as nat,
+        MapPhase::WireCapExceeded { buffered } => buffered as nat,
     }
 }
 
@@ -757,20 +819,30 @@ spec fn spec_map_phase_draining<K>(phase: MapPhase<K>) -> bool {
     matches!(phase, MapPhase::Draining)
 }
 
+spec fn spec_map_phase_wire_cap_exceeded<K>(phase: MapPhase<K>) -> bool {
+    matches!(phase, MapPhase::WireCapExceeded { .. })
+}
+
+#[expect(
+    clippy::rest_pattern_accessible_field,
+    reason = "buffered distinct-key count ignores wire_entries counter"
+)]
 #[inline]
 const fn map_phase_buffered<K>(phase: &MapPhase<K>, max: usize) -> (count: usize)
     requires
         match *phase {
-            MapPhase::Accepting { keys } => keys@.len() <= max,
+            MapPhase::Accepting { keys, .. } => keys@.len() <= max,
             MapPhase::Draining => true,
+            MapPhase::WireCapExceeded { buffered } => buffered <= max,
         },
     ensures
         count <= max,
         count as nat == spec_map_phase_buffered(*phase, max),
 {
     match phase {
-        MapPhase::Accepting { keys } => keys.len(),
+        MapPhase::Accepting { keys, .. } => keys.len(),
         MapPhase::Draining => max,
+        MapPhase::WireCapExceeded { buffered } => *buffered,
     }
 }
 
@@ -782,32 +854,57 @@ const fn map_phase_is_draining<K>(phase: &MapPhase<K>) -> (draining: bool)
     matches!(phase, MapPhase::Draining)
 }
 
+#[expect(
+    clippy::rest_pattern_accessible_field,
+    reason = "phase tag alone determines wire-cap-exceeded state"
+)]
+#[inline]
+const fn map_phase_is_wire_cap_exceeded<K>(phase: &MapPhase<K>) -> (exceeded: bool)
+    ensures
+        exceeded == spec_map_phase_wire_cap_exceeded(*phase),
+{
+    matches!(phase, MapPhase::WireCapExceeded { .. })
+}
+
+#[expect(
+    clippy::rest_pattern_accessible_field,
+    reason = "finalisation inspects keys or phase tag without wire_entries/buffered"
+)]
 #[inline]
 fn finish_map_phase<K: VerifiedOrd>(
     phase: MapPhase<K>,
     Ghost(seen_keys): Ghost<Set<K::M>>,
+    Ghost(total_wire_entries): Ghost<nat>,
+    Ghost(accepted_wire_entries): Ghost<nat>,
     min: usize,
     max: usize,
 ) -> (res: Result<usize, StreamBoundError>)
     requires
         min <= max,
-        spec_map_phase_wf(phase, seen_keys, max),
+        spec_map_phase_wf(phase, seen_keys, total_wire_entries, accepted_wire_entries, max),
     ensures
-        res.is_ok() <==> (min as nat <= seen_keys.len() && seen_keys.len() <= max as nat),
+        res.is_ok() <==> (min as nat <= seen_keys.len() && seen_keys.len() <= max as nat
+            && !spec_map_phase_wire_cap_exceeded(phase)),
         match res {
-            Ok(count) => count as nat == seen_keys.len() && min <= count && count <= max,
+            Ok(count) => count as nat == seen_keys.len() && min <= count && count <= max
+                && !spec_map_phase_wire_cap_exceeded(phase),
             Err(StreamBoundError::TooShort { actual, min: m }) => actual as nat == seen_keys.len()
-                && actual < min && m == min,
+                && actual < min && m == min && !spec_map_phase_wire_cap_exceeded(phase),
             Err(StreamBoundError::TooLong { actual, max: m }) => seen_keys.len() > max as nat && m
                 == max && actual as nat <= seen_keys.len() && actual == if max < usize::MAX {
                 (max + 1) as usize
             } else {
                 usize::MAX
             },
+            Err(
+                StreamBoundError::WireCapExceeded { max_wire_entries },
+            ) => spec_map_phase_wire_cap_exceeded(phase) && total_wire_entries
+                > spec_max_map_wire_entries(max) && max_wire_entries as nat
+                == spec_max_map_wire_entries(max),
         },
 {
     match phase {
-        MapPhase::Accepting { keys } => {
+        MapPhase::Accepting { keys, .. } => {
             let count = keys.len();
             if count < min {
                 Err(StreamBoundError::TooShort { actual: count, min })
@@ -818,125 +915,223 @@ fn finish_map_phase<K: VerifiedOrd>(
         MapPhase::Draining => Err(
             StreamBoundError::TooLong { actual: saturating_inc_usize(max), max },
         ),
+        MapPhase::WireCapExceeded { .. } => Err(
+            StreamBoundError::WireCapExceeded { max_wire_entries: max_map_wire_entries(max) },
+        ),
     }
 }
 
+/// Proves that inserting `key_m` at `insert_at` into strictly sorted `old_keys`
+/// preserves strict order, updates `spec_keys_set`, and increments cardinality.
+proof fn lemma_insert_sorted_key<K: VerifiedOrd>(
+    old_keys: Seq<K>,
+    new_keys: Seq<K>,
+    insert_at: int,
+    key_m: K::M,
+)
+    requires
+        spec_strictly_sorted_keys(old_keys),
+        0 <= insert_at <= old_keys.len(),
+        new_keys.len() == old_keys.len() + 1,
+        new_keys[insert_at].model() == key_m,
+        forall|i: int| 0 <= i < insert_at ==> (#[trigger] new_keys[i]) == old_keys[i],
+        forall|i: int|
+            insert_at < i < new_keys.len() ==> (#[trigger] new_keys[i]) == old_keys[i - 1],
+        forall|i: int| 0 <= i < insert_at ==> K::spec_lt((#[trigger] old_keys[i]).model(), key_m),
+        forall|i: int|
+            insert_at <= i < old_keys.len() ==> K::spec_lt(key_m, (#[trigger] old_keys[i]).model()),
+    ensures
+        spec_strictly_sorted_keys(new_keys),
+        spec_keys_set(new_keys) =~= spec_keys_set(old_keys).insert(key_m),
+        spec_keys_set(new_keys).len() == new_keys.len(),
+{
+    assert(spec_strictly_sorted_keys(new_keys)) by {
+        assert forall|i: int, j: int| 0 <= i < j < new_keys.len() implies K::spec_lt(
+            new_keys[i].model(),
+            new_keys[j].model(),
+        ) by {
+            if j < insert_at {
+                assert(new_keys[i] == old_keys[i] && new_keys[j] == old_keys[j]);
+            } else if i == insert_at {
+                assert(new_keys[i].model() == key_m);
+                assert(new_keys[j] == old_keys[j - 1]);
+            } else if j == insert_at {
+                assert(new_keys[i] == old_keys[i]);
+                assert(new_keys[j].model() == key_m);
+            } else if i > insert_at {
+                assert(new_keys[i] == old_keys[i - 1] && new_keys[j] == old_keys[j - 1]);
+            } else {
+                assert(new_keys[i] == old_keys[i]);
+                assert(new_keys[j] == old_keys[j - 1]);
+            }
+        };
+    };
+    assert(spec_keys_set(new_keys) =~= spec_keys_set(old_keys).insert(key_m)) by {
+        assert forall|m: K::M| #[trigger]
+            spec_keys_set(new_keys).contains(m) <==> spec_keys_set(old_keys).insert(key_m).contains(
+                m,
+            ) by {
+            lemma_keys_set_contains(new_keys, m);
+            lemma_keys_set_contains(old_keys, m);
+            if spec_keys_set(new_keys).contains(m) {
+                let idx = choose|idx: int|
+                    0 <= idx < new_keys.len() && (#[trigger] new_keys[idx]).model() == m;
+                if idx < insert_at {
+                    assert(old_keys[idx].model() == m);
+                } else if idx > insert_at {
+                    assert(old_keys[idx - 1].model() == m);
+                }
+            }
+            if spec_keys_set(old_keys).insert(key_m).contains(m) {
+                if m == key_m {
+                    assert(new_keys[insert_at].model() == m);
+                } else {
+                    let idx = choose|idx: int|
+                        0 <= idx < old_keys.len() && (#[trigger] old_keys[idx]).model() == m;
+                    if idx < insert_at {
+                        assert(new_keys[idx].model() == m);
+                    } else {
+                        assert(new_keys[idx + 1].model() == m);
+                    }
+                }
+            }
+        };
+    };
+    lemma_sorted_keys_set_len(new_keys);
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::rest_pattern_accessible_field,
+    reason = "Verus proves *wire_entries < max_wire <= usize::MAX before incrementing; WireCapExceeded tag ignores buffered count"
+)]
 #[cfg_attr(
     not(verus_only),
     expect(
         unused_variables,
         clippy::needless_pass_by_ref_mut,
-        reason = "ghost seen-key set updated solely in Verus proof blocks"
+        reason = "ghost seen-key set and wire counters updated solely in Verus proof blocks"
     )
 )]
 fn step_map_phase<K: VerifiedOrd>(
     phase: &mut MapPhase<K>,
     seen_keys: &mut Ghost<Set<K::M>>,
+    total_wire_entries: &mut Ghost<nat>,
+    accepted_wire_entries: &mut Ghost<nat>,
     max: usize,
     key: K,
 ) -> (step: MapStreamStep)
     requires
-        spec_map_phase_wf(*old(phase), old(seen_keys)@, max),
+        spec_map_phase_wf(
+            *old(phase),
+            old(seen_keys)@,
+            old(total_wire_entries)@,
+            old(accepted_wire_entries)@,
+            max,
+        ),
     ensures
-        spec_map_phase_wf(*final(phase), final(seen_keys)@, max),
+        spec_map_phase_wf(
+            *final(phase),
+            final(seen_keys)@,
+            final(total_wire_entries)@,
+            final(accepted_wire_entries)@,
+            max,
+        ),
         final(seen_keys)@ == old(seen_keys)@.insert(key.model()),
+        final(total_wire_entries)@ == old(total_wire_entries)@ + 1,
+        final(accepted_wire_entries)@ <= spec_max_map_wire_entries(max),
         spec_map_phase_buffered(*final(phase), max) <= max as nat,
         spec_map_phase_draining(*old(phase)) ==> spec_map_phase_draining(*final(phase)),
+        spec_map_phase_wire_cap_exceeded(*old(phase)) ==> spec_map_phase_wire_cap_exceeded(
+            *final(phase),
+        ),
         match step {
             MapStreamStep::Insert => !spec_map_phase_draining(*old(phase))
-                && !spec_map_phase_draining(*final(phase)) && !old(seen_keys)@.contains(key.model())
-                && final(seen_keys)@.len() == old(seen_keys)@.len() + 1 && spec_map_phase_buffered(
+                && !spec_map_phase_wire_cap_exceeded(*old(phase)) && !spec_map_phase_draining(
+                *final(phase),
+            ) && !spec_map_phase_wire_cap_exceeded(*final(phase)) && !old(seen_keys)@.contains(
+                key.model(),
+            ) && final(seen_keys)@.len() == old(seen_keys)@.len() + 1 && spec_map_phase_buffered(
                 *final(phase),
                 max,
-            ) == spec_map_phase_buffered(*old(phase), max) + 1,
+            ) == spec_map_phase_buffered(*old(phase), max) + 1 && final(accepted_wire_entries)@
+                == old(accepted_wire_entries)@ + 1,
             MapStreamStep::Overwrite => !spec_map_phase_draining(*old(phase))
-                && !spec_map_phase_draining(*final(phase)) && old(seen_keys)@.contains(key.model())
-                && final(seen_keys)@.len() == old(seen_keys)@.len() && spec_map_phase_buffered(
+                && !spec_map_phase_wire_cap_exceeded(*old(phase)) && !spec_map_phase_draining(
+                *final(phase),
+            ) && !spec_map_phase_wire_cap_exceeded(*final(phase)) && old(seen_keys)@.contains(
+                key.model(),
+            ) && final(seen_keys)@.len() == old(seen_keys)@.len() && spec_map_phase_buffered(
                 *final(phase),
                 max,
-            ) == spec_map_phase_buffered(*old(phase), max),
+            ) == spec_map_phase_buffered(*old(phase), max) && final(accepted_wire_entries)@ == old(
+                accepted_wire_entries,
+            )@ + 1,
             MapStreamStep::Drain => spec_map_phase_draining(*final(phase))
-                && spec_map_phase_buffered(*final(phase), max) == max as nat,
+                && spec_map_phase_buffered(*final(phase), max) == max as nat
+                && final(accepted_wire_entries)@ == old(accepted_wire_entries)@,
+            MapStreamStep::WireCapExceeded => spec_map_phase_wire_cap_exceeded(*final(phase))
+                && final(total_wire_entries)@ > spec_max_map_wire_entries(max)
+                && final(accepted_wire_entries)@ == old(accepted_wire_entries)@
+                && spec_map_phase_buffered(*final(phase), max) == spec_map_phase_buffered(
+                *old(phase),
+                max,
+            ),
         },
 {
     let ghost key_m = key.model();
+    let max_wire = max_map_wire_entries(max);
     match phase {
-        MapPhase::Accepting { keys } => match binary_search_key(keys.as_slice(), &key) {
+        MapPhase::Accepting { keys, wire_entries } => match binary_search_key(
+            keys.as_slice(),
+            &key,
+        ) {
             KeyLookup::Found => {
-                proof {
-                    assert(seen_keys@.insert(key_m) =~= seen_keys@);
+                if *wire_entries < max_wire {
+                    *wire_entries += 1;
+                    proof {
+                        assert(seen_keys@.insert(key_m) =~= seen_keys@);
+                        total_wire_entries@ = total_wire_entries@ + 1;
+                        accepted_wire_entries@ = accepted_wire_entries@ + 1;
+                    }
+                    MapStreamStep::Overwrite
+                } else {
+                    let buffered = keys.len();
+                    *phase = MapPhase::WireCapExceeded { buffered };
+                    proof {
+                        assert(seen_keys@.insert(key_m) =~= seen_keys@);
+                        total_wire_entries@ = total_wire_entries@ + 1;
+                    }
+                    MapStreamStep::WireCapExceeded
                 }
-                MapStreamStep::Overwrite
             },
             KeyLookup::NotFound { insert_at } => {
                 if keys.len() < max {
-                    let ghost old_keys = keys@;
-                    keys.insert(insert_at, key);
-                    proof {
-                        assert(spec_strictly_sorted_keys(keys@)) by {
-                            assert forall|i: int, j: int|
-                                0 <= i < j < keys@.len() implies K::spec_lt(
-                                keys@[i].model(),
-                                keys@[j].model(),
-                            ) by {
-                                if j < insert_at {
-                                    assert(keys@[i] == old_keys[i] && keys@[j] == old_keys[j]);
-                                } else if i == insert_at {
-                                    assert(keys@[i].model() == key_m);
-                                    assert(keys@[j] == old_keys[j - 1]);
-                                } else if j == insert_at {
-                                    assert(keys@[i] == old_keys[i]);
-                                    assert(keys@[j].model() == key_m);
-                                } else if i > insert_at {
-                                    assert(keys@[i] == old_keys[i - 1] && keys@[j] == old_keys[j
-                                        - 1]);
-                                } else {
-                                    assert(keys@[i] == old_keys[i]);
-                                    assert(keys@[j] == old_keys[j - 1]);
-                                }
-                            };
-                        };
-                        assert(spec_keys_set(keys@) =~= seen_keys@.insert(key_m)) by {
-                            assert forall|m: K::M| #[trigger]
-                                spec_keys_set(keys@).contains(m) <==> seen_keys@.insert(
-                                    key_m,
-                                ).contains(m) by {
-                                lemma_keys_set_contains(keys@, m);
-                                lemma_keys_set_contains(old_keys, m);
-                                if spec_keys_set(keys@).contains(m) {
-                                    let idx = choose|idx: int|
-                                        0 <= idx < keys@.len() && (#[trigger] keys@[idx]).model()
-                                            == m;
-                                    if idx < insert_at {
-                                        assert(old_keys[idx].model() == m);
-                                    } else if idx > insert_at {
-                                        assert(old_keys[idx - 1].model() == m);
-                                    }
-                                }
-                                if seen_keys@.insert(key_m).contains(m) {
-                                    if m == key_m {
-                                        assert(keys@[insert_at as int].model() == m);
-                                    } else {
-                                        let idx = choose|idx: int|
-                                            0 <= idx < old_keys.len() && (
-                                            #[trigger] old_keys[idx]).model() == m;
-                                        if idx < insert_at {
-                                            assert(keys@[idx].model() == m);
-                                        } else {
-                                            assert(keys@[idx + 1].model() == m);
-                                        }
-                                    }
-                                }
-                            };
-                        };
-                        lemma_sorted_keys_set_len(keys@);
-                        seen_keys@ = seen_keys@.insert(key_m);
+                    if *wire_entries < max_wire {
+                        let ghost old_keys = keys@;
+                        keys.insert(insert_at, key);
+                        *wire_entries += 1;
+                        proof {
+                            lemma_insert_sorted_key(old_keys, keys@, insert_at as int, key_m);
+                            seen_keys@ = seen_keys@.insert(key_m);
+                            total_wire_entries@ = total_wire_entries@ + 1;
+                            accepted_wire_entries@ = accepted_wire_entries@ + 1;
+                        }
+                        MapStreamStep::Insert
+                    } else {
+                        let buffered = keys.len();
+                        *phase = MapPhase::WireCapExceeded { buffered };
+                        proof {
+                            seen_keys@ = seen_keys@.insert(key_m);
+                            total_wire_entries@ = total_wire_entries@ + 1;
+                        }
+                        MapStreamStep::WireCapExceeded
                     }
-                    MapStreamStep::Insert
                 } else {
                     *phase = MapPhase::Draining;
                     proof {
                         seen_keys@ = seen_keys@.insert(key_m);
+                        total_wire_entries@ = total_wire_entries@ + 1;
                     }
                     MapStreamStep::Drain
                 }
@@ -948,25 +1143,45 @@ fn step_map_phase<K: VerifiedOrd>(
                     assert(seen_keys@.insert(key_m) =~= seen_keys@);
                 }
                 seen_keys@ = seen_keys@.insert(key_m);
+                total_wire_entries@ = total_wire_entries@ + 1;
             }
             MapStreamStep::Drain
+        },
+        MapPhase::WireCapExceeded { .. } => {
+            proof {
+                if seen_keys@.contains(key_m) {
+                    assert(seen_keys@.insert(key_m) =~= seen_keys@);
+                }
+                seen_keys@ = seen_keys@.insert(key_m);
+                total_wire_entries@ = total_wire_entries@ + 1;
+            }
+            MapStreamStep::WireCapExceeded
         },
     }
 }
 
 /// Pure verified streaming map cardinality state machine with distinct-key
-/// last-wins semantics (`ARC-L1-06`).
+/// last-wins semantics and a strictly monotone `O(MAX)` wire-entry cap
+/// (`ARC-L1-06`).
 ///
 /// Guarantees:
 /// - Duplicate keys overwrite in place without inflating the distinct-key count
-///   (even when `distinct_count == MAX`);
+///   (even when `distinct_count == MAX`), up to [`max_map_wire_entries`] for
+///   `MAX` total wire entries;
+/// - Total accepted steps (`Insert | Overwrite`) are statically proved never to
+///   exceed [`max_map_wire_entries`] for `MAX`, preventing duplicate-key `DoS`
+///   floods;
 /// - Buffered distinct-key count never exceeds `MAX` (and drops stored keys on
-///   entering `Draining`);
-/// - [`Self::is_draining`] is monotonic;
-/// - [`Self::finish`] accepts iff `MIN <= spec_distinct_count() <= MAX`.
+///   entering `Draining` or `WireCapExceeded`);
+/// - Both [`Self::is_draining`] and [`Self::is_wire_cap_exceeded`] are
+///   monotonic;
+/// - [`Self::finish`] accepts iff `MIN <= spec_distinct_count() <= MAX` and
+///   `!spec_is_wire_cap_exceeded()`.
 pub struct StreamingMapBound<K: VerifiedOrd, const MIN: usize, const MAX: usize> {
     phase: MapPhase<K>,
     seen_keys: Ghost<Set<K::M>>,
+    total_wire_entries: Ghost<nat>,
+    accepted_wire_entries: Ghost<nat>,
 }
 
 impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MIN, MAX> {
@@ -980,6 +1195,17 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
         self.seen_keys@.len()
     }
 
+    /// Exact mathematical count of all wire map entries observed so far.
+    pub closed spec fn spec_total_wire_entries(self) -> nat {
+        self.total_wire_entries@
+    }
+
+    /// Exact mathematical count of accepted (`Insert | Overwrite`) steps
+    /// returned so far (statically proved `<= spec_max_map_wire_entries(MAX)`).
+    pub closed spec fn spec_accepted_wire_entries(self) -> nat {
+        self.accepted_wire_entries@
+    }
+
     /// Logical buffered distinct-key count (capped at `MAX`).
     pub closed spec fn spec_buffered_count(self) -> nat {
         spec_map_phase_buffered(self.phase, MAX)
@@ -991,9 +1217,21 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
         spec_map_phase_draining(self.phase)
     }
 
+    /// Logical wire-cap predicate (`true` iff total wire entries exceeded
+    /// `spec_max_map_wire_entries(MAX)` before distinct keys exceeded `MAX`).
+    pub closed spec fn spec_is_wire_cap_exceeded(self) -> bool {
+        spec_map_phase_wire_cap_exceeded(self.phase)
+    }
+
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
-        MIN <= MAX && spec_map_phase_wf(self.phase, self.seen_keys@, MAX)
+        MIN <= MAX && spec_map_phase_wf(
+            self.phase,
+            self.seen_keys@,
+            self.total_wire_entries@,
+            self.accepted_wire_entries@,
+            MAX,
+        )
     }
 
     /// Create a new [`StreamingMapBound`] in the accepting state (`0` distinct keys).
@@ -1018,15 +1256,23 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
             MIN <= MAX,
             out.spec_seen_keys() == Set::<K::M>::empty(),
             out.spec_distinct_count() == 0,
+            out.spec_total_wire_entries() == 0,
+            out.spec_accepted_wire_entries() == 0,
             out.spec_buffered_count() == 0,
             !out.spec_is_draining(),
+            !out.spec_is_wire_cap_exceeded(),
     {
         force_gate::<BoundOrderGate<MIN, MAX>>();
         let keys: Vec<K> = Vec::new();
         proof {
             assert(spec_keys_set(keys@) =~= Set::<K::M>::empty());
         }
-        Self { phase: MapPhase::Accepting { keys }, seen_keys: Ghost(Set::empty()) }
+        Self {
+            phase: MapPhase::Accepting { keys, wire_entries: 0 },
+            seen_keys: Ghost(Set::empty()),
+            total_wire_entries: Ghost(0nat),
+            accepted_wire_entries: Ghost(0nat),
+        }
     }
 
     /// Return the number of distinct keys currently buffered (proved `<= MAX`).
@@ -1050,7 +1296,7 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
     pub const fn is_draining(&self) -> (draining: bool)
         ensures
             draining == self.spec_is_draining(),
-            draining <==> self.spec_distinct_count() > MAX as nat,
+            draining ==> self.spec_distinct_count() > MAX as nat,
     {
         proof {
             use_type_invariant(self);
@@ -1058,8 +1304,23 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
         map_phase_is_draining(&self.phase)
     }
 
+    /// Return `true` iff the state machine has entered the monotonic
+    /// wire-cap-exceeded phase (`spec_total_wire_entries() > spec_max_map_wire_entries(MAX)`).
+    #[inline]
+    #[must_use]
+    pub const fn is_wire_cap_exceeded(&self) -> (exceeded: bool)
+        ensures
+            exceeded == self.spec_is_wire_cap_exceeded(),
+            exceeded ==> self.spec_total_wire_entries() > spec_max_map_wire_entries(MAX),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        map_phase_is_wire_cap_exceeded(&self.phase)
+    }
+
     /// Step the state machine with one wire map key under distinct-key
-    /// last-wins semantics.
+    /// last-wins semantics with a strictly monotone `O(MAX)` wire-entry cap.
     #[cfg_attr(
         not(verus_only),
         expect(
@@ -1070,21 +1331,46 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
     pub fn step_key(&mut self, key: K) -> (step: MapStreamStep)
         ensures
             final(self).spec_seen_keys() == old(self).spec_seen_keys().insert(key.model()),
+            final(self).spec_total_wire_entries() == old(self).spec_total_wire_entries() + 1,
+            final(self).spec_accepted_wire_entries() <= spec_max_map_wire_entries(MAX),
             final(self).spec_buffered_count() <= MAX as nat,
             old(self).spec_is_draining() ==> final(self).spec_is_draining(),
+            old(self).spec_is_wire_cap_exceeded() ==> final(self).spec_is_wire_cap_exceeded(),
             match step {
-                MapStreamStep::Insert => !old(self).spec_is_draining()
-                    && !final(self).spec_is_draining() && !old(self).spec_seen_keys().contains(
-                    key.model(),
-                ) && final(self).spec_distinct_count() == old(self).spec_distinct_count() + 1
-                    && final(self).spec_buffered_count() == old(self).spec_buffered_count() + 1,
-                MapStreamStep::Overwrite => !old(self).spec_is_draining()
-                    && !final(self).spec_is_draining() && old(self).spec_seen_keys().contains(
-                    key.model(),
-                ) && final(self).spec_distinct_count() == old(self).spec_distinct_count()
-                    && final(self).spec_buffered_count() == old(self).spec_buffered_count(),
+                MapStreamStep::Insert => !old(self).spec_is_draining() && !old(
+                    self,
+                ).spec_is_wire_cap_exceeded() && !final(self).spec_is_draining()
+                    && !final(self).spec_is_wire_cap_exceeded() && !old(
+                    self,
+                ).spec_seen_keys().contains(key.model()) && final(self).spec_distinct_count()
+                    == old(self).spec_distinct_count() + 1 && final(self).spec_buffered_count()
+                    == old(self).spec_buffered_count() + 1
+                    && final(self).spec_accepted_wire_entries() == old(
+                    self,
+                ).spec_accepted_wire_entries() + 1,
+                MapStreamStep::Overwrite => !old(self).spec_is_draining() && !old(
+                    self,
+                ).spec_is_wire_cap_exceeded() && !final(self).spec_is_draining()
+                    && !final(self).spec_is_wire_cap_exceeded() && old(
+                    self,
+                ).spec_seen_keys().contains(key.model()) && final(self).spec_distinct_count()
+                    == old(self).spec_distinct_count() && final(self).spec_buffered_count() == old(
+                    self,
+                ).spec_buffered_count() && final(self).spec_accepted_wire_entries() == old(
+                    self,
+                ).spec_accepted_wire_entries() + 1,
                 MapStreamStep::Drain => final(self).spec_is_draining()
-                    && final(self).spec_buffered_count() == MAX as nat,
+                    && final(self).spec_buffered_count() == MAX as nat
+                    && final(self).spec_accepted_wire_entries() == old(
+                    self,
+                ).spec_accepted_wire_entries(),
+                MapStreamStep::WireCapExceeded => final(self).spec_is_wire_cap_exceeded()
+                    && final(self).spec_total_wire_entries() > spec_max_map_wire_entries(MAX)
+                    && final(self).spec_accepted_wire_entries() == old(
+                    self,
+                ).spec_accepted_wire_entries() && final(self).spec_buffered_count() == old(
+                    self,
+                ).spec_buffered_count(),
             },
     {
         proof {
@@ -1095,35 +1381,49 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
             assert(spec_keys_set(empty_keys@) =~= Set::<K::M>::empty());
         }
         let mut current = Self {
-            phase: MapPhase::Accepting { keys: empty_keys },
+            phase: MapPhase::Accepting { keys: empty_keys, wire_entries: 0 },
             seen_keys: Ghost(Set::empty()),
+            total_wire_entries: Ghost(0nat),
+            accepted_wire_entries: Ghost(0nat),
         };
         core::mem::swap(self, &mut current);
         let mut phase = current.phase;
         let mut seen_keys = current.seen_keys;
-        let step = step_map_phase(&mut phase, &mut seen_keys, MAX, key);
-        *self = Self { phase, seen_keys };
+        let mut total_wire_entries = current.total_wire_entries;
+        let mut accepted_wire_entries = current.accepted_wire_entries;
+        let step = step_map_phase(
+            &mut phase,
+            &mut seen_keys,
+            &mut total_wire_entries,
+            &mut accepted_wire_entries,
+            MAX,
+            key,
+        );
+        *self = Self { phase, seen_keys, total_wire_entries, accepted_wire_entries };
         step
     }
 
     /// Finalise the map stream, accepting iff
-    /// `MIN <= spec_distinct_count() <= MAX`.
+    /// `MIN <= spec_distinct_count() <= MAX` and `!spec_is_wire_cap_exceeded()`.
     ///
     /// # Errors
     ///
     /// Returns [`StreamBoundError::TooShort`] if fewer than `MIN` distinct keys
-    /// arrived, or [`StreamBoundError::TooLong`] (carrying the overflow trigger
-    /// count `MAX.saturating_add(1)`) if more than `MAX` distinct keys arrived.
+    /// arrived, [`StreamBoundError::TooLong`] (carrying the overflow trigger
+    /// count `MAX.saturating_add(1)`) if more than `MAX` distinct keys arrived,
+    /// or [`StreamBoundError::WireCapExceeded`] if total wire entries exceeded
+    /// [`max_map_wire_entries`] for `MAX`.
     #[inline]
     pub fn finish(self) -> (res: Result<usize, StreamBoundError>)
         ensures
             res.is_ok() <==> (MIN as nat <= self.spec_distinct_count() && self.spec_distinct_count()
-                <= MAX as nat),
+                <= MAX as nat && !self.spec_is_wire_cap_exceeded()),
             match res {
                 Ok(count) => count as nat == self.spec_distinct_count() && MIN <= count && count
-                    <= MAX,
+                    <= MAX && !self.spec_is_wire_cap_exceeded(),
                 Err(StreamBoundError::TooShort { actual, min }) => actual as nat
-                    == self.spec_distinct_count() && actual < MIN && min == MIN,
+                    == self.spec_distinct_count() && actual < MIN && min == MIN
+                    && !self.spec_is_wire_cap_exceeded(),
                 Err(StreamBoundError::TooLong { actual, max }) => self.spec_distinct_count()
                     > MAX as nat && max == MAX && actual as nat <= self.spec_distinct_count()
                     && actual == if MAX < usize::MAX {
@@ -1131,12 +1431,24 @@ impl<K: VerifiedOrd, const MIN: usize, const MAX: usize> StreamingMapBound<K, MI
                 } else {
                     usize::MAX
                 },
+                Err(
+                    StreamBoundError::WireCapExceeded { max_wire_entries },
+                ) => self.spec_is_wire_cap_exceeded() && self.spec_total_wire_entries()
+                    > spec_max_map_wire_entries(MAX) && max_wire_entries as nat
+                    == spec_max_map_wire_entries(MAX),
             },
     {
         proof {
             use_type_invariant(&self);
         }
-        finish_map_phase(self.phase, self.seen_keys, MIN, MAX)
+        finish_map_phase(
+            self.phase,
+            self.seen_keys,
+            self.total_wire_entries,
+            self.accepted_wire_entries,
+            MIN,
+            MAX,
+        )
     }
 }
 
@@ -2880,6 +3192,12 @@ impl Display for StreamBoundError {
             Self::TooLong { actual, max } => {
                 write!(f, "expected at most {max} entries, observed {actual}")
             }
+            Self::WireCapExceeded { max_wire_entries } => {
+                write!(
+                    f,
+                    "wire map entries exceeded streaming cap of {max_wire_entries} entries"
+                )
+            }
         }
     }
 }
@@ -2963,8 +3281,8 @@ mod tests {
         DecimalRangeBound, HttpUrlLenError, HttpUrlLenGuard, InvalidNanosError,
         MAX_SUBSEC_NANOS_EXCLUSIVE, MapStreamStep, RangeBoundError, ScaledDecimal, SeqStreamStep,
         StreamBoundError, StreamingMapBound, StreamingSeqBound, TICKS_PER_SECOND,
-        check_decimal_precision, check_decimal_scale, mantissa_digits, timestamp_to_ticks,
-        whole_second_ticks,
+        check_decimal_precision, check_decimal_scale, mantissa_digits, max_map_wire_entries,
+        timestamp_to_ticks, whole_second_ticks,
     };
     use crate::kernel::carrier::Refined;
     use crate::kernel::traits::{Check, Filter, VerifiedClone, VerifiedEq};
@@ -2996,21 +3314,37 @@ mod tests {
     fn stream_bound_error_equality_and_formatting() {
         let short = StreamBoundError::TooShort { actual: 0, min: 1 };
         let long = StreamBoundError::TooLong { actual: 3, max: 2 };
+        let wire = StreamBoundError::WireCapExceeded {
+            max_wire_entries: 4,
+        };
         assert_eq!(short.verified_clone(), short);
         assert_eq!(long.verified_clone(), long);
+        assert_eq!(wire.verified_clone(), wire);
         assert!(short.verified_eq(&short));
         assert!(!short.verified_eq(&StreamBoundError::TooShort { actual: 1, min: 1 }));
         assert!(!short.verified_eq(&StreamBoundError::TooShort { actual: 0, min: 2 }));
         assert!(long.verified_eq(&long));
         assert!(!long.verified_eq(&StreamBoundError::TooLong { actual: 4, max: 2 }));
         assert!(!long.verified_eq(&StreamBoundError::TooLong { actual: 3, max: 1 }));
+        assert!(wire.verified_eq(&wire));
+        assert!(!wire.verified_eq(&StreamBoundError::WireCapExceeded {
+            max_wire_entries: 6,
+        }));
         assert!(!short.verified_eq(&long));
+        assert!(!short.verified_eq(&wire));
         assert!(!long.verified_eq(&short));
+        assert!(!long.verified_eq(&wire));
+        assert!(!wire.verified_eq(&short));
+        assert!(!wire.verified_eq(&long));
         assert_eq!(
             format!("{short}"),
             "expected at least 1 entries, observed 0"
         );
         assert_eq!(format!("{long}"), "expected at most 2 entries, observed 3");
+        assert_eq!(
+            format!("{wire}"),
+            "wire map entries exceeded streaming cap of 4 entries"
+        );
     }
 
     #[test]
@@ -3106,6 +3440,70 @@ mod tests {
         assert_eq!(
             m_drain.finish(),
             Err(StreamBoundError::TooLong { actual: 3, max: 2 })
+        );
+
+        // Zero-cap map drains immediately on first key (distinct overflow, not wire cap).
+        let mut m_zero = StreamingMapBound::<i32, 0, 0>::new();
+        assert!(!m_zero.is_wire_cap_exceeded());
+        assert_eq!(m_zero.step_key(1), MapStreamStep::Drain);
+        assert!(m_zero.is_draining());
+        assert!(!m_zero.is_wire_cap_exceeded());
+        assert_eq!(
+            m_zero.finish(),
+            Err(StreamBoundError::TooLong { actual: 1, max: 0 })
+        );
+    }
+
+    #[test]
+    fn max_map_wire_entries_doubles_and_saturates() {
+        const HALF_MAX: usize = usize::MAX >> 1;
+        assert_eq!(max_map_wire_entries(0), 0);
+        assert_eq!(max_map_wire_entries(1), 2);
+        assert_eq!(max_map_wire_entries(3), 6);
+        assert_eq!(max_map_wire_entries(HALF_MAX), HALF_MAX * 2);
+        assert_eq!(max_map_wire_entries(HALF_MAX + 1), usize::MAX);
+        assert_eq!(max_map_wire_entries(usize::MAX), usize::MAX);
+    }
+
+    #[test]
+    fn streaming_map_bound_enforces_monotone_wire_entry_cap() {
+        // Duplicate-key flood hits WireCapExceeded on the (2 * MAX + 1)-th wire entry.
+        let mut m_dup = StreamingMapBound::<i32, 0, 2>::new();
+        assert!(!m_dup.is_wire_cap_exceeded());
+        assert_eq!(m_dup.step_key(1), MapStreamStep::Insert);
+        for _ in 0..3 {
+            assert_eq!(m_dup.step_key(1), MapStreamStep::Overwrite);
+        }
+        assert!(!m_dup.is_wire_cap_exceeded());
+        assert_eq!(m_dup.step_key(1), MapStreamStep::WireCapExceeded);
+        assert!(m_dup.is_wire_cap_exceeded());
+        assert!(!m_dup.is_draining());
+        assert_eq!(m_dup.buffered_count(), 1);
+        // Monotone: stays WireCapExceeded on further duplicate or distinct keys.
+        assert_eq!(m_dup.step_key(1), MapStreamStep::WireCapExceeded);
+        assert_eq!(m_dup.step_key(2), MapStreamStep::WireCapExceeded);
+        assert_eq!(m_dup.buffered_count(), 1);
+        assert_eq!(
+            m_dup.finish(),
+            Err(StreamBoundError::WireCapExceeded {
+                max_wire_entries: 4,
+            })
+        );
+
+        // New distinct key arriving after wire_entries == max_wire also triggers WireCapExceeded.
+        let mut m_new_after_dups = StreamingMapBound::<i32, 0, 2>::new();
+        assert_eq!(m_new_after_dups.step_key(1), MapStreamStep::Insert);
+        for _ in 0..3 {
+            assert_eq!(m_new_after_dups.step_key(1), MapStreamStep::Overwrite);
+        }
+        assert_eq!(m_new_after_dups.step_key(2), MapStreamStep::WireCapExceeded);
+        assert!(m_new_after_dups.is_wire_cap_exceeded());
+        assert_eq!(m_new_after_dups.buffered_count(), 1);
+        assert_eq!(
+            m_new_after_dups.finish(),
+            Err(StreamBoundError::WireCapExceeded {
+                max_wire_entries: 4,
+            })
         );
     }
 

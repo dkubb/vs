@@ -783,6 +783,14 @@ fn len_entries_streaming_duplicates_precedence_and_abort() {
     // Duplicate keys under MIN still reject on distinct count (1 < 2)
     assert_de_err::<Bounded>(r#"{"1":10,"1":20}"#, "map length 1 out of range");
 
+    // Duplicate-key flood (> 2 * MAX = 8 wire entries) aborts via WireCapExceeded
+    // without decoding the 9th value (also covers WireCapExceeded in the primary
+    // `serde_json` monomorphization of `LenEntriesMapVisitor`).
+    assert_de_err::<Bounded>(
+        r#"{"1":1,"1":2,"1":3,"1":4,"1":5,"1":6,"1":7,"1":8,"1":"ignored"}"#,
+        "exceeded streaming cap of 8",
+    );
+
     // Precedence: bad value inside window surfaces value decode error
     assert_de_err::<Bounded>(
         r#"{"1":10,"2":"x","3":30,"4":40,"5":50}"#,
@@ -2775,6 +2783,12 @@ fn map_err_preserves_streaming_bounds_for_all_map() {
     );
     assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>(r#"{"bad":1}"#, "invalid");
     assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>(r#"{"1":"bad"}"#, "invalid");
+    assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>(r#"{"1":1,"2":2,"3":"bad"}"#, "invalid");
+    // Wire-cap abort bypasses decoding the overflowing 5th value in witness visitor.
+    assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>(
+        r#"{"1":1,"1":2,"1":3,"1":4,"1":"bad"}"#,
+        "exceeded streaming cap of 4",
+    );
 
     let k = Cell::new(0);
     let v = Cell::new(0);
@@ -3574,6 +3588,107 @@ fn streaming_cap_helper_truth_tables_cover_all_arms() {
 }
 
 #[test]
+fn streaming_cap_str_bytes_truth_tables_cover_all_arms() {
+    use StreamingCap::{Map, Seq, StrBytes};
+    assert_eq!(alloc::format!("{:?}", StrBytes(2048)), "StrBytes(2048)");
+    assert_ne!(Seq(3), StrBytes(3));
+    assert_ne!(Map(3), StrBytes(3));
+    assert_eq!(
+        conjunction_streaming_cap(None, true, Some(StrBytes(2048))),
+        Some(StrBytes(2048))
+    );
+
+    for (left, right, expected_dispatch, expected_cap) in [
+        (
+            Some(StrBytes(2048)),
+            Some(StrBytes(1024)),
+            DisjunctionCapDispatch::Left,
+            Some(StrBytes(2048)),
+        ),
+        (
+            Some(StrBytes(2048)),
+            Some(StrBytes(2048)),
+            DisjunctionCapDispatch::Left,
+            Some(StrBytes(2048)),
+        ),
+        (
+            Some(StrBytes(1024)),
+            Some(StrBytes(2048)),
+            DisjunctionCapDispatch::Right,
+            Some(StrBytes(2048)),
+        ),
+        (
+            Some(StrBytes(3)),
+            Some(Seq(3)),
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+        (
+            Some(Seq(3)),
+            Some(StrBytes(3)),
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+        (
+            Some(StrBytes(3)),
+            Some(Map(3)),
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+        (
+            Some(Map(3)),
+            Some(StrBytes(3)),
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+        (
+            Some(StrBytes(3)),
+            None,
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+        (
+            None,
+            Some(StrBytes(3)),
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+    ] {
+        assert_eq!(
+            select_disjunction_cap_dispatch(left, right),
+            expected_dispatch
+        );
+        assert_eq!(disjunction_streaming_cap(left, right), expected_cap);
+    }
+
+    // Pure-filter string rules preserve `StrBytes` streaming bounds while
+    // potentially-shrinking transformers stay conservative (`false`).
+    const {
+        assert!(<LenChars<1, 8> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(<LenBytes<1, 8> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(<NonEmpty as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(
+            <EachChar<AsciiAlphanumeric> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+        );
+        assert!(<FirstChar<IdentStart> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(<RelativePath as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(<NormalRelativePath as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(!<Trim<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(
+            !<AsciiLowercase<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+        );
+        assert!(
+            !<AsciiUppercase<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+        );
+    }
+    #[cfg(feature = "hex")]
+    const {
+        assert!(<HexFixedLower<4> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        assert!(<HexFixedAny<4> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+    }
+}
+
+#[test]
 fn witness_dispatch_helpers_exercise_all_arms_in_single_monomorphization() {
     let mut de_num = serde_json::Deserializer::from_str("42");
     assert_eq!(
@@ -3930,4 +4045,176 @@ fn normal_relative_path_serde_round_trip_and_rejections() {
     assert_eq!(mapped_valid.as_inner(), ".hidden");
     assert_de_err::<MappedPath>(r#"".""#, "custom normal path error");
     assert_de_err::<MappedPath>(r#""a/./b""#, "custom normal path error");
+}
+
+struct BoundedDupMapDeserializer<'cell> {
+    limit: usize,
+    keys_pulled: &'cell Cell<usize>,
+    vals_pulled: &'cell Cell<usize>,
+}
+
+struct BoundedDupMapAccess<'cell> {
+    remaining: usize,
+    keys_pulled: &'cell Cell<usize>,
+    vals_pulled: &'cell Cell<usize>,
+}
+
+impl<'de> serde::de::MapAccess<'de> for BoundedDupMapAccess<'_> {
+    type Error = serde::de::value::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: serde::de::DeserializeSeed<'de>,
+    {
+        let Some(remaining) = self.remaining.checked_sub(1) else {
+            return Ok(None);
+        };
+        self.remaining = remaining;
+        let next = self
+            .keys_pulled
+            .get()
+            .checked_add(1)
+            .expect("dup map key counter");
+        self.keys_pulled.set(next);
+        seed.deserialize(serde::de::value::I32Deserializer::new(1))
+            .map(Some)
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::DeserializeSeed<'de>,
+    {
+        let next = self
+            .vals_pulled
+            .get()
+            .checked_add(1)
+            .expect("dup map val counter");
+        self.vals_pulled.set(next);
+        seed.deserialize(serde::de::value::I32Deserializer::new(0))
+    }
+}
+
+impl<'de> serde::Deserializer<'de> for BoundedDupMapDeserializer<'_> {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        visitor.visit_map(BoundedDupMapAccess {
+            remaining: self.limit,
+            keys_pulled: self.keys_pulled,
+            vals_pulled: self.vals_pulled,
+        })
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[test]
+fn repro_af_m1_duplicate_key_flood_aborts_in_bounded_wire_entries() {
+    struct LenEntries2Mapper;
+    impl VerifiedErrorMapper<BTreeMap<i32, i32>, LenEntries<0, 2>> for LenEntries2Mapper {
+        type Error = CustomCollectionErr;
+
+        fn map_error(rejected: Rejected<BTreeMap<i32, i32>, LenEntries<0, 2>>) -> Self::Error {
+            let _err = rejected.into_err();
+            CustomCollectionErr
+        }
+    }
+
+    type DirectMap = Refined<BTreeMap<i32, i32>, LenEntries<0, 2>>;
+    type AndMap = Refined<
+        BTreeMap<i32, i32>,
+        AndLift<
+            LenEntries<0, 2>,
+            MapLenLift,
+            AllKeys<AtLeast<0>>,
+            IdLift,
+            MapError<NumericError, Infallible>,
+        >,
+    >;
+    type MappedMap = Refined<BTreeMap<i32, i32>, MapErr<LenEntries<0, 2>, LenEntries2Mapper>>;
+    type OrMap = Refined<BTreeMap<i32, i32>, Or<LenEntries<0, 2>, LenEntries<0, 4>>>;
+    type PlainAndMap = Refined<BTreeMap<i32, i32>, And<LenEntries<0, 2>, LenEntries<1, 4>>>;
+
+    let k = Cell::new(0);
+    let v = Cell::new(0);
+    let err = DirectMap::deserialize(BoundedDupMapDeserializer {
+        limit: 10_000,
+        keys_pulled: &k,
+        vals_pulled: &v,
+    })
+    .expect_err("direct LenEntries<0, 2> must abort duplicate-key flood");
+    assert_eq!((k.get(), v.get()), (5, 4));
+    assert!(
+        err.to_string().contains("exceeded streaming cap of 4"),
+        "unexpected error: {err}",
+    );
+
+    let k = Cell::new(0);
+    let v = Cell::new(0);
+    let err = AndMap::deserialize(BoundedDupMapDeserializer {
+        limit: 10_000,
+        keys_pulled: &k,
+        vals_pulled: &v,
+    })
+    .expect_err("AndLift<LenEntries<0, 2>, ...> must abort duplicate-key flood");
+    assert_eq!((k.get(), v.get()), (5, 4));
+    assert!(
+        err.to_string().contains("exceeded streaming cap of 4"),
+        "unexpected error: {err}",
+    );
+
+    let k = Cell::new(0);
+    let v = Cell::new(0);
+    let err = MappedMap::deserialize(BoundedDupMapDeserializer {
+        limit: 10_000,
+        keys_pulled: &k,
+        vals_pulled: &v,
+    })
+    .expect_err("MapErr<LenEntries<0, 2>, ...> must abort duplicate-key flood");
+    assert_eq!((k.get(), v.get()), (5, 4));
+    assert!(
+        err.to_string().contains("exceeded streaming cap of 4"),
+        "unexpected error: {err}",
+    );
+
+    let k = Cell::new(0);
+    let v = Cell::new(0);
+    let err = OrMap::deserialize(BoundedDupMapDeserializer {
+        limit: 10_000,
+        keys_pulled: &k,
+        vals_pulled: &v,
+    })
+    .expect_err("Or<LenEntries<0, 2>, LenEntries<0, 4>> must abort duplicate-key flood");
+    assert_eq!((k.get(), v.get()), (9, 8));
+    assert!(
+        err.to_string().contains("exceeded streaming cap of 8"),
+        "unexpected error: {err}",
+    );
+
+    // Direct LenEntries also bypasses decoding the overflowing value at wire cap + 1.
+    assert_de_err::<DirectMap>(
+        r#"{"1":1,"1":2,"1":3,"1":4,"1":"not-an-int"}"#,
+        "exceeded streaming cap of 4",
+    );
+    // Plain `And<LenEntries<0, 2>, LenEntries<1, 4>>` aborts at leading wire cap (4).
+    let k = Cell::new(0);
+    let v = Cell::new(0);
+    let err = PlainAndMap::deserialize(BoundedDupMapDeserializer {
+        limit: 10_000,
+        keys_pulled: &k,
+        vals_pulled: &v,
+    })
+    .expect_err("And<LenEntries<0, 2>, LenEntries<1, 4>> must abort duplicate-key flood");
+    assert_eq!((k.get(), v.get()), (5, 4));
+    assert!(
+        err.to_string().contains("exceeded streaming cap of 4"),
+        "unexpected error: {err}",
+    );
 }

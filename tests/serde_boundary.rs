@@ -376,6 +376,24 @@ fn streaming_len_entries_duplicates_and_abort_at_max_plus_one() {
     );
     let over = serde_json::from_str::<FullMap>(r#"{"1":"a","2":"b","3":"c"}"#).unwrap_err();
     assert!(over.to_string().contains("map length 3 out of range"));
+
+    // Duplicate-key flood aborts in O(MAX) wire work (2 * MAX = 6 values materialized).
+    let dup_flood = format!(
+        "{{{}}}",
+        (0..500)
+            .map(|n| format!(r#""1":{n}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    MAP_VAL_DEC_COUNT.store(0, Ordering::Relaxed);
+    let flood_err = serde_json::from_str::<BoundedMap>(&dup_flood).unwrap_err();
+    assert!(
+        flood_err
+            .to_string()
+            .contains("exceeded streaming cap of 6"),
+        "unexpected error: {flood_err}",
+    );
+    assert_eq!(MAP_VAL_DEC_COUNT.load(Ordering::Relaxed), 6);
 }
 
 #[test]
@@ -868,4 +886,73 @@ fn normal_relative_path_serde_and_refinement_integration() {
             .to_string()
             .contains("boundary-mapped: path segment 1 is `.` (current directory)")
     );
+}
+
+#[cfg(feature = "url-serde")]
+#[test]
+fn http_url_combinators_enforce_pre_parse_cap_through_public_facade() {
+    use url::Url;
+    use vs::kernel::laws::Rejected;
+    use vs::{HttpUrl, HttpUrlError, MapErr, VerifiedErrorMapper};
+
+    struct HttpsOnly;
+    impl Check<Url> for HttpsOnly {
+        type Error = HttpUrlError;
+
+        fn check(v: &Url) -> Result<(), HttpUrlError> {
+            if v.scheme() == "https" {
+                Ok(())
+            } else {
+                Err(HttpUrlError::UnsupportedScheme)
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct FacadeUrlErr;
+    impl Model for FacadeUrlErr {
+        type M = Self;
+    }
+    impl Display for FacadeUrlErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("facade url rejected")
+        }
+    }
+
+    struct FacadeUrlMapper;
+    impl VerifiedErrorMapper<Url, HttpUrl> for FacadeUrlMapper {
+        type Error = FacadeUrlErr;
+
+        fn map_error(rejected: Rejected<Url, HttpUrl>) -> FacadeUrlErr {
+            let _err = rejected.into_err();
+            FacadeUrlErr
+        }
+    }
+
+    type TrailingSecureUrl = Refined<Url, And<Filter<HttpsOnly>, HttpUrl>>;
+    type MappedUrl = Refined<Url, MapErr<HttpUrl, FacadeUrlMapper>>;
+    type OrUrl = Refined<Url, Or<HttpUrl, HttpUrl>>;
+
+    let huge_malformed = format!(r#""not-a-url-{}""#, "a".repeat(10_000));
+    for err in [
+        serde_json::from_str::<TrailingSecureUrl>(&huge_malformed)
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<MappedUrl>(&huge_malformed)
+            .unwrap_err()
+            .to_string(),
+        serde_json::from_str::<OrUrl>(&huge_malformed)
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(
+            err.contains("url byte length 10010 exceeds maximum 2048"),
+            "expected pre-parse cap error, got: {err}",
+        );
+    }
+
+    let ok: TrailingSecureUrl = serde_json::from_str(r#""https://example.com/ok""#).unwrap();
+    assert_eq!(ok.as_inner().as_str(), "https://example.com/ok");
+    let mapped_bad = serde_json::from_str::<MappedUrl>(r#""ftp://example.com/""#).unwrap_err();
+    assert!(mapped_bad.to_string().contains("facade url rejected"));
 }

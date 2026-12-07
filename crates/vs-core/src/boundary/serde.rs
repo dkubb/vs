@@ -42,7 +42,8 @@ use crate::primitive::numeric::{
 };
 use crate::primitive::path::{NormalRelativePath, RelativePath};
 use crate::primitive::pure_engines::{
-    MapStreamStep, SeqStreamStep, StreamingMapBound, StreamingSeqBound, saturating_inc_usize,
+    MapStreamStep, SeqStreamStep, StreamBoundError, StreamingMapBound, StreamingSeqBound,
+    max_map_wire_entries, saturating_inc_usize,
 };
 use crate::primitive::string::{
     CharPredicate, EachChar, FirstChar, LenBytes, LenChars, NonEmpty, StrCarrier,
@@ -60,17 +61,20 @@ use core::time::Duration;
 
 // ─── Core `DeserializeRule` trait & `parse_then_refine` helper ───────────────
 
-/// Wire-level streaming cardinality cap enforced during deserialization
-/// (`VS-CORE-07`, `VS-TCB-02`).
+/// Wire-level streaming cardinality or byte-length cap enforced during
+/// deserialization (`VS-CORE-07`, `VS-TCB-02`).
 ///
-/// Carrying the cap unit (`Seq` vs `Map`) ensures disjunction combinators
-/// ([`Or`], [`Any`]) only compare and merge caps that count the same wire unit.
+/// Carrying the cap unit (`Seq` vs `Map` vs `StrBytes`) ensures disjunction
+/// combinators ([`Or`], [`Any`]) only compare and merge caps that count the
+/// same wire unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamingCap {
     /// Sequence element count cap (`LenItems`).
     Seq(usize),
     /// Map distinct-key count cap (`LenEntries` / `LenEntries`-leading `AllMap`).
     Map(usize),
+    /// UTF-8 string byte-length cap (`HttpUrl`).
+    StrBytes(usize),
 }
 
 /// Per-rule deserialization hook for [`Refined<T, R>`] (`ARC-L4-01`,
@@ -507,6 +511,8 @@ impl<'de, S, const MIN: usize, const MAX: usize> DeserializeRule<'de, S> for Len
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -520,6 +526,8 @@ impl<'de, S, const MIN: usize, const MAX: usize> DeserializeRule<'de, S> for Len
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -533,6 +541,8 @@ impl<'de, S> DeserializeRule<'de, S> for NonEmpty
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -547,6 +557,8 @@ where
     S: StrCarrier + serde::Deserialize<'de>,
     P: CharPredicate,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -561,6 +573,8 @@ where
     S: StrCarrier + serde::Deserialize<'de>,
     P: CharPredicate,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -575,6 +589,8 @@ impl<'de, S, const LEN: usize> DeserializeRule<'de, S> for HexFixedLower<LEN>
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -589,6 +605,8 @@ impl<'de, S, const LEN: usize> DeserializeRule<'de, S> for HexFixedAny<LEN>
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -984,6 +1002,17 @@ where
                     };
                     return Err(serde::de::Error::custom((self.map_err)(err)));
                 }
+                MapStreamStep::WireCapExceeded => {
+                    // Total wire entries exceeded `max_map_wire_entries(MAX)`
+                    // via duplicate-key flooding: abort immediately without
+                    // decoding the overflowing value or any tail entries, and
+                    // without forging `MapError::LenOutOfRange`.
+                    return Err(serde::de::Error::custom(
+                        StreamBoundError::WireCapExceeded {
+                            max_wire_entries: max_map_wire_entries(MAX),
+                        },
+                    ));
+                }
             }
         }
 
@@ -1018,14 +1047,22 @@ where
         let mut entries: BTreeMap<K, V> = BTreeMap::new();
 
         while let Some(key) = access.next_key::<K>()? {
-            let value = access.next_value::<V>()?;
             match bound.step_key(key.verified_clone()) {
                 MapStreamStep::Insert | MapStreamStep::Overwrite => {
+                    let value = access.next_value::<V>()?;
                     let _prev = entries.insert(key, value);
                 }
                 MapStreamStep::Drain => {
+                    let value = access.next_value::<V>()?;
                     let _prev = entries.insert(key, value);
                     return (self.on_overflow)(entries).map_err(serde::de::Error::custom);
+                }
+                MapStreamStep::WireCapExceeded => {
+                    return Err(serde::de::Error::custom(
+                        StreamBoundError::WireCapExceeded {
+                            max_wire_entries: max_map_wire_entries(MAX),
+                        },
+                    ));
                 }
             }
         }
@@ -1459,6 +1496,8 @@ where
     Self: Rule<S>,
     <Self as SpecRule<S>>::Error: Display,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -1474,6 +1513,8 @@ where
     Self: Rule<S>,
     <Self as SpecRule<S>>::Error: Display,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -1552,7 +1593,8 @@ const fn select_disjunction_cap_dispatch(
 ) -> DisjunctionCapDispatch {
     match (left_cap, right_cap) {
         (Some(StreamingCap::Seq(a)), Some(StreamingCap::Seq(b)))
-        | (Some(StreamingCap::Map(a)), Some(StreamingCap::Map(b))) => {
+        | (Some(StreamingCap::Map(a)), Some(StreamingCap::Map(b)))
+        | (Some(StreamingCap::StrBytes(a)), Some(StreamingCap::StrBytes(b))) => {
             if a >= b {
                 DisjunctionCapDispatch::Left
             } else {
