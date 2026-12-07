@@ -4,8 +4,9 @@ use super::{
     closed_set, conjunction_streaming_cap, deserialize_closed_set,
     deserialize_conjunction_dispatch, deserialize_disjunction_capped_witness_dispatch,
     deserialize_pair_capped_dispatch, deserialize_pair_capped_witness_dispatch,
-    disjunction_streaming_cap, fmt_closed_set_expecting, fmt_disjunction_errors, parse_then_refine,
-    parse_then_refine_with_err, select_disjunction_cap_dispatch, serialize_closed_set,
+    disjunction_streaming_cap, fmt_closed_set_expecting, fmt_disjunction_errors,
+    max_utf8_bytes_for_chars, overflow_str_prefix, parse_then_refine, parse_then_refine_with_err,
+    select_disjunction_cap_dispatch, serialize_closed_set,
 };
 use crate::algebra::total_map::TotalMap;
 use crate::composition::{All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Or};
@@ -4217,4 +4218,653 @@ fn repro_af_m1_duplicate_key_flood_aborts_in_bounded_wire_entries() {
         err.to_string().contains("exceeded streaming cap of 4"),
         "unexpected error: {err}",
     );
+}
+
+/// Custom deserializer that ONLY serves `&str` via `deserialize_str` (panicking
+/// if `deserialize_string` is called), proving string rules inspect byte length
+/// pre-allocation via `visit_str` / `visit_borrowed_str` instead of calling
+/// `String::deserialize`.
+struct StrOnlyDeserializer<'input> {
+    raw: &'input str,
+    borrowed: bool,
+}
+
+impl<'de> serde::Deserializer<'de> for StrOnlyDeserializer<'de> {
+    type Error = serde::de::value::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        if self.borrowed {
+            visitor.visit_borrowed_str(self.raw)
+        } else {
+            visitor.visit_str(self.raw)
+        }
+    }
+
+    fn deserialize_str<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_string<V>(self, _visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        Err(serde::de::Error::custom(
+            "unexpected deserialize_string: string rule must enforce StrBytes cap via deserialize_str",
+        ))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[test]
+fn repro_f2_bounded_string_rules_advertise_and_enforce_str_bytes_caps() {
+    const {
+        assert!(<LenBytes<1, 16> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(<LenChars<1, 4> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+    }
+    assert_eq!(
+        <LenBytes<1, 16> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(16)),
+    );
+    assert_eq!(
+        <LenChars<1, 4> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(16)),
+    );
+
+    #[cfg(feature = "hex")]
+    const {
+        assert!(<HexFixedLower<8> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(<HexFixedAny<8> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(matches!(
+            <HexFixedLower<8> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StreamingCap::StrBytes(8)),
+        ));
+        assert!(matches!(
+            <HexFixedAny<8> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StreamingCap::StrBytes(8)),
+        ));
+    }
+
+    let huge = "a".repeat(10_000);
+    let err = Refined::<String, LenBytes<0, 16>>::deserialize(StrOnlyDeserializer {
+        raw: &huge,
+        borrowed: false,
+    })
+    .expect_err("oversized LenBytes must reject pre-allocation");
+    assert!(
+        err.to_string()
+            .contains("byte length 10000 not in admissible range"),
+        "unexpected error: {err}",
+    );
+
+    let err_chars = Refined::<String, LenChars<0, 4>>::deserialize(StrOnlyDeserializer {
+        raw: &huge,
+        borrowed: true,
+    })
+    .expect_err("oversized LenChars must reject pre-allocation");
+    assert!(
+        err_chars
+            .to_string()
+            .contains("character count 5 not in admissible range"),
+        "unexpected error: {err_chars}",
+    );
+
+    #[cfg(feature = "hex")]
+    {
+        let err_hex_low = Refined::<String, HexFixedLower<8>>::deserialize(StrOnlyDeserializer {
+            raw: &huge,
+            borrowed: false,
+        })
+        .expect_err("oversized HexFixedLower must reject pre-allocation");
+        assert!(
+            err_hex_low
+                .to_string()
+                .contains("hex string length 10000 does not match expected length"),
+            "unexpected error: {err_hex_low}",
+        );
+
+        let err_hex_any = Refined::<String, HexFixedAny<8>>::deserialize(StrOnlyDeserializer {
+            raw: &huge,
+            borrowed: true,
+        })
+        .expect_err("oversized HexFixedAny must reject pre-allocation");
+        assert!(
+            err_hex_any
+                .to_string()
+                .contains("hex string length 10000 does not match expected length"),
+            "unexpected error: {err_hex_any}",
+        );
+    }
+}
+
+#[test]
+fn str_bytes_caps_const_truth_table_for_leaf_rules() {
+    use StreamingCap::StrBytes;
+
+    assert_eq!(max_utf8_bytes_for_chars(0), 0);
+    assert_eq!(max_utf8_bytes_for_chars(4), 16);
+    assert_eq!(max_utf8_bytes_for_chars(usize::MAX), usize::MAX);
+
+    const {
+        assert!(<LenBytes<1, 16> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(matches!(
+            <LenBytes<1, 16> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(16))
+        ));
+        assert!(matches!(
+            <LenBytes<0, 0> as DeserializeRule<'_, &str>>::STREAMING_CAP,
+            Some(StrBytes(0))
+        ));
+        assert!(matches!(
+            <LenBytes<0, { usize::MAX }> as DeserializeRule<'_, Box<str>>>::STREAMING_CAP,
+            Some(StrBytes(usize::MAX))
+        ));
+        assert!(matches!(
+            <LenBytes<1, 32> as DeserializeRule<'_, Cow<'_, str>>>::STREAMING_CAP,
+            Some(StrBytes(32))
+        ));
+        assert!(<LenChars<1, 4> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(matches!(
+            <LenChars<1, 4> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(16))
+        ));
+        assert!(matches!(
+            <LenChars<0, 0> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(0))
+        ));
+        assert!(matches!(
+            <LenChars<0, { usize::MAX }> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(usize::MAX))
+        ));
+    }
+
+    #[cfg(feature = "hex")]
+    const {
+        assert!(<HexFixedLower<8> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(matches!(
+            <HexFixedLower<8> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(8))
+        ));
+        assert!(matches!(
+            <HexFixedLower<0> as DeserializeRule<'_, &str>>::STREAMING_CAP,
+            Some(StrBytes(0))
+        ));
+        assert!(<HexFixedAny<8> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(matches!(
+            <HexFixedAny<8> as DeserializeRule<'_, Box<str>>>::STREAMING_CAP,
+            Some(StrBytes(8))
+        ));
+        assert!(matches!(
+            <Or<HexFixedLower<40>, HexFixedLower<64>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(64))
+        ));
+    }
+}
+
+struct CustomStrErr;
+impl Model for CustomStrErr {
+    type M = Self;
+}
+impl Display for CustomStrErr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("custom str err")
+    }
+}
+struct StrToCustomLift;
+impl ErrorLift<StringError, CustomStrErr> for StrToCustomLift {
+    fn lift(_err: StringError) -> CustomStrErr {
+        CustomStrErr
+    }
+}
+struct StrLen16Mapper;
+impl VerifiedErrorMapper<String, LenBytes<0, 16>> for StrLen16Mapper {
+    type Error = CustomStrErr;
+    fn map_error(rejected: Rejected<String, LenBytes<0, 16>>) -> CustomStrErr {
+        let _err = rejected.into_err();
+        CustomStrErr
+    }
+}
+
+#[test]
+fn str_bytes_caps_const_truth_table_for_compositions() {
+    use StreamingCap::StrBytes;
+
+    const {
+        assert!(matches!(
+                <And<EachChar<AsciiAlphanumeric>, LenBytes<0, 64>> as DeserializeRule<
+                    '_,
+                    String,
+                >>::STREAMING_CAP,
+                Some(StrBytes(64))
+            ));
+        assert!(matches!(
+            <And<NonEmpty, LenChars<1, 16>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(64))
+        ));
+        assert!(matches!(
+            <All<(NonEmpty, EachChar<AsciiAlphanumeric>, LenBytes<1, 32>)> as DeserializeRule<
+                '_,
+                String,
+            >>::STREAMING_CAP,
+            Some(StrBytes(32))
+        ));
+        assert!(matches!(
+            <LiftErr<LenBytes<1, 16>, StrToCustomLift, CustomStrErr> as DeserializeRule<
+                '_,
+                String,
+            >>::STREAMING_CAP,
+            Some(StrBytes(16))
+        ));
+        assert!(matches!(
+            <AndLift<
+                NonEmpty,
+                StrToCustomLift,
+                LenBytes<1, 16>,
+                StrToCustomLift,
+                CustomStrErr,
+            > as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(16))
+        ));
+        assert!(matches!(
+            <AllLift<
+                (
+                    (NonEmpty, StrToCustomLift),
+                    (LenBytes<1, 16>, StrToCustomLift)
+                ),
+                CustomStrErr,
+            > as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(16))
+        ));
+        assert!(matches!(
+            <MapErr<LenBytes<0, 16>, StrLen16Mapper> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(16))
+        ));
+        assert!(matches!(
+            <Or<LenBytes<0, 16>, LenBytes<0, 64>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(64))
+        ));
+        assert!(matches!(
+            <Or<LenBytes<0, 64>, LenBytes<0, 16>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(64))
+        ));
+        assert!(matches!(
+            <Or<LenBytes<0, 8>, LenChars<0, 4>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StrBytes(16))
+        ));
+        assert!(matches!(
+            <Any<(LenBytes<0, 8>, LenBytes<0, 32>, LenBytes<0, 16>)> as DeserializeRule<
+                '_,
+                String,
+            >>::STREAMING_CAP,
+            Some(StrBytes(32))
+        ));
+        assert!(
+            <Or<LenBytes<0, 64>, NonEmpty> as DeserializeRule<'_, String>>::STREAMING_CAP.is_none()
+        );
+        assert!(
+            <And<Trim<NonEmpty>, LenBytes<0, 64>> as DeserializeRule<'_, String>>::STREAMING_CAP
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn str_bytes_visitors_cover_all_carriers_and_visitor_methods() {
+    assert_eq!(overflow_str_prefix("abcdefghij", 4), "abcde");
+    assert_eq!(overflow_str_prefix("€€€", 4), "€€");
+    assert_eq!(overflow_str_prefix("😀😀", 4), "😀😀");
+
+    let owned: Refined<String, LenBytes<1, 4>> = serde_json::from_str(r#""abcd""#).expect("max ok");
+    assert_eq!(owned.as_inner(), "abcd");
+    let borrowed: Refined<&str, LenBytes<1, 4>> =
+        serde_json::from_str(r#""abcd""#).expect("borrowed max ok");
+    assert_eq!(*borrowed.as_inner(), "abcd");
+    let boxed: Refined<Box<str>, LenBytes<1, 4>> =
+        serde_json::from_str(r#""abcd""#).expect("boxed max ok");
+    assert_eq!(&**boxed.as_inner(), "abcd");
+    let cow: Refined<Cow<'static, str>, LenBytes<1, 4>> =
+        serde_json::from_str(r#""abcd""#).expect("cow static max ok");
+    assert_eq!(cow.as_inner().as_ref(), "abcd");
+
+    let escaped: Refined<String, LenBytes<1, 4>> =
+        serde_json::from_str(r#""a\nb""#).expect("escaped ok");
+    assert_eq!(escaped.as_inner(), "a\nb");
+    assert_de_err::<Refined<String, LenBytes<1, 4>>>(
+        r#""a\nbcdef""#,
+        "byte length 7 not in admissible range",
+    );
+    let err_borrowed_escaped = serde_json::from_str::<Refined<&str, LenBytes<1, 4>>>(r#""a\nb""#)
+        .expect_err("borrowed &str cannot accept escaped string");
+    assert!(
+        err_borrowed_escaped
+            .to_string()
+            .contains("expected a borrowed string"),
+        "unexpected error: {err_borrowed_escaped}",
+    );
+    let err_borrowed_oversized_escaped =
+        serde_json::from_str::<Refined<&str, LenBytes<1, 4>>>(r#""a\nbcdef""#)
+            .expect_err("oversized escaped string must fail byte cap before carrier decode");
+    assert!(
+        err_borrowed_oversized_escaped
+            .to_string()
+            .contains("byte length 7 not in admissible range"),
+        "unexpected error: {err_borrowed_oversized_escaped}",
+    );
+
+    let owned_in_cap =
+        Refined::<String, LenBytes<1, 4>>::deserialize(serde::de::value::StringDeserializer::<
+            serde::de::value::Error,
+        >::new("abcd".to_string()))
+        .expect("visit_string in-cap");
+    assert_eq!(owned_in_cap.as_inner(), "abcd");
+    let owned_over =
+        Refined::<String, LenBytes<1, 4>>::deserialize(serde::de::value::StringDeserializer::<
+            serde::de::value::Error,
+        >::new("abcdef".to_string()))
+        .expect_err("visit_string overflow");
+    assert!(
+        owned_over
+            .to_string()
+            .contains("byte length 6 not in admissible range")
+    );
+    assert_de_err::<Refined<String, LenBytes<1, 4>>>("42", "expected a string");
+
+    let empty_bytes: Refined<String, LenBytes<0, 0>> =
+        serde_json::from_str(r#""""#).expect("len bytes 0..=0");
+    assert_eq!(empty_bytes.as_inner(), "");
+    assert_de_err::<Refined<String, LenBytes<0, 0>>>(
+        r#""a""#,
+        "byte length 1 not in admissible range",
+    );
+    let max_bytes: Refined<String, LenBytes<0, { usize::MAX }>> =
+        serde_json::from_str(r#""hello""#).expect("len bytes usize::MAX");
+    assert_eq!(max_bytes.as_inner(), "hello");
+}
+
+#[test]
+fn str_bytes_len_chars_and_hex_boundaries_preserve_utf8_and_errors() {
+    let euro4: Refined<String, LenChars<1, 4>> =
+        serde_json::from_str(r#""€€€€""#).expect("4 three-byte chars = 12 bytes <= 16");
+    assert_eq!(euro4.as_inner(), "€€€€");
+    let emoji4: Refined<&str, LenChars<1, 4>> =
+        serde_json::from_str(r#""😀😀😀😀""#).expect("4 four-byte chars = 16 bytes == cap");
+    assert_eq!(*emoji4.as_inner(), "😀😀😀😀");
+    assert_de_err::<Refined<String, LenChars<1, 4>>>(
+        r#""€€€€€""#,
+        "character count 5 not in admissible range",
+    );
+    assert_de_err::<Refined<String, LenChars<1, 4>>>(
+        r#""😀😀😀😀a""#,
+        "character count 5 not in admissible range",
+    );
+    let empty_chars: Refined<String, LenChars<0, 0>> =
+        serde_json::from_str(r#""""#).expect("len chars 0..=0");
+    assert_eq!(empty_chars.as_inner(), "");
+    assert_de_err::<Refined<String, LenChars<0, 0>>>(
+        r#""a""#,
+        "character count 1 not in admissible range",
+    );
+    let max_chars: Refined<String, LenChars<0, { usize::MAX }>> =
+        serde_json::from_str(r#""hello""#).expect("len chars usize::MAX");
+    assert_eq!(max_chars.as_inner(), "hello");
+
+    #[cfg(feature = "hex")]
+    {
+        let hlow: Refined<&str, HexFixedLower<8>> =
+            serde_json::from_str(r#""deadbeef""#).expect("borrowed hex lower");
+        assert_eq!(*hlow.as_inner(), "deadbeef");
+        assert_de_err::<Refined<String, HexFixedLower<8>>>(
+            r#""dead""#,
+            "hex string length 4 does not match expected length",
+        );
+        assert_de_err::<Refined<String, HexFixedLower<8>>>(
+            r#""deadbeef0""#,
+            "hex string length 9 does not match expected length",
+        );
+        assert_de_err::<Refined<String, HexFixedLower<8>>>(
+            r#""deadbee!""#,
+            "character at byte offset 7 not admissible",
+        );
+        let hlow0: Refined<String, HexFixedLower<0>> =
+            serde_json::from_str(r#""""#).expect("hex lower 0");
+        assert_eq!(hlow0.as_inner(), "");
+        assert_de_err::<Refined<String, HexFixedLower<0>>>(
+            r#""a""#,
+            "hex string length 1 does not match expected length",
+        );
+
+        let hany: Refined<Box<str>, HexFixedAny<8>> =
+            serde_json::from_str(r#""DeAdBeEf""#).expect("boxed hex any");
+        assert_eq!(&**hany.as_inner(), "DeAdBeEf");
+        assert_de_err::<Refined<String, HexFixedAny<8>>>(
+            r#""DeAdBeEf0""#,
+            "hex string length 9 does not match expected length",
+        );
+        let hany0: Refined<String, HexFixedAny<0>> =
+            serde_json::from_str(r#""""#).expect("hex any 0");
+        assert_eq!(hany0.as_inner(), "");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MappedStrOverflowErr(usize);
+
+impl Model for MappedStrOverflowErr {
+    type M = Self;
+}
+
+impl Display for MappedStrOverflowErr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "mapped-str-overflow:{}", self.0)
+    }
+}
+
+const fn string_error_observed_len(err: StringError) -> usize {
+    match err {
+        StringError::ByteLenOutOfRange { actual }
+        | StringError::CharCountOutOfRange { actual }
+        | StringError::BadHexLength { actual } => actual,
+        StringError::BadChar { offset } => offset,
+        StringError::Empty | StringError::BadFirstChar => 0,
+    }
+}
+
+#[test]
+fn str_bytes_trailing_conjunctions_bypass_leading_filter() {
+    static FILTER_CALLS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    struct CountingStrCheck;
+    impl Check<String> for CountingStrCheck {
+        type Error = StringError;
+
+        fn check(v: &String) -> Result<(), StringError> {
+            FILTER_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if v.starts_with("ok") || v.starts_with('a') {
+                Ok(())
+            } else {
+                Err(StringError::BadFirstChar)
+            }
+        }
+    }
+
+    let huge = format!("!{}", "x".repeat(5_000));
+    let huge_json = serde_json::to_string(&huge).expect("ser huge");
+
+    FILTER_CALLS.store(0, core::sync::atomic::Ordering::Relaxed);
+    let and_bytes_err = serde_json::from_str::<
+        Refined<String, And<Filter<CountingStrCheck>, LenBytes<0, 16>>>,
+    >(&huge_json)
+    .expect_err("trailing LenBytes must abort before Filter");
+    assert_eq!(FILTER_CALLS.load(core::sync::atomic::Ordering::Relaxed), 0);
+    assert!(
+        and_bytes_err
+            .to_string()
+            .contains("byte length 5001 not in admissible range"),
+        "unexpected error: {and_bytes_err}",
+    );
+
+    FILTER_CALLS.store(0, core::sync::atomic::Ordering::Relaxed);
+    let and_chars_err = serde_json::from_str::<
+        Refined<String, And<Filter<CountingStrCheck>, LenChars<0, 4>>>,
+    >(&huge_json)
+    .expect_err("trailing LenChars must abort before Filter");
+    assert_eq!(FILTER_CALLS.load(core::sync::atomic::Ordering::Relaxed), 0);
+    assert!(
+        and_chars_err
+            .to_string()
+            .contains("character count 5 not in admissible range"),
+        "unexpected error: {and_chars_err}",
+    );
+
+    FILTER_CALLS.store(0, core::sync::atomic::Ordering::Relaxed);
+    let and_bad_first = serde_json::from_str::<
+        Refined<String, And<Filter<CountingStrCheck>, LenBytes<0, 16>>>,
+    >(r#""!ok""#)
+    .expect_err("in-cap must run leading Filter");
+    assert_eq!(FILTER_CALLS.load(core::sync::atomic::Ordering::Relaxed), 1);
+    assert!(
+        and_bad_first
+            .to_string()
+            .contains("first character not admissible"),
+    );
+
+    #[cfg(feature = "hex")]
+    {
+        FILTER_CALLS.store(0, core::sync::atomic::Ordering::Relaxed);
+        let and_hex_low = serde_json::from_str::<
+            Refined<String, And<Filter<CountingStrCheck>, HexFixedLower<8>>>,
+        >(&huge_json)
+        .expect_err("trailing HexFixedLower must abort before Filter");
+        assert_eq!(FILTER_CALLS.load(core::sync::atomic::Ordering::Relaxed), 0);
+        assert!(
+            and_hex_low
+                .to_string()
+                .contains("hex string length 5001 does not match expected length"),
+        );
+
+        FILTER_CALLS.store(0, core::sync::atomic::Ordering::Relaxed);
+        let and_hex_any = serde_json::from_str::<
+            Refined<String, And<Filter<CountingStrCheck>, HexFixedAny<8>>>,
+        >(&huge_json)
+        .expect_err("trailing HexFixedAny must abort before Filter");
+        assert_eq!(FILTER_CALLS.load(core::sync::atomic::Ordering::Relaxed), 0);
+        assert!(
+            and_hex_any
+                .to_string()
+                .contains("hex string length 5001 does not match expected length"),
+        );
+    }
+}
+
+#[test]
+fn str_bytes_map_err_and_disjunctions_truncate_witnesses() {
+    struct LenBytes8Mapper;
+    impl VerifiedErrorMapper<String, LenBytes<0, 8>> for LenBytes8Mapper {
+        type Error = MappedStrOverflowErr;
+        fn map_error(rejected: Rejected<String, LenBytes<0, 8>>) -> Self::Error {
+            MappedStrOverflowErr(string_error_observed_len(rejected.into_err()))
+        }
+    }
+
+    struct LenChars4Mapper;
+    impl VerifiedErrorMapper<String, LenChars<0, 4>> for LenChars4Mapper {
+        type Error = MappedStrOverflowErr;
+        fn map_error(rejected: Rejected<String, LenChars<0, 4>>) -> Self::Error {
+            MappedStrOverflowErr(string_error_observed_len(rejected.into_err()))
+        }
+    }
+
+    type MappedBytes = Refined<String, MapErr<LenBytes<0, 8>, LenBytes8Mapper>>;
+    type MappedChars = Refined<String, MapErr<LenChars<0, 4>, LenChars4Mapper>>;
+    type OrBytes = Refined<String, Or<LenBytes<0, 4>, LenBytes<0, 8>>>;
+    type OrMixed = Refined<String, Or<LenBytes<0, 4>, LenChars<0, 4>>>;
+
+    let huge = format!("!{}", "x".repeat(5_000));
+    let huge_json = serde_json::to_string(&huge).expect("ser huge");
+    let huge_escaped_json = format!(r#""a\n{}""#, "b".repeat(5_000));
+
+    assert_de_err::<MappedBytes>(&huge_json, "mapped-str-overflow:9");
+    assert_de_err::<MappedBytes>(&huge_escaped_json, "mapped-str-overflow:9");
+    let mapped_escaped_ok: MappedBytes =
+        serde_json::from_str(r#""a\nb""#).expect("escaped in-cap witness ok");
+    assert_eq!(mapped_escaped_ok.as_inner(), "a\nb");
+    let mapped_owned_ok = MappedBytes::deserialize(serde::de::value::StringDeserializer::<
+        serde::de::value::Error,
+    >::new("ok".to_string()))
+    .expect("visit_string witness in-cap ok");
+    assert_eq!(mapped_owned_ok.as_inner(), "ok");
+    let mapped_owned_over = MappedBytes::deserialize(serde::de::value::StringDeserializer::<
+        serde::de::value::Error,
+    >::new(huge))
+    .expect_err("visit_string witness must truncate to 9 bytes");
+    assert_eq!(mapped_owned_over.to_string(), "mapped-str-overflow:9");
+    assert_de_err::<MappedBytes>("42", "expected a string");
+
+    assert_de_err::<MappedChars>(r#""abcde""#, "mapped-str-overflow:5");
+    assert_de_err::<MappedChars>(&huge_json, "mapped-str-overflow:17");
+
+    let or_bytes_err = serde_json::from_str::<OrBytes>(&huge_json).expect_err("Or LenBytes");
+    assert!(
+        or_bytes_err
+            .to_string()
+            .contains("byte length 9 not in admissible range"),
+        "unexpected error: {or_bytes_err}",
+    );
+    let or_borrowed_escaped_err =
+        serde_json::from_str::<Refined<&str, Or<LenBytes<0, 4>, LenBytes<0, 8>>>>(r#""a\nb""#)
+            .expect_err("borrowed &str witness on escaped string must fail carrier decode");
+    assert!(
+        or_borrowed_escaped_err
+            .to_string()
+            .contains("expected a borrowed string"),
+        "unexpected error: {or_borrowed_escaped_err}",
+    );
+
+    let mixed_ok: OrMixed = serde_json::from_str(r#""😀😀""#).expect("8 bytes, 2 chars ok");
+    assert_eq!(mixed_ok.as_inner(), "😀😀");
+    let mixed_over = serde_json::from_str::<OrMixed>(r#""😀😀😀😀😀""#)
+        .expect_err("20 bytes, 5 chars must fail both branches");
+    assert!(
+        mixed_over
+            .to_string()
+            .contains("character count 5 not in admissible range"),
+        "unexpected error: {mixed_over}",
+    );
+
+    #[cfg(feature = "hex")]
+    {
+        struct HexLower8Mapper;
+        impl VerifiedErrorMapper<String, HexFixedLower<8>> for HexLower8Mapper {
+            type Error = MappedStrOverflowErr;
+            fn map_error(rejected: Rejected<String, HexFixedLower<8>>) -> Self::Error {
+                MappedStrOverflowErr(string_error_observed_len(rejected.into_err()))
+            }
+        }
+        struct HexAny8Mapper;
+        impl VerifiedErrorMapper<String, HexFixedAny<8>> for HexAny8Mapper {
+            type Error = MappedStrOverflowErr;
+            fn map_error(rejected: Rejected<String, HexFixedAny<8>>) -> Self::Error {
+                MappedStrOverflowErr(string_error_observed_len(rejected.into_err()))
+            }
+        }
+
+        assert_de_err::<Refined<String, MapErr<HexFixedLower<8>, HexLower8Mapper>>>(
+            &huge_json,
+            "mapped-str-overflow:9",
+        );
+        assert_de_err::<Refined<String, MapErr<HexFixedAny<8>, HexAny8Mapper>>>(
+            &huge_json,
+            "mapped-str-overflow:9",
+        );
+    }
 }

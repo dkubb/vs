@@ -509,6 +509,15 @@ mod or_unreachable_serde {
             err.to_string()
                 .contains("expected 40 or 64 lowercase hex characters")
         );
+
+        let huge_hex = format!(r#""{}""#, "a".repeat(10_000));
+        let err_huge = serde_json::from_str::<ObjectId>(&huge_hex).unwrap_err();
+        assert!(
+            err_huge
+                .to_string()
+                .contains("expected 40 or 64 lowercase hex characters"),
+            "oversized ObjectId must preserve mapped error via bounded StrBytes witness: {err_huge}",
+        );
     }
 }
 
@@ -955,4 +964,92 @@ fn http_url_combinators_enforce_pre_parse_cap_through_public_facade() {
     assert_eq!(ok.as_inner().as_str(), "https://example.com/ok");
     let mapped_bad = serde_json::from_str::<MappedUrl>(r#""ftp://example.com/""#).unwrap_err();
     assert!(mapped_bad.to_string().contains("facade url rejected"));
+}
+
+#[test]
+fn string_rules_enforce_pre_allocation_str_bytes_caps_through_public_facade() {
+    use vs::boundary::serde::{DeserializeRule, StreamingCap};
+    use vs::kernel::laws::Rejected;
+    use vs::primitive::StringError;
+    use vs::{MapErr, VerifiedErrorMapper};
+
+    static STR_FILTER_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    struct FacadeStrCheck;
+    impl Check<String> for FacadeStrCheck {
+        type Error = StringError;
+
+        fn check(v: &String) -> Result<(), StringError> {
+            STR_FILTER_CALLS.fetch_add(1, Ordering::Relaxed);
+            if v.starts_with('a') {
+                Ok(())
+            } else {
+                Err(StringError::BadFirstChar)
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct FacadeStrErr;
+    impl Model for FacadeStrErr {
+        type M = Self;
+    }
+    impl Display for FacadeStrErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("facade string rejected")
+        }
+    }
+
+    struct FacadeStrMapper;
+    impl VerifiedErrorMapper<String, LenBytes<0, 32>> for FacadeStrMapper {
+        type Error = FacadeStrErr;
+
+        fn map_error(rejected: Rejected<String, LenBytes<0, 32>>) -> FacadeStrErr {
+            let _err = rejected.into_err();
+            FacadeStrErr
+        }
+    }
+
+    type TrailingLenBytes = Refined<String, And<Filter<FacadeStrCheck>, LenBytes<0, 32>>>;
+    type OrLenBytes = Refined<String, Or<LenBytes<0, 16>, LenBytes<0, 32>>>;
+    type MappedLenBytes = Refined<String, MapErr<LenBytes<0, 32>, FacadeStrMapper>>;
+
+    assert_eq!(
+        <LenBytes<0, 32> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(32)),
+    );
+    assert_eq!(
+        <LenChars<0, 16> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(64)),
+    );
+
+    let huge = format!(r#""!{}""#, "x".repeat(10_000));
+
+    STR_FILTER_CALLS.store(0, Ordering::Relaxed);
+    let err = serde_json::from_str::<TrailingLenBytes>(&huge).unwrap_err();
+    assert_eq!(STR_FILTER_CALLS.load(Ordering::Relaxed), 0);
+    assert!(
+        err.to_string()
+            .contains("byte length 10001 not in admissible range"),
+        "unexpected error: {err}",
+    );
+
+    let or_err = serde_json::from_str::<OrLenBytes>(&huge).unwrap_err();
+    assert!(
+        or_err
+            .to_string()
+            .contains("byte length 33 not in admissible range"),
+        "unexpected error: {or_err}",
+    );
+
+    let mapped_err = serde_json::from_str::<MappedLenBytes>(&huge).unwrap_err();
+    assert!(
+        mapped_err.to_string().contains("facade string rejected"),
+        "unexpected error: {mapped_err}",
+    );
+
+    let utf8_ok: Refined<String, LenChars<1, 4>> = serde_json::from_str(r#""€€€€""#).unwrap();
+    assert_eq!(utf8_ok.as_inner(), "€€€€");
+    let borrowed_ok: Refined<&str, LenBytes<1, 8>> = serde_json::from_str(r#""borrowed""#).unwrap();
+    assert_eq!(*borrowed_ok.as_inner(), "borrowed");
 }

@@ -46,11 +46,13 @@ use crate::primitive::pure_engines::{
     max_map_wire_entries, saturating_inc_usize,
 };
 use crate::primitive::string::{
-    CharPredicate, EachChar, FirstChar, LenBytes, LenChars, NonEmpty, StrCarrier,
+    CharPredicate, EachChar, FirstChar, LenBytes, LenChars, LenGate, NonEmpty, StrCarrier,
+    StringError,
 };
 #[cfg(feature = "hex")]
-use crate::primitive::string::{HexFixedAny, HexFixedLower};
+use crate::primitive::string::{EvenHexLenGate, HexFixedAny, HexFixedLower};
 use crate::transform::{AsciiLowercase, AsciiUppercase, Trim};
+use crate::trusted_std::force_gate;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -73,7 +75,8 @@ pub enum StreamingCap {
     Seq(usize),
     /// Map distinct-key count cap (`LenEntries` / `LenEntries`-leading `AllMap`).
     Map(usize),
-    /// UTF-8 string byte-length cap (`HttpUrl`).
+    /// UTF-8 string byte-length cap (`LenBytes`, `LenChars`, `HexFixedLower`,
+    /// `HexFixedAny`, `HttpUrl`).
     StrBytes(usize),
 }
 
@@ -89,6 +92,10 @@ pub enum StreamingCap {
 ///   Layer 1's verified [`StreamingSeqBound`] and [`StreamingMapBound`] state
 ///   machines to enforce upper bounds while streaming from the wire and abort
 ///   immediately at `MAX + 1` (`VS-CORE-07`, `VS-TCB-02`).
+/// - Byte-bounded string rules ([`LenBytes`], [`LenChars`], `HexFixedLower`,
+///   `HexFixedAny`, and `HttpUrl`) enforce [`StreamingCap::StrBytes`] inside
+///   `visit_str` / `visit_borrowed_str` / `visit_string` before allocating an
+///   owned carrier or invoking downstream rules (`VS-CORE-07`, `VS-TCB-02`).
 /// - Sequential conjunctions ([`And`], [`All`], [`LiftErr`], [`AndLift`],
 ///   [`AllLift`], [`MapErr`], and `LenEntries`-leading [`AllMap`]) preserve
 ///   streaming `DoS` caps regardless of operand order whenever every preceding
@@ -104,7 +111,8 @@ pub enum StreamingCap {
 pub trait DeserializeRule<'de, T: StableModel>: Rule<T> {
     /// `true` when this rule enforces a wire-level streaming upper-bound cap
     /// during deserialization (`LenItems`, `LenEntries`, `LenEntries`-leading
-    /// `AllMap`, or a combinator/wrapper that can enforce one without crossing
+    /// `AllMap`, `LenBytes`, `LenChars`, `HexFixedLower`, `HexFixedAny`,
+    /// `HttpUrl`, or a combinator/wrapper that can enforce one without crossing
     /// a non-bound-preserving transformer; `VS-CORE-07`, `VS-TCB-02`).
     const HAS_STREAMING_CAP: bool = false;
 
@@ -135,7 +143,8 @@ pub trait DeserializeRule<'de, T: StableModel>: Rule<T> {
     /// rule rejection through `map_err` before rendering via
     /// `serde::de::Error::custom` (`ARC-L4-01`, `VS-CORE-06`, `VS-CORE-07`).
     ///
-    /// Streaming rules ([`LenItems`], [`LenEntries`], and `HttpUrl`)
+    /// Streaming rules ([`LenItems`], [`LenEntries`], [`LenBytes`],
+    /// [`LenChars`], `HexFixedLower`, `HexFixedAny`, and `HttpUrl`)
     /// and streaming-forwarding combinators ([`And`], [`All`], [`LiftErr`],
     /// [`AndLift`], [`AllLift`], [`MapErr`], [`Or`], [`Any`], and
     /// `LenEntries`-leading [`AllMap`]) override this hook so error-mapping
@@ -507,10 +516,292 @@ impl<'de, const N: usize> DeserializeRule<'de, usize> for IndexBelow<N> {
 
 // ─── Layer 1 string rules & transformers ─────────────────────────────────────
 
+enum StrCapOverflow {
+    ByteLen,
+    CharCount {
+        reported_actual: usize,
+    },
+    #[cfg(feature = "hex")]
+    HexLen,
+}
+
+impl StrCapOverflow {
+    #[inline]
+    const fn into_error(self, actual_bytes: usize) -> StringError {
+        match self {
+            Self::ByteLen => StringError::ByteLenOutOfRange {
+                actual: actual_bytes,
+            },
+            Self::CharCount { reported_actual } => StringError::CharCountOutOfRange {
+                actual: reported_actual,
+            },
+            #[cfg(feature = "hex")]
+            Self::HexLen => StringError::BadHexLength {
+                actual: actual_bytes,
+            },
+        }
+    }
+}
+
+#[inline]
+const fn max_utf8_bytes_for_chars(max_chars: usize) -> usize {
+    match max_chars.checked_mul(4) {
+        Some(bytes) => bytes,
+        None => usize::MAX,
+    }
+}
+
+#[inline]
+const fn overflow_str_prefix_len(value: &str, max_bytes: usize) -> usize {
+    value.ceil_char_boundary(saturating_inc_usize(max_bytes))
+}
+
+#[inline]
+const fn overflow_str_prefix(value: &str, max_bytes: usize) -> &str {
+    value.split_at(overflow_str_prefix_len(value, max_bytes)).0
+}
+
+struct StrByteCapVisitor<S, F, G, Out> {
+    max_bytes: usize,
+    overflow: StrCapOverflow,
+    map_err: F,
+    finish: G,
+    _marker: PhantomData<fn() -> (S, Out)>,
+}
+
+impl<'de, S, E, F, G, Out> StrByteCapVisitor<S, F, G, Out>
+where
+    S: StrCarrier + serde::Deserialize<'de>,
+    E: Display,
+    F: FnMut(StringError) -> E,
+    G: FnOnce(S) -> Result<Out, StringError>,
+{
+    #[inline]
+    fn accept_str<De, DeErr>(mut self, len: usize, de: De) -> Result<Out, DeErr>
+    where
+        De: serde::Deserializer<'de, Error = DeErr>,
+        DeErr: serde::de::Error,
+    {
+        if len > self.max_bytes {
+            let err = self.overflow.into_error(len);
+            return Err(DeErr::custom((self.map_err)(err)));
+        }
+        #[expect(
+            clippy::return_and_then,
+            reason = "no single monomorphization of S::deserialize(de) hits both Ok and Err; and_then preserves 100% single-monomorphization region coverage"
+        )]
+        S::deserialize(de)
+            .and_then(|raw| (self.finish)(raw).map_err(|err| DeErr::custom((self.map_err)(err))))
+    }
+}
+
+impl<'de, S, E, F, G, Out> serde::de::Visitor<'de> for StrByteCapVisitor<S, F, G, Out>
+where
+    S: StrCarrier + serde::Deserialize<'de>,
+    E: Display,
+    F: FnMut(StringError) -> E,
+    G: FnOnce(S) -> Result<Out, StringError>,
+{
+    type Value = Out;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a string")
+    }
+
+    fn visit_str<DeErr>(self, value: &str) -> Result<Self::Value, DeErr>
+    where
+        DeErr: serde::de::Error,
+    {
+        self.accept_str(
+            value.len(),
+            serde::de::value::StrDeserializer::<DeErr>::new(value),
+        )
+    }
+
+    fn visit_borrowed_str<DeErr>(self, value: &'de str) -> Result<Self::Value, DeErr>
+    where
+        DeErr: serde::de::Error,
+    {
+        self.accept_str(
+            value.len(),
+            serde::de::value::BorrowedStrDeserializer::<DeErr>::new(value),
+        )
+    }
+
+    fn visit_string<DeErr>(self, value: alloc::string::String) -> Result<Self::Value, DeErr>
+    where
+        DeErr: serde::de::Error,
+    {
+        self.accept_str(
+            value.len(),
+            serde::de::value::StringDeserializer::<DeErr>::new(value),
+        )
+    }
+}
+
+struct StrByteCapWitnessVisitor<S, F> {
+    max_bytes: usize,
+    on_overflow: F,
+    _marker: PhantomData<fn() -> S>,
+}
+
+impl<'de, S, E, F> StrByteCapWitnessVisitor<S, F>
+where
+    S: StrCarrier + serde::Deserialize<'de>,
+    E: Display,
+    F: FnOnce(S) -> Result<S, E>,
+{
+    #[inline]
+    fn finish_witness<De, DeErr>(self, overflowed: bool, de: De) -> Result<S, DeErr>
+    where
+        De: serde::Deserializer<'de, Error = DeErr>,
+        DeErr: serde::de::Error,
+    {
+        #[expect(
+            clippy::return_and_then,
+            reason = "no single monomorphization of S::deserialize(de) hits both Ok and Err; and_then preserves 100% single-monomorphization region coverage"
+        )]
+        S::deserialize(de).and_then(|raw| {
+            if overflowed {
+                (self.on_overflow)(raw).map_err(DeErr::custom)
+            } else {
+                Ok(raw)
+            }
+        })
+    }
+}
+
+impl<'de, S, E, F> serde::de::Visitor<'de> for StrByteCapWitnessVisitor<S, F>
+where
+    S: StrCarrier + serde::Deserialize<'de>,
+    E: Display,
+    F: FnOnce(S) -> Result<S, E>,
+{
+    type Value = S;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a string")
+    }
+
+    fn visit_str<DeErr>(self, value: &str) -> Result<Self::Value, DeErr>
+    where
+        DeErr: serde::de::Error,
+    {
+        let overflowed = value.len() > self.max_bytes;
+        let slice = if overflowed {
+            overflow_str_prefix(value, self.max_bytes)
+        } else {
+            value
+        };
+        self.finish_witness(
+            overflowed,
+            serde::de::value::StrDeserializer::<DeErr>::new(slice),
+        )
+    }
+
+    fn visit_borrowed_str<DeErr>(self, value: &'de str) -> Result<Self::Value, DeErr>
+    where
+        DeErr: serde::de::Error,
+    {
+        let overflowed = value.len() > self.max_bytes;
+        let slice = if overflowed {
+            overflow_str_prefix(value, self.max_bytes)
+        } else {
+            value
+        };
+        self.finish_witness(
+            overflowed,
+            serde::de::value::BorrowedStrDeserializer::<DeErr>::new(slice),
+        )
+    }
+
+    fn visit_string<DeErr>(self, mut value: alloc::string::String) -> Result<Self::Value, DeErr>
+    where
+        DeErr: serde::de::Error,
+    {
+        let overflowed = value.len() > self.max_bytes;
+        if overflowed {
+            let cut = overflow_str_prefix_len(&value, self.max_bytes);
+            value.truncate(cut);
+        }
+        self.finish_witness(
+            overflowed,
+            serde::de::value::StringDeserializer::<DeErr>::new(value),
+        )
+    }
+}
+
+#[inline]
+fn deserialize_capped_str_refined_with_err<'de, S, R, D, E, F>(
+    deserializer: D,
+    max_bytes: usize,
+    overflow: StrCapOverflow,
+    map_err: F,
+) -> Result<Refined<S, R>, D::Error>
+where
+    S: StrCarrier + serde::Deserialize<'de>,
+    R: Rule<S, Error = StringError>,
+    D: serde::Deserializer<'de>,
+    E: Display,
+    F: FnMut(StringError) -> E,
+{
+    deserializer.deserialize_str(StrByteCapVisitor::<S, F, _, _> {
+        max_bytes,
+        overflow,
+        map_err,
+        finish: Refined::<S, R>::try_new,
+        _marker: PhantomData,
+    })
+}
+
+#[inline]
+fn deserialize_capped_str_raw<'de, S, D, E, F>(
+    deserializer: D,
+    max_bytes: usize,
+    overflow: StrCapOverflow,
+    map_err: F,
+) -> Result<S, D::Error>
+where
+    S: StrCarrier + serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+    E: Display,
+    F: FnMut(StringError) -> E,
+{
+    deserializer.deserialize_str(StrByteCapVisitor::<S, F, _, _> {
+        max_bytes,
+        overflow,
+        map_err,
+        finish: Ok,
+        _marker: PhantomData,
+    })
+}
+
+#[inline]
+fn deserialize_capped_str_with_witness<'de, S, D, E, F>(
+    deserializer: D,
+    max_bytes: usize,
+    on_overflow: F,
+) -> Result<S, D::Error>
+where
+    S: StrCarrier + serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+    E: Display,
+    F: FnOnce(S) -> Result<S, E>,
+{
+    deserializer.deserialize_str(StrByteCapWitnessVisitor::<S, F> {
+        max_bytes,
+        on_overflow,
+        _marker: PhantomData,
+    })
+}
+
 impl<'de, S, const MIN: usize, const MAX: usize> DeserializeRule<'de, S> for LenChars<MIN, MAX>
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> =
+        Some(StreamingCap::StrBytes(max_utf8_bytes_for_chars(MAX)));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -518,7 +809,67 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        parse_then_refine(deserializer)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<S, Self>, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<LenGate<MIN, MAX>>();
+        deserialize_capped_str_refined_with_err::<S, Self, _, _, _>(
+            deserializer,
+            max_utf8_bytes_for_chars(MAX),
+            StrCapOverflow::CharCount {
+                reported_actual: saturating_inc_usize(MAX),
+            },
+            map_err,
+        )
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, E, F>(deserializer: D, map_err: F) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<LenGate<MIN, MAX>>();
+        deserialize_capped_str_raw(
+            deserializer,
+            max_utf8_bytes_for_chars(MAX),
+            StrCapOverflow::CharCount {
+                reported_actual: saturating_inc_usize(MAX),
+            },
+            map_err,
+        )
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(S) -> Result<S, E>,
+    {
+        force_gate::<LenGate<MIN, MAX>>();
+        deserialize_capped_str_with_witness(
+            deserializer,
+            max_utf8_bytes_for_chars(MAX),
+            on_overflow,
+        )
     }
 }
 
@@ -526,6 +877,8 @@ impl<'de, S, const MIN: usize, const MAX: usize> DeserializeRule<'de, S> for Len
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::StrBytes(MAX));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -533,7 +886,54 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        parse_then_refine(deserializer)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<S, Self>, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<LenGate<MIN, MAX>>();
+        deserialize_capped_str_refined_with_err::<S, Self, _, _, _>(
+            deserializer,
+            MAX,
+            StrCapOverflow::ByteLen,
+            map_err,
+        )
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, E, F>(deserializer: D, map_err: F) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<LenGate<MIN, MAX>>();
+        deserialize_capped_str_raw(deserializer, MAX, StrCapOverflow::ByteLen, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(S) -> Result<S, E>,
+    {
+        force_gate::<LenGate<MIN, MAX>>();
+        deserialize_capped_str_with_witness(deserializer, MAX, on_overflow)
     }
 }
 
@@ -589,6 +989,8 @@ impl<'de, S, const LEN: usize> DeserializeRule<'de, S> for HexFixedLower<LEN>
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::StrBytes(LEN));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -596,7 +998,54 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        parse_then_refine(deserializer)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<S, Self>, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<EvenHexLenGate<LEN>>();
+        deserialize_capped_str_refined_with_err::<S, Self, _, _, _>(
+            deserializer,
+            LEN,
+            StrCapOverflow::HexLen,
+            map_err,
+        )
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, E, F>(deserializer: D, map_err: F) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<EvenHexLenGate<LEN>>();
+        deserialize_capped_str_raw(deserializer, LEN, StrCapOverflow::HexLen, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(S) -> Result<S, E>,
+    {
+        force_gate::<EvenHexLenGate<LEN>>();
+        deserialize_capped_str_with_witness(deserializer, LEN, on_overflow)
     }
 }
 
@@ -605,6 +1054,8 @@ impl<'de, S, const LEN: usize> DeserializeRule<'de, S> for HexFixedAny<LEN>
 where
     S: StrCarrier + serde::Deserialize<'de>,
 {
+    const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::StrBytes(LEN));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -612,7 +1063,54 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        parse_then_refine(deserializer)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, E, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<S, Self>, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<EvenHexLenGate<LEN>>();
+        deserialize_capped_str_refined_with_err::<S, Self, _, _, _>(
+            deserializer,
+            LEN,
+            StrCapOverflow::HexLen,
+            map_err,
+        )
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, E, F>(deserializer: D, map_err: F) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnMut(Self::Error) -> E,
+    {
+        force_gate::<EvenHexLenGate<LEN>>();
+        deserialize_capped_str_raw(deserializer, LEN, StrCapOverflow::HexLen, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(S) -> Result<S, E>,
+    {
+        force_gate::<EvenHexLenGate<LEN>>();
+        deserialize_capped_str_with_witness(deserializer, LEN, on_overflow)
     }
 }
 
