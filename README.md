@@ -70,9 +70,14 @@ The `dkubb/vs` workspace ships three crates (`edition = "2024"`,
   literal and pattern helpers (`duration!`, `date!`, `float_range!`,
   `decimal!`, `define_pattern!`).
 
+`vs` is currently unreleased (`0.0.0`); depend on it directly from git:
+
 ```toml
 [dependencies]
-vs = "0.0"
+vs = { git = "https://github.com/dkubb/vs" }
+
+# Or opt into additive features as needed:
+# vs = { git = "https://github.com/dkubb/vs", features = ["serde", "literals"] }
 ```
 
 Default features are empty (`default = []`). `vs` is `#![no_std]` with
