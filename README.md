@@ -269,7 +269,7 @@ Choose based on how downstream code consumes collection elements:
 See [`SKILL.md`](SKILL.md) and [`docs/DESIGN.md`](docs/DESIGN.md) for the full
 decision guide.
 
-## Stratified 5-Layer Architecture and TCB
+## Stratified 5-Layer Architecture and Assurance
 
 `vs-core` enforces a strictly acyclic module stack checked by `verus_syn` AST
 hygiene on every `just verify` run:
@@ -283,35 +283,43 @@ hygiene on every `just verify` run:
   `Check`, `Filter`, sealed `PureFilter`/`Implies`, `Rejected`, `Refined`).
 - **Layer 1 (`primitive`, `transform`, `composition`, `implies`,
   `macros_core`)** — verified numeric, `IndexBelow`, string, transformer,
-  collection, `BTreeMap`, duration, network, path, core `ClosedSet`,
-  `NonNanCanonicalF64`, pure streaming/range engines, and `record_core!`, plus
-  **38** audited Layer 1 `Gate::VALID` (`#[verifier::external_body] const VALID`)
-  compile-time assertion sites whose `assert!` ↔ `gate_wf()` pairing is part of
-  the TCB and checked by compile-fail tests.
+  collection, `BTreeMap`, duration, network, `RelativePath`,
+  `NormalRelativePath`, core `ClosedSet`, `NonNanCanonicalF64`, pure streaming
+  and range engines (including monotone `O(MAX)` wire-entry caps on
+  `StreamingMapBound`), and `record_core!`, plus **38** audited Layer 1
+  `Gate::VALID` compile-time assertion sites.
 - **Layer 2 (`algebra`)** — self-hosted "vs-on-vs" `LenBound`, `CharRange`,
-  surrogate-aware `CharSet`, sealed regime-typed `Schema` with `Schema::Empty`
-  and Z3-proved `SchemaRule`, `ClosedSetError`, `TotalMap`, and `SizeProfile`.
+  surrogate-aware `CharSet`, sealed canonical `Schema` (with per-endpoint
+  reduced `DecimalBound`/`DecimalInterval`, `Schema::Empty`, and single audited
+  `uninterp` `spec_regex_denotes`), Z3-proved `SchemaRule`, `ClosedSetError`,
+  `TotalMap`, and `SizeProfile`.
 - **Layer 3 (`macros`, `vs-macros`)** — dual-target `refinement!`, `record!`,
   `closed_set!`, `deserialize_rule!`, `serialize_flat!`, and compile-time
-  literal proc-macros.
+  literal/pattern proc-macros.
 - **Layer 4 (`boundary`, TCB)** — quarantined external adapters (`serde`,
   `proptest`, `testing`, `float`, `url`, `pattern`, `date`, `datetime`,
-  `decimal`, `unicode`, including 15 Layer 4 `Gate::VALID` sites and external
-  `external_body`/`uninterp` bridges) with zero `Refined::from_proven` calls.
+  `decimal`, `unicode`, including `Schema::try_regex`, 15 Layer 4 `Gate::VALID`
+  sites, and external `external_body`/`uninterp` bridges) with zero
+  `Refined::from_proven` calls.
 - **Consumer-supplied contracts** — user-written `Rule`/`Check` implementations
   and `refinement!` `unreachable` error arms are outside `vs-core`'s proofs and
   remain unchecked under plain `rustc` unless verified with Verus.
 
-See [`docs/verification.md`](docs/verification.md) for the complete proved
-contracts, TCB inventory, non-goals audit (`VS-NG-01`..`VS-NG-07`), and CI gate
-evidence.
+Verification gates enforce **13/13** Verus profiles with **0** auto-chosen
+trigger notes, exact 1:1 `TCB_MANIFEST` (`135/135`) and `OPAQUE_SPEC_MANIFEST`
+(`11/11`) reconciliation, **100.00%** 4-axis execution coverage (regions,
+functions, lines, and branches), **53/53** negative-control `verify-gate`
+tests, plus opt-in Kani (`17/17` TCB harnesses), `cargo-mutants` /
+`cargo-verus-mutants`, and differential `cargo-fuzz` targets. See
+[`docs/verification.md`](docs/verification.md) for the complete proved
+contracts, TCB inventory, and non-goals audit (`VS-NG-01`..`VS-NG-07`).
 
 ## Documentation and Examples
 
 - [`docs/README.md`](docs/README.md) — index of authoritative specifications
   and live engineering references.
 - [`docs/verification.md`](docs/verification.md) — proved contracts, complete
-  TCB inventory, non-goals audit, and deferred milestones.
+  TCB & opaque-spec inventories, non-goals audit, and CI gate evidence.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — one-sitting narrative design overview.
 - [`SKILL.md`](SKILL.md) — practitioner and AI-agent guide covering every rule
   family, macro, pitfall, and pattern.
