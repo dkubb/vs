@@ -1282,3 +1282,33 @@ tasks:
   assignee: https://github.com/dkubb
   depends_on:
   - POL-04
+- id: ABL-01
+  title: Harden LenEntries duplicate-key wire DoS cap and HttpUrl combinator pre-parse DoS guard (AF-M1, AV2-M1)
+  description: Add Verus-verified monotone total wire-entry cap to StreamingMapBound and LenEntries visitors so repeated duplicate keys cannot bypass HAS_STREAMING_CAP (AF-M1); implement StreamingCap::StrBytes + deserialize_capped_raw/with_witness on HttpUrl so MapErr/And/All/LiftErr/Or/Any preserve the 2048-byte pre-parse DoS guard (AV2-M1); run independent sibling sweep across all DeserializeRule impls.
+  status: active
+  assignee: https://github.com/dkubb
+  depends_on:
+  - POL-05
+- id: ABL-02
+  title: Fix schema_denotes regex oracle, promote spec_regex_denotes to ledgered uninterp, and gate Schema::regex (DS-M3, AF-M2, AF-M3/M4)
+  description: Promote spec_regex_denotes to ledgered uninterp in TCB_MANIFEST + docs/verification.md and ban constant-body opaque closed spec stubs in scripts/verify (AF-M3/M4); evaluate SchemaView::Regex in boundary/testing.rs schema_denotes under feature=regex so prop_string_schema_cross_check/assert_string_boundary_matrix work cleanly on regex rules (DS-M3); restrict raw Schema::regex to pub(crate) and expose validated try_regex under feature=regex (AF-M2); run independent sibling sweep.
+  status: active
+  assignee: https://github.com/dkubb
+  depends_on:
+  - POL-05
+- id: ABL-03
+  title: Harden refinement! @check_residual_no_wildcard to recurse into delimited groups and @-bindings (AV2-L1)
+  description: Make @check_residual_no_wildcard in macros/refinement.rs descend recursively into parenthesized pattern groups and @-bindings so unreachable (_), unreachable (A | _), and unreachable x @ _ are rejected at compile time without breaking valid payload wildcards; pin with compile_fail doctests and run independent sibling sweep across all macro token filters.
+  status: active
+  assignee: https://github.com/dkubb
+  depends_on:
+  - POL-05
+- id: ABL-04
+  title: 'Run full integrated offline gates after ABL-01..ABL-03 and push verified main to Draft PR #1'
+  description: Sync docs/verification.md and docs/DESIGN.md Opaque prose, run all integrated offline gates (scripts/verify 13/13 with 0 trigger notes, just ci, just coverage 100.00% 4-axis, just verify-gate, just kani, fuzz check, cargo deny, zero latest tags), and push verified main to origin/dkubb/feat/vs-verus-redesign.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - ABL-01
+  - ABL-02
+  - ABL-03
