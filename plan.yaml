@@ -1329,7 +1329,7 @@ tasks:
 - id: ABL2-03
   title: Invert refinement! residual checker to fail-closed allowlist grammar closing struct/tuple-struct bypasses (F1)
   description: Invert @res_branch/@res_check_path polarity in macros/refinement.rs to an allowlist grammar that fails closed on unrecognized terminal shapes and rejects single-segment (Body { .. }, Body(..)) and module-root-qualified (crate::Body { .. }, self::Body(..), super::Body { .. }) irrefutable struct patterns, pinned with compile_fail doctests and independent sibling sweep.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - ABL-04
