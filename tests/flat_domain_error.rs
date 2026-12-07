@@ -50,10 +50,9 @@ fn flight_code_admits_valid_alphanumeric_input() {
     let code = FlightCode::try_new("BA2490".to_string()).unwrap();
     assert_eq!(code.as_inner(), "BA2490");
 
-    let inner: &String = code.as_ref();
-    assert_eq!(inner, "BA2490");
     let slice: &str = code.as_ref();
     assert_eq!(slice, "BA2490");
+    assert_eq!(code.as_ref().len(), 6);
     assert_eq!(code.to_string(), "BA2490");
 
     let via_str = FlightCode::try_from("BA2490").unwrap();

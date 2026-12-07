@@ -4,7 +4,8 @@
 //! Defines a nominal type `UserName` that wraps `Refined<String, NonEmpty>`.
 //! The macro generates a private tuple struct with a single public
 //! construction path (`UserName::try_new`), plus `as_inner`, `into_inner`,
-//! `as_refined`, `into_refined`, `from_refined`, `AsRef<String>`, and
+//! `as_refined`, `into_refined`, `from_refined`, `AsRef<str>` (suppressing the
+//! default `AsRef<String>` so `.as_ref()` resolves unambiguously), and
 //! `TryFrom<String>`.
 
 #![expect(
@@ -29,8 +30,8 @@ refinement! {
 fn user_name_admits_non_empty_and_supports_clone_and_conversions() {
     let name = UserName::try_new("Ada".to_string()).unwrap();
     assert_eq!(name.as_inner(), "Ada");
-    assert_eq!(<UserName as AsRef<String>>::as_ref(&name), "Ada");
-    assert_eq!(<UserName as AsRef<str>>::as_ref(&name), "Ada");
+    assert_eq!(name.as_ref(), "Ada");
+    assert_eq!(name.as_ref().len(), 3);
     assert_eq!(name.to_string(), "Ada");
 
     let cloned = name.clone();

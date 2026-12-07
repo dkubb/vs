@@ -435,7 +435,7 @@ macro_rules! refinement {
             norm = [$($norm)+],
             display = [false],
             try_from_str = [false],
-            as_ref_str = [false],
+            as_ref_targets = [],
             proptest = [true],
             verified = [],
             const_ctor = [none],
@@ -471,7 +471,7 @@ macro_rules! refinement {
             norm = [$($norm)+],
             display = [false],
             try_from_str = [false],
-            as_ref_str = [false],
+            as_ref_targets = [],
             proptest = [true],
             verified = [],
             const_ctor = [none],
@@ -648,7 +648,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -669,7 +669,7 @@ macro_rules! refinement {
             norm = $norm,
             display = [true],
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -693,7 +693,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -714,7 +714,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = [true],
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -725,7 +725,8 @@ macro_rules! refinement {
         }
     };
 
-    // `impl AsRef<str>;`
+    // `impl AsRef<Target>;` (suppresses the default `impl AsRef<$inner>` so
+    // unannotated `.as_ref()` resolves unambiguously, `DOG-04`).
     (
         @parse_clauses
         attrs = $attrs:tt,
@@ -738,14 +739,14 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = [$($as_ref:ty),*],
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
         weakens = $weakens:tt,
         try_weakens = $try_weakens:tt,
         error_spec = $error_spec:tt,
-        clauses = [impl AsRef<str> ; $($rest:tt)*],
+        clauses = [impl AsRef<$target:ty> ; $($rest:tt)*],
     ) => {
         $crate::refinement! {
             @parse_clauses
@@ -759,7 +760,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = [true],
+            as_ref_targets = [$($as_ref,)* $target],
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -784,7 +785,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -805,7 +806,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = [false],
             verified = $verified,
             const_ctor = $const_ctor,
@@ -829,7 +830,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = [$($prev_v:ident),*],
         const_ctor = $const_ctor:tt,
@@ -850,7 +851,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = [$($prev_v,)* $($vtrait),+],
             const_ctor = $const_ctor,
@@ -874,7 +875,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -895,7 +896,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = [auto],
@@ -919,7 +920,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -940,7 +941,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = [path($cpath)],
@@ -964,7 +965,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -985,7 +986,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -1009,7 +1010,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -1030,7 +1031,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -1054,7 +1055,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -1075,7 +1076,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -1099,7 +1100,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -1120,7 +1121,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -1144,7 +1145,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -1170,7 +1171,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -1194,7 +1195,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -1220,7 +1221,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -1244,7 +1245,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -1270,7 +1271,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -1294,7 +1295,7 @@ macro_rules! refinement {
         norm = [$($norm:tt)+],
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = $verified:tt,
         const_ctor = $const_ctor:tt,
@@ -1305,7 +1306,7 @@ macro_rules! refinement {
     ) => {
         $crate::refinement! {
             @parse_rule
-            ctx = ($attrs $vis $spec_vis $name $inner $inner_ident $raw [$($norm)+] $display $try_from_str $as_ref_str $proptest $verified $const_ctor $weakens $try_weakens $error_spec),
+            ctx = ($attrs $vis $spec_vis $name $inner $inner_ident $raw [$($norm)+] $display $try_from_str $as_ref_targets $proptest $verified $const_ctor $weakens $try_weakens $error_spec),
             toks = [$($norm)+],
             stack = [(done)],
         }
@@ -2143,7 +2144,7 @@ macro_rules! refinement {
             $norm:tt
             $display:tt
             $try_from_str:tt
-            $as_ref_str:tt
+            $as_ref_targets:tt
             $proptest:tt
             $verified:tt
             $const_ctor:tt
@@ -2237,7 +2238,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -2260,7 +2261,7 @@ macro_rules! refinement {
             $norm:tt
             $display:tt
             $try_from_str:tt
-            $as_ref_str:tt
+            $as_ref_targets:tt
             $proptest:tt
             $verified:tt
             $const_ctor:tt
@@ -2320,7 +2321,7 @@ macro_rules! refinement {
             norm = $norm,
             display = $display,
             try_from_str = $try_from_str,
-            as_ref_str = $as_ref_str,
+            as_ref_targets = $as_ref_targets,
             proptest = $proptest,
             verified = $verified,
             const_ctor = $const_ctor,
@@ -2367,7 +2368,7 @@ macro_rules! refinement {
         norm = $norm:tt,
         display = $display:tt,
         try_from_str = $try_from_str:tt,
-        as_ref_str = $as_ref_str:tt,
+        as_ref_targets = $as_ref_targets:tt,
         proptest = $proptest:tt,
         verified = [$($vtrait:ident),*],
         const_ctor = $const_ctor:tt,
@@ -2390,13 +2391,6 @@ macro_rules! refinement {
             }
 
             impl $crate::kernel::StableModel for $name {}
-
-            impl ::core::convert::AsRef<$inner> for $name {
-                #[inline]
-                fn as_ref(&self) -> &$inner {
-                    self.as_inner()
-                }
-            }
 
             impl $name {
                 /// Expose the carried invariant in Verus proof mode (`ARC-L3-01`).
@@ -2516,9 +2510,10 @@ macro_rules! refinement {
         }
 
         $crate::refinement! {
-            @emit_as_ref_str
+            @emit_as_ref
             name = [$name],
-            flag = $as_ref_str,
+            inner = [$inner],
+            targets = $as_ref_targets,
         }
 
         $crate::refinement! {
@@ -3083,15 +3078,26 @@ macro_rules! refinement {
     };
     (@emit_try_from_str name = [$name:ident], inner = [$inner:ty], error_ty = [$err:ty], flag = [false],) => {};
 
-    (@emit_as_ref_str name = [$name:ident], flag = [true],) => {
-        impl ::core::convert::AsRef<str> for $name {
-            #[inline]
-            fn as_ref(&self) -> &str {
-                ::core::convert::AsRef::<str>::as_ref(self.as_inner())
+    (@emit_as_ref name = [$name:ident], inner = [$inner:ty], targets = [],) => {
+        $crate::__vstd::prelude::verus! {
+            impl ::core::convert::AsRef<$inner> for $name {
+                #[inline]
+                fn as_ref(&self) -> &$inner {
+                    self.as_inner()
+                }
             }
         }
     };
-    (@emit_as_ref_str name = [$name:ident], flag = [false],) => {};
+    (@emit_as_ref name = [$name:ident], inner = [$inner:ty], targets = [$($target:ty),+],) => {
+        $(
+            impl ::core::convert::AsRef<$target> for $name {
+                #[inline]
+                fn as_ref(&self) -> &$target {
+                    ::core::convert::AsRef::<$target>::as_ref(self.as_inner())
+                }
+            }
+        )+
+    };
 
     (@emit_proptest name = [$name:ident], inner = [$inner:ty], rule = [$($rule:tt)+], flag = [true],) => {
         $crate::__vs_emit_proptest!(refinement $name, $inner, $($rule)+);

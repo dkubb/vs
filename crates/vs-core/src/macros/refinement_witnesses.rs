@@ -439,8 +439,8 @@ mod tests {
         let a = Slug::try_from("  abc123 \t").unwrap();
         let b = Slug::try_from(String::from("xyz9")).unwrap();
         assert_eq!(a.as_inner(), "abc123");
-        assert_eq!(AsRef::<String>::as_ref(&a), "abc123");
-        assert_eq!(AsRef::<str>::as_ref(&a), "abc123");
+        assert_eq!(a.as_ref(), "abc123");
+        assert_eq!(a.as_ref().len(), 6);
         assert_eq!(a.to_string(), "abc123");
 
         assert_eq!(a.verified_clone(), a);

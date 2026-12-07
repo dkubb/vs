@@ -2592,6 +2592,23 @@ mod tests {
             ProdState,
         );
     }
+
+    #[test]
+    fn explicit_as_ref_str_resolves_unambiguously_without_e0283() {
+        use l3_production::ProdFlightCode;
+
+        fn takes_as_ref(x: impl AsRef<str>) -> usize {
+            x.as_ref().len()
+        }
+
+        let code = ProdFlightCode::try_from("BA2490").expect("valid flight code");
+        let s: &str = code.as_ref();
+        assert_eq!(s, "BA2490");
+        assert_eq!(code.as_ref(), "BA2490");
+        assert_eq!(code.as_ref().len(), 6);
+        assert_eq!(takes_as_ref(&code), 6);
+        assert_eq!(takes_as_ref(code), 6);
+    }
 }
 
 /// Regression fixture verifying `vs::closed_set!` compiles and Verus-verifies
