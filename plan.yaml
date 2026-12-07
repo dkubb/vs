@@ -1292,7 +1292,7 @@ tasks:
 - id: ABL-02
   title: Fix schema_denotes regex oracle, promote spec_regex_denotes to ledgered uninterp, and gate Schema::regex (DS-M3, AF-M2, AF-M3/M4)
   description: Promote spec_regex_denotes to ledgered uninterp in TCB_MANIFEST + docs/verification.md and ban constant-body opaque closed spec stubs in scripts/verify (AF-M3/M4); evaluate SchemaView::Regex in boundary/testing.rs schema_denotes under feature=regex so prop_string_schema_cross_check/assert_string_boundary_matrix work cleanly on regex rules (DS-M3); restrict raw Schema::regex to pub(crate) and expose validated try_regex under feature=regex (AF-M2); run independent sibling sweep.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - POL-05
@@ -1306,7 +1306,7 @@ tasks:
 - id: ABL-04
   title: 'Run full integrated offline gates after ABL-01..ABL-03 and push verified main to Draft PR #1'
   description: Sync docs/verification.md and docs/DESIGN.md Opaque prose, run all integrated offline gates (scripts/verify 13/13 with 0 trigger notes, just ci, just coverage 100.00% 4-axis, just verify-gate, just kani, fuzz check, cargo deny, zero latest tags), and push verified main to origin/dkubb/feat/vs-verus-redesign.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - ABL-01
