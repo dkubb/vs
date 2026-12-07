@@ -1247,7 +1247,7 @@ tasks:
 - id: POL-02
   title: Add Or/Any max-disjunct streaming caps, fix MapErr overflow error mapping, and clarify Opaque Copy caveat (G1, G8, G2)
   description: 'Close Fable Pass 2 residuals G1 (stream Or/Any with the loosest finite disjunct cap and investigate AllItems inner streaming), G8 (preserve M::map_error on MapErr<LenItems> streaming overflow), and G2 (honestly document stable-Rust &Cell/&Atomic* caveat on impl<T: Copy> StableModel for Opaque<T>). Follow surface-hardening repro->fix->guard->sibling-sweep protocol.'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FAB-06
