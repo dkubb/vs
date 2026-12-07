@@ -28,7 +28,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
     sync::{
         Mutex,
@@ -38,11 +38,11 @@ use std::{
 };
 use support::{ScriptError, enter_repository, finish};
 use verus_syn::{
-    Attribute, ConstParam, Expr, ExprCall, ExprClosure, ExprField, ExprMethodCall, ExprStruct,
-    File, FnMode, ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType, Ident, ImplItem,
-    ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, LitBool, Macro, Member, Meta, Pat,
-    Path as SynPath, Publish, Signature, Token, TraitItem, TraitItemConst, TraitItemFn,
-    TraitItemType, Type, TypeParamBound, UseTree,
+    Attribute, ConstParam, Expr, ExprCall, ExprClosure, ExprField, ExprLit, ExprMethodCall,
+    ExprStruct, File, FnMode, ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType,
+    Ident, ImplItem, ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, Lit, LitBool, Macro,
+    Member, Meta, Pat, Path as SynPath, Publish, Signature, Token, TraitItem, TraitItemConst,
+    TraitItemFn, TraitItemType, Type, TypeParamBound, UseTree,
     buffer::{Cursor, TokenBuffer},
     parenthesized,
     parse::{Parse, ParseStream},
@@ -189,8 +189,9 @@ const FORBIDDEN_VERUS_ATTRS: &[&str] = &[
     "verus_verify",
 ];
 
-/// Identifiers forbidden unconditionally inside `macro_rules!` bodies and
-/// non-`verus!` macro argument token streams (`H1`).
+/// Identifiers forbidden unconditionally in strict macro contexts (`macro_rules!`
+/// bodies, `#[...]` / `#![...]` attribute groups, and all non-allowlisted macro
+/// invocations) (`H1`, `G3`, `G9`).
 const FORBIDDEN_MACRO_IDENTS: &[&str] = &[
     "admit",
     "assume",
@@ -209,12 +210,51 @@ const FORBIDDEN_MACRO_IDENTS: &[&str] = &[
     "external_trait_extension",
     "external_trait_specification",
     "external_type_specification",
+    "include",
     "inline_air_stmt",
     "no_unwind",
     "no_unwind_when",
     "uninterp",
     "unsafe",
     "verus_builtin_macros",
+];
+
+/// Keywords and forbidden crate names banned everywhere inside any macro token
+/// stream, including allowlisted benign expression/formatting macros (`H1`, `G9`).
+const FORBIDDEN_ALWAYS_MACRO_IDENTS: &[&str] = &[
+    "assume_specification",
+    "uninterp",
+    "unsafe",
+    "verus_builtin_macros",
+];
+
+/// Known benign std/core/alloc expression, formatting, and assertion macros
+/// whose argument token streams may reference benign local variable names such
+/// as `external`, `coverage`, `axiom`, or `external_body` without triggering
+/// `FORBIDDEN_MACRO_IDENTS` false positives (`G9`). All other macro invocations
+/// (including user-defined `macro_rules!` wrappers) stay in strict token mode.
+const BENIGN_EXPR_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "format_args",
+    "matches",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
 ];
 
 /// Single audited file and function allowed to carry `coverage(off)`.
@@ -525,6 +565,26 @@ fn resolve_allow_missing_downstream(raw: Option<&str>) -> Result<bool, ScriptErr
     }
 }
 
+/// Format visible stderr warnings whenever a test-only verification override
+/// environment variable is active (`G5`).
+fn format_env_override_warnings(
+    allow_missing_downstream: bool,
+    min_bodies_override: Option<usize>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if allow_missing_downstream {
+        warnings.push(String::from(
+            "scripts/verify: WARNING: VS_VERIFY_ALLOW_MISSING_DOWNSTREAM=1 is set; downstream verification crate checks are relaxed",
+        ));
+    }
+    if let Some(floor) = min_bodies_override {
+        warnings.push(format!(
+            "scripts/verify: WARNING: VS_VERIFY_MIN_BODIES_OVERRIDE={floor} is set; per-profile minimum verified body floors are overridden"
+        ));
+    }
+    warnings
+}
+
 /// Read an optional UTF-8 environment variable, failing closed on invalid UTF-8.
 fn read_optional_env_utf8(name: &str) -> Result<Option<String>, ScriptError> {
     match env::var(name) {
@@ -626,6 +686,9 @@ fn verify() -> Result<(), ScriptError> {
     let min_bodies_override = resolve_min_bodies_override(
         read_optional_env_utf8("VS_VERIFY_MIN_BODIES_OVERRIDE")?.as_deref(),
     )?;
+    for warning in format_env_override_warnings(allow_missing_downstream, min_bodies_override) {
+        eprintln!("{warning}");
+    }
 
     // 1. Confirm `vs-core` and `tests/verus_downstream` exist and explicitly
     //    opt into Verus verification before launching any worker threads.
@@ -1155,12 +1218,17 @@ fn reconcile_tcb_ledger(
         ));
     }
 
-    for &(rel_path, kind, symbol) in manifest {
-        if !markdown_mentions_symbol(verification_md, rel_path, symbol) {
-            violations.push(format!(
-                "docs/verification.md: missing file-scoped TCB inventory mention for `{symbol}` ({rel_path}, {kind})"
-            ));
+    match slice_tcb_inventory_section(verification_md) {
+        Ok(section) => {
+            for &(rel_path, kind, symbol) in manifest {
+                if !section_mentions_symbol(section, rel_path, symbol) {
+                    violations.push(format!(
+                        "docs/verification.md: missing file-scoped TCB inventory mention for `{symbol}` ({rel_path}, {kind})"
+                    ));
+                }
+            }
         }
+        Err(err) => violations.push(err),
     }
 }
 
@@ -1266,9 +1334,44 @@ fn markdown_list_item_indent(line: &str) -> Option<usize> {
     None
 }
 
-/// Scope `markdown` to its level-2 TCB Inventory section when present.
-fn slice_tcb_inventory_section(markdown: &str) -> &str {
-    let mut in_fenced_code = false;
+/// Update CommonMark fenced code block state (` ``` ` / ` ~~~ ` with length
+/// >= 3). Returns `true` when `trimmed` is a fence opening or closing line.
+fn update_markdown_fence(trimmed: &str, active_fence: &mut Option<(u8, usize)>) -> bool {
+    let bytes = trimmed.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if first != b'`' && first != b'~' {
+        return false;
+    }
+    let count = bytes.iter().take_while(|&&b| b == first).count();
+    if count < 3 {
+        return false;
+    }
+    let rest = &trimmed[count..];
+    match *active_fence {
+        None => {
+            if first == b'`' && rest.contains('`') {
+                return false;
+            }
+            *active_fence = Some((first, count));
+            true
+        }
+        Some((open_char, open_len)) => {
+            if first == open_char && count >= open_len && rest.trim().is_empty() {
+                *active_fence = None;
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// Scope `markdown` to its level-2 TCB Inventory section (`## ... Trusted Computing Base ...`
+/// or `## ... TCB Inventory ...`), failing closed if the heading is missing (`G5`).
+fn slice_tcb_inventory_section(markdown: &str) -> Result<&str, String> {
+    let mut active_fence: Option<(u8, usize)> = None;
     let mut start_byte = None;
     let mut end_byte = markdown.len();
     let mut offset = 0;
@@ -1276,9 +1379,7 @@ fn slice_tcb_inventory_section(markdown: &str) -> &str {
     for segment in markdown.split_inclusive('\n') {
         let line = segment.trim_end_matches(['\r', '\n']);
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_fenced_code = !in_fenced_code;
-        } else if !in_fenced_code {
+        if !update_markdown_fence(trimmed, &mut active_fence) && active_fence.is_none() {
             if let Some(level) = markdown_heading_level(trimmed) {
                 if start_byte.is_none() {
                     if level == 2
@@ -1297,30 +1398,38 @@ fn slice_tcb_inventory_section(markdown: &str) -> &str {
     }
 
     match start_byte {
-        Some(start) => &markdown[start..end_byte],
-        None => markdown,
+        Some(start) => Ok(&markdown[start..end_byte]),
+        None => Err(String::from(
+            "docs/verification.md: missing required level-2 `## ... Trusted Computing Base ...` / `TCB Inventory` heading",
+        )),
     }
 }
 
 /// Check whether `markdown` documents `symbol` inside an inline backticked code
-/// span associated with its owning file `rel_path` (either on the same line /
-/// table row or within an enclosing list item or heading section owning
-/// `rel_path`).
+/// span associated with its owning file `rel_path` within its level-2 TCB
+/// Inventory section (failing closed if the heading is absent).
+#[cfg(test)]
 fn markdown_mentions_symbol(markdown: &str, rel_path: &str, symbol: &str) -> bool {
-    let normalized_rel = rel_path.replace('\\', "/");
-    let section = slice_tcb_inventory_section(markdown);
+    let Ok(section) = slice_tcb_inventory_section(markdown) else {
+        return false;
+    };
+    section_mentions_symbol(section, rel_path, symbol)
+}
 
-    let mut in_fenced_code = false;
+/// Check whether an already-sliced TCB Inventory `section` documents `symbol`
+/// inside an inline backticked code span associated with its owning file
+/// `rel_path` (either on the same line / table row or within an enclosing list
+/// item or heading section owning `rel_path`).
+fn section_mentions_symbol(section: &str, rel_path: &str, symbol: &str) -> bool {
+    let normalized_rel = rel_path.replace('\\', "/");
+
+    let mut active_fence: Option<(u8, usize)> = None;
     let mut heading_files: Vec<(usize, Vec<String>)> = Vec::new();
     let mut list_stack: Vec<(usize, Vec<String>)> = Vec::new();
 
     for line in section.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_fenced_code = !in_fenced_code;
-            continue;
-        }
-        if in_fenced_code {
+        if update_markdown_fence(trimmed, &mut active_fence) || active_fence.is_some() {
             continue;
         }
 
@@ -1403,7 +1512,10 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ScriptErro
         let path = entry.path();
         if path.is_dir() {
             collect_rs_files(&path, out)?;
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+        {
             out.push(path);
         }
     }
@@ -1519,6 +1631,12 @@ struct FileAuditor<'a> {
 }
 
 impl FileAuditor<'_> {
+    fn is_carrier_module(&self) -> bool {
+        self.is_vs_core_src
+            && (self.rel_path == "kernel/carrier.rs"
+                || self.rel_path.starts_with("kernel/carrier/"))
+    }
+
     fn push(&mut self, message: impl AsRef<str>) {
         self.violations
             .push(format!("{}: {}", self.rel_path, message.as_ref()));
@@ -1630,6 +1748,55 @@ impl FileAuditor<'_> {
         }
     }
 
+    fn check_path_attr_meta(&mut self, meta: &Meta) {
+        if is_cfg_attr_path(meta.path()) {
+            match parse_cfg_attr_metas(meta) {
+                Ok(nested) => {
+                    for nested_meta in &nested {
+                        self.check_path_attr_meta(nested_meta);
+                    }
+                }
+                Err(err) => {
+                    self.push(format!(
+                        "malformed `cfg_attr(...)` attribute (fail-closed): {err}"
+                    ));
+                }
+            }
+            return;
+        }
+        let segs: Vec<String> = meta
+            .path()
+            .segments
+            .iter()
+            .map(|seg| ident_name(&seg.ident))
+            .collect();
+        if segs.len() == 1 && segs[0] == "path" {
+            match meta {
+                Meta::NameValue(nv) => match &nv.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(lit_str),
+                        ..
+                    }) => {
+                        let raw_path = lit_str.value();
+                        if let Err(reason) = validate_mod_path_literal(&raw_path) {
+                            self.push(format!(
+                                "forbidden `#[path = {raw_path:?}]` attribute: {reason}"
+                            ));
+                        }
+                    }
+                    _ => {
+                        self.push("forbidden non-literal `#[path = ...]` attribute (fail-closed)");
+                    }
+                },
+                _ => {
+                    self.push(
+                        "forbidden malformed `#[path]` attribute (expected `#[path = \"...\"]` ending in `.rs`)",
+                    );
+                }
+            }
+        }
+    }
+
     fn check_meta_syntax_aliases(&mut self, meta: &Meta) {
         if is_cfg_attr_path(meta.path()) {
             match parse_cfg_attr_metas(meta) {
@@ -1652,6 +1819,10 @@ impl FileAuditor<'_> {
             .iter()
             .map(|seg| ident_name(&seg.ident))
             .collect();
+        if segs.len() == 1 && segs[0] == "path" {
+            self.check_path_attr_meta(meta);
+            return;
+        }
         if segs.last().is_some_and(|seg| seg == "verifier") {
             if matches!(meta, Meta::List(_)) {
                 self.push(
@@ -1731,8 +1902,23 @@ impl FileAuditor<'_> {
             .iter()
             .any(|seg| matches!(seg.as_str(), "vstd" | "__vstd" | "verus_builtin"));
         if !under_verus {
+            if full_path.last().is_some_and(|leaf| leaf == "include")
+                && full_path
+                    .iter()
+                    .any(|seg| matches!(seg.as_str(), "core" | "std"))
+            {
+                self.push(format!(
+                    "forbidden `include!` macro import `{}`",
+                    full_path.join("::")
+                ));
+                return;
+            }
             if let Some((orig, alias)) = renamed_from_to {
-                if orig == "verus" {
+                if orig == "include" {
+                    self.push(format!(
+                        "forbidden renaming of `include!` macro import (`{orig} as {alias}`)"
+                    ));
+                } else if orig == "verus" {
                     self.push(format!(
                         "forbidden renaming of `verus` macro import (`{orig} as {alias}`)"
                     ));
@@ -1831,6 +2017,11 @@ impl FileAuditor<'_> {
                 if self.is_boundary && seg == "from_proven" {
                     self.push("forbidden `from_proven` import in Layer 4 boundary module");
                 }
+                if seg == "Refined" {
+                    self.push(format!(
+                        "forbidden renaming of `Refined` import (`{seg} as {alias}`)"
+                    ));
+                }
                 let mut full = prefix.to_vec();
                 full.push(seg.clone());
                 self.check_resolved_layer_segments(&full, "import");
@@ -1875,66 +2066,196 @@ impl FileAuditor<'_> {
     }
 
     /// Recursively audit the token stream of a `macro_rules!` definition or
-    /// non-`verus!` macro invocation (`H1`), normalizing raw `r#` identifiers
-    /// and descending into every delimited group (`(...)`, `[...]`, `{...}`).
-    fn scan_macro_cursor(
-        &mut self,
-        mut cursor: Cursor<'_>,
-        in_macro_rules: bool,
-        in_nested_verus: bool,
-    ) {
+    /// non-`verus!` macro invocation (`H1`, `G3`, `G4`, `G9`), normalizing raw
+    /// `r#` identifiers and descending into every delimited group (`(...)`,
+    /// `[...]`, `{...}`).
+    fn scan_macro_cursor(&mut self, mut cursor: Cursor<'_>, ctx: MacroScanCtx) {
+        let mut prev_was_path_sep = false;
+        let mut prev_was_return_or_impl_ctx = false;
+        let mut prev_was_let = false;
+
         while !cursor.eof() {
-            if in_macro_rules
-                && !in_nested_verus
-                && self.is_vs_core_src
-                && matches!(self.rel_path, "macros/refinement.rs" | "macros_core.rs")
-            {
-                if let Some(after_hash) = cursor_strip_punct(cursor, '#') {
-                    if let Some(("Bracket", attr_inner, rest)) = cursor_group_delim_name(after_hash)
+            if let Some(after_hash) = cursor_strip_punct(cursor, '#') {
+                let (is_inner_attr, after_bang) =
+                    if let Some(after_exclam) = cursor_strip_punct(after_hash, '!') {
+                        (true, after_exclam)
+                    } else {
+                        (false, after_hash)
+                    };
+                if let Some(("Bracket", attr_inner, rest)) = cursor_group_delim_name(after_bang) {
+                    if !is_inner_attr
+                        && ctx.in_macro_rules
+                        && !ctx.in_nested_verus
+                        && self.is_vs_core_src
+                        && matches!(self.rel_path, "macros/refinement.rs" | "macros_core.rs")
+                        && is_bare_crate_verus_verify_attr(attr_inner)
                     {
-                        if is_bare_crate_verus_verify_attr(attr_inner) {
-                            cursor = rest;
-                            continue;
+                        prev_was_path_sep = false;
+                        prev_was_return_or_impl_ctx = false;
+                        prev_was_let = false;
+                        cursor = rest;
+                        continue;
+                    }
+                    match verus_syn::parse2::<Meta>(attr_inner.token_stream()) {
+                        Ok(meta) => self.check_path_attr_meta(&meta),
+                        Err(_) => {
+                            if cursor_attr_mentions_mod_path(attr_inner) {
+                                self.push(
+                                    "forbidden dynamic or unparseable `#[path ...]` attribute inside macro token stream",
+                                );
+                            }
                         }
                     }
+                    self.scan_macro_cursor(
+                        attr_inner,
+                        MacroScanCtx {
+                            in_attr: true,
+                            in_paren_callee: false,
+                            ..ctx
+                        },
+                    );
+                    prev_was_path_sep = false;
+                    prev_was_return_or_impl_ctx = false;
+                    prev_was_let = false;
+                    cursor = rest;
+                    continue;
                 }
+            }
+
+            if let Some(after_sep) = cursor_strip_path_sep(cursor) {
+                prev_was_path_sep = true;
+                prev_was_return_or_impl_ctx = false;
+                prev_was_let = false;
+                cursor = after_sep;
+                continue;
+            }
+
+            if let Some(after_arrow) = cursor_strip_arrow(cursor) {
+                prev_was_path_sep = false;
+                prev_was_return_or_impl_ctx = true;
+                prev_was_let = false;
+                cursor = after_arrow;
+                continue;
             }
 
             if let Some((ident, next)) = cursor.ident() {
                 let name = ident_name(&ident);
+                let strict = ctx.in_macro_rules || ctx.in_attr || !ctx.allow_benign_expr_idents;
+                let followed_by_paren = cursor_group_delim_name(next)
+                    .is_some_and(|(kind, _, _)| kind == "Parenthesis");
+                let followed_by_path_sep = cursor_strip_path_sep(next).is_some();
+                let followed_by_bang = cursor_strip_punct(next, '!').is_some();
+                let followed_by_single_eq = cursor_strip_punct(next, '=')
+                    .is_some_and(|after_eq| cursor_strip_punct(after_eq, '=').is_none());
 
-                if FORBIDDEN_MACRO_IDENTS.contains(&name.as_str()) {
+                if FORBIDDEN_ALWAYS_MACRO_IDENTS.contains(&name.as_str())
+                    || (strict && FORBIDDEN_MACRO_IDENTS.contains(&name.as_str()))
+                {
                     self.push(format!(
                         "forbidden identifier `{name}` inside macro token stream"
                     ));
-                } else if name != "proof" && FORBIDDEN_VERUS_MACROS.contains(&name.as_str()) {
+                } else if FORBIDDEN_CALLS.contains(&name.as_str())
+                    && (ctx.in_brace_block
+                        || ctx.in_paren_callee
+                        || prev_was_path_sep
+                        || followed_by_paren
+                        || followed_by_path_sep
+                        || followed_by_bang)
+                {
+                    self.push(format!(
+                        "forbidden identifier `{name}` inside macro token stream"
+                    ));
+                } else if name == "axiom"
+                    && next
+                        .ident()
+                        .is_some_and(|(kw, _)| ident_eq(&kw, "proof") || ident_eq(&kw, "fn"))
+                {
+                    self.push("forbidden identifier `axiom` inside macro token stream");
+                } else if name == "proof" && followed_by_bang {
+                    self.push("forbidden alternate Verus macro `proof!` inside macro token stream");
+                } else if name != "proof"
+                    && FORBIDDEN_VERUS_MACROS.contains(&name.as_str())
+                    && (strict || followed_by_bang || prev_was_path_sep)
+                {
                     self.push(format!(
                         "forbidden alternate Verus macro identifier `{name}` inside macro token stream"
                     ));
-                } else if FORBIDDEN_VERUS_ATTRS.contains(&name.as_str()) {
+                } else if FORBIDDEN_VERUS_ATTRS.contains(&name.as_str())
+                    && (strict || prev_was_path_sep)
+                {
                     self.push(format!(
                         "forbidden alternate Verus attribute identifier `{name}` inside macro token stream"
                     ));
-                } else if name == "proof" && cursor_strip_punct(next, '!').is_some() {
-                    self.push("forbidden alternate Verus macro `proof!` inside macro token stream");
                 }
 
-                if name == "Refined"
-                    && cursor_group_delim_name(next).is_some_and(|(kind, _, _)| kind == "Brace")
+                if name == "include" && followed_by_bang {
+                    self.push("forbidden `include!` macro inside macro token stream");
+                } else if name == "include"
+                    && next
+                        .ident()
+                        .is_some_and(|(kw, _)| ident_eq(&kw, "as"))
                 {
                     self.push(
-                        "forbidden `Refined { ... }` struct literal inside macro token stream",
+                        "forbidden renaming of `include!` macro (`include as ...`) inside macro token stream",
                     );
-                } else if name == "Self"
-                    && self.inside_refined_impl
-                    && !self.inside_verus
-                    && !in_nested_verus
-                    && !self.inside_cfg_test
-                    && cursor_group_delim_name(next).is_some_and(|(kind, _, _)| kind == "Brace")
+                } else if matches!(name.as_str(), "core" | "std")
+                    && cursor_strip_path_sep(next).is_some_and(|after_sep| {
+                        after_sep
+                            .ident()
+                            .is_some_and(|(seg, _)| ident_eq(&seg, "include"))
+                    })
+                {
+                    self.push(format!(
+                        "forbidden `{name}::include!` reference inside macro token stream"
+                    ));
+                }
+
+                if strict && !ctx.in_attr && !prev_was_let && name == "path" && followed_by_single_eq
                 {
                     self.push(
-                        "forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+                        "forbidden `#[path = ...]` attribute argument inside macro token stream",
                     );
+                }
+
+                if name == "Refined" {
+                    let after_ty = cursor_after_optional_turbofish(next);
+                    if cursor_group_delim_name(after_ty)
+                        .is_some_and(|(kind, _, _)| kind == "Brace")
+                    {
+                        self.push(
+                            "forbidden `Refined { ... }` struct literal inside macro token stream",
+                        );
+                    }
+                    if next
+                        .ident()
+                        .is_some_and(|(kw, _)| ident_eq(&kw, "as"))
+                    {
+                        self.push(
+                            "forbidden renaming of `Refined` (`Refined as ...`) inside macro token stream",
+                        );
+                    }
+                } else if name == "Self" {
+                    let after_ty = cursor_after_optional_turbofish(next);
+                    if let Some(("Brace", brace_inner, _)) = cursor_group_delim_name(after_ty) {
+                        let explicit_inner_field =
+                            cursor_brace_has_struct_field(brace_inner, "inner", true);
+                        let any_inner_field = explicit_inner_field
+                            || cursor_brace_has_struct_field(brace_inner, "inner", false);
+                        let forbidden_in_refined_impl = self.inside_refined_impl
+                            && !self.inside_verus
+                            && !ctx.in_nested_verus
+                            && !self.inside_cfg_test
+                            && (!prev_was_return_or_impl_ctx
+                                || cursor_brace_looks_like_struct_literal(brace_inner));
+                        if explicit_inner_field
+                            || forbidden_in_refined_impl
+                            || (!prev_was_return_or_impl_ctx && any_inner_field)
+                        {
+                            self.push(
+                                "forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+                            );
+                        }
+                    }
                 }
 
                 if name == "from_proven" {
@@ -1944,9 +2265,9 @@ impl FileAuditor<'_> {
                         );
                     } else if !self.is_vs_core_src {
                         self.push("forbidden `from_proven` inside macro outside `vs-core`");
-                    } else if self.rel_path != "kernel/carrier.rs"
+                    } else if !self.is_carrier_module()
                         && !self.inside_verus
-                        && !in_nested_verus
+                        && !ctx.in_nested_verus
                         && !self.inside_cfg_test
                     {
                         self.push(
@@ -1967,12 +2288,15 @@ impl FileAuditor<'_> {
                     ));
                 }
 
-                if matches!(
+                if (matches!(
                     name.as_str(),
-                    "vstd" | "__vstd" | "verus_builtin" | "verus" | "prelude"
-                ) && next
-                    .ident()
-                    .is_some_and(|(kw, _)| ident_eq(&kw, "as"))
+                    "vstd" | "__vstd" | "verus_builtin" | "verus" | "prelude" | "proof"
+                ) || FORBIDDEN_VERUS_MACROS.contains(&name.as_str())
+                    || FORBIDDEN_VERUS_ATTRS.contains(&name.as_str())
+                    || FORBIDDEN_CALLS.contains(&name.as_str()))
+                    && next
+                        .ident()
+                        .is_some_and(|(kw, _)| ident_eq(&kw, "as"))
                 {
                     self.push(format!(
                         "forbidden renaming of Verus identifier `{name}` (`{name} as ...`) inside macro token stream"
@@ -1989,9 +2313,14 @@ impl FileAuditor<'_> {
                                 {
                                     self.scan_macro_cursor(
                                         allow_inner,
-                                        in_macro_rules,
-                                        in_nested_verus,
+                                        MacroScanCtx {
+                                            in_paren_callee: false,
+                                            ..ctx
+                                        },
                                     );
+                                    prev_was_path_sep = false;
+                                    prev_was_return_or_impl_ctx = false;
+                                    prev_was_let = false;
                                     cursor = after_allow;
                                     continue;
                                 }
@@ -2004,7 +2333,7 @@ impl FileAuditor<'_> {
                                 "forbidden dynamic `verifier::...` directive inside macro token stream (only `verifier::allow(...)` is permitted)",
                             );
                         }
-                    } else {
+                    } else if strict {
                         self.push(
                             "forbidden non-canonical `verifier` directive inside macro token stream (only `verifier::allow(...)` is permitted)",
                         );
@@ -2012,43 +2341,84 @@ impl FileAuditor<'_> {
                 }
 
                 if name == "verus" {
-                    if cursor_strip_path_sep(next).is_some() {
+                    if followed_by_path_sep {
                         self.push(
                             "forbidden `verus::...` tool attribute/path inside macro token stream",
                         );
                     } else if let Some(after_bang) = cursor_strip_punct(next, '!') {
                         if let Some((_, inner, rest)) = cursor_group_delim_name(after_bang) {
-                            self.scan_macro_cursor(inner, in_macro_rules, true);
-                            if !cursor_contains_dollar(inner) {
-                                if let Ok(inner_file) =
-                                    verus_syn::parse2::<File>(inner.token_stream())
-                                {
-                                    let prev_verus = self.inside_verus;
-                                    let prev_tcb = self.is_tcb;
-                                    self.inside_verus = true;
-                                    self.is_tcb = false;
-                                    self.visit_file(&inner_file);
-                                    self.is_tcb = prev_tcb;
-                                    self.inside_verus = prev_verus;
+                            self.scan_macro_cursor(
+                                inner,
+                                MacroScanCtx {
+                                    in_nested_verus: true,
+                                    in_paren_callee: false,
+                                    ..ctx
+                                },
+                            );
+                            if !cursor_contains_dollar(inner) && !cursor_contains_quote_interp(inner) {
+                                match verus_syn::parse2::<File>(inner.token_stream()) {
+                                    Ok(inner_file) => {
+                                        let prev_verus = self.inside_verus;
+                                        let prev_tcb = self.is_tcb;
+                                        self.inside_verus = true;
+                                        self.is_tcb = false;
+                                        self.visit_file(&inner_file);
+                                        self.is_tcb = prev_tcb;
+                                        self.inside_verus = prev_verus;
+                                    }
+                                    Err(err) => {
+                                        self.push(format!(
+                                            "failed to parse nested `verus!` block inside macro token stream: {err}"
+                                        ));
+                                    }
                                 }
                             }
+                            prev_was_path_sep = false;
+                            prev_was_return_or_impl_ctx = false;
+                            prev_was_let = false;
                             cursor = rest;
                             continue;
                         }
                     }
                 }
 
+                prev_was_path_sep = false;
+                prev_was_return_or_impl_ctx = matches!(name.as_str(), "impl" | "for");
+                prev_was_let = name == "let";
                 cursor = next;
                 continue;
             }
 
-            if let Some((_, inner, rest)) = cursor_group_delim_name(cursor) {
-                self.scan_macro_cursor(inner, in_macro_rules, in_nested_verus);
+            if let Some((kind, inner, rest)) = cursor_group_delim_name(cursor) {
+                let child_ctx = match kind {
+                    "Brace" => MacroScanCtx {
+                        in_brace_block: true,
+                        in_paren_callee: false,
+                        ..ctx
+                    },
+                    "Parenthesis" => MacroScanCtx {
+                        in_paren_callee: ctx.in_paren_callee
+                            || cursor_group_delim_name(rest)
+                                .is_some_and(|(next_kind, _, _)| next_kind == "Parenthesis"),
+                        ..ctx
+                    },
+                    _ => MacroScanCtx {
+                        in_paren_callee: false,
+                        ..ctx
+                    },
+                };
+                self.scan_macro_cursor(inner, child_ctx);
+                prev_was_path_sep = false;
+                prev_was_return_or_impl_ctx = false;
+                prev_was_let = false;
                 cursor = rest;
                 continue;
             }
 
             if let Some((_, rest)) = cursor.token_tree() {
+                prev_was_path_sep = false;
+                prev_was_return_or_impl_ctx = false;
+                prev_was_let = false;
                 cursor = rest;
             } else {
                 break;
@@ -2093,6 +2463,14 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             self.inside_verus = prev_verus;
             return;
         }
+        if mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| ident_eq(&seg.ident, "include"))
+        {
+            self.push("forbidden `include!` macro (may pull unaudited non-`.rs` source)");
+        }
         if let Some(reason) = forbidden_verus_macro_reason(&mac.path) {
             self.push(reason);
         }
@@ -2101,8 +2479,19 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             .segments
             .last()
             .is_some_and(|seg| ident_eq(&seg.ident, "macro_rules"));
+        let allow_benign_expr_idents = !is_macro_rules && is_benign_expr_macro_path(&mac.path);
         let buffer = TokenBuffer::new2(mac.tokens.clone());
-        self.scan_macro_cursor(buffer.begin(), is_macro_rules, self.inside_verus);
+        self.scan_macro_cursor(
+            buffer.begin(),
+            MacroScanCtx {
+                in_macro_rules: is_macro_rules,
+                in_nested_verus: self.inside_verus,
+                in_attr: false,
+                in_brace_block: false,
+                in_paren_callee: false,
+                allow_benign_expr_idents,
+            },
+        );
         visit::visit_macro(self, mac);
     }
 
@@ -2224,6 +2613,14 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             Item::Type(item_type) => {
                 let sym = ident_name(&item_type.ident);
                 self.check_item_attrs(&item_type.attrs, false, &sym);
+                if self.is_carrier_module()
+                    && !self.inside_cfg_test
+                    && is_refined_type(&item_type.ty)
+                {
+                    self.push(format!(
+                        "forbidden type alias to `Refined` (`type {sym} = ...`) inside `kernel/carrier.rs`"
+                    ));
+                }
             }
             Item::Union(item_union) => {
                 let sym = ident_name(&item_union.ident);
@@ -2278,9 +2675,20 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 };
                 self.check_item_attrs(attrs, allow_gate_valid, &sym);
             }
-            ImplItem::Type(ImplItemType { attrs, ident, .. }) => {
+            ImplItem::Type(ImplItemType {
+                attrs, ident, ty, ..
+            }) => {
                 let sym = format!("{prefix}::{}", ident_name(ident));
                 self.check_item_attrs(attrs, false, &sym);
+                if self.is_carrier_module()
+                    && !self.inside_verus
+                    && !self.inside_cfg_test
+                    && (is_refined_type(ty) || is_self_type(ty))
+                {
+                    self.push(format!(
+                        "forbidden associated type alias to `Refined` (`type {sym} = ...`) inside `kernel/carrier.rs` outside `verus!`"
+                    ));
+                }
             }
             ImplItem::BroadcastGroup(item_group) => {
                 let sym = format!("{prefix}::{}", ident_name(&item_group.ident));
@@ -2424,10 +2832,11 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
             }
             Expr::Struct(ExprStruct { path, .. }) => {
                 if !self.inside_verus && !self.inside_cfg_test {
-                    let constructs_refined = path
-                        .segments
-                        .last()
-                        .is_some_and(|seg| ident_eq(&seg.ident, "Refined"))
+                    let constructs_refined = self.is_carrier_module()
+                        || path
+                            .segments
+                            .last()
+                            .is_some_and(|seg| ident_eq(&seg.ident, "Refined"))
                         || (self.inside_refined_impl
                             && path
                                 .segments
@@ -2471,11 +2880,35 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
     }
 
     fn visit_pat(&mut self, pat: &'ast Pat) {
-        if let Pat::Verbatim(tokens) = pat {
-            self.push(format!(
-                "forbidden unparsed `Pat::Verbatim` AST drop (fail-closed): `{}`",
-                verbatim_preview(tokens)
-            ));
+        match pat {
+            Pat::Struct(pat_struct) => {
+                if !self.inside_verus && !self.inside_cfg_test {
+                    let destructures_refined = self.is_carrier_module()
+                        || pat_struct
+                            .path
+                            .segments
+                            .last()
+                            .is_some_and(|seg| ident_eq(&seg.ident, "Refined"))
+                        || (self.inside_refined_impl
+                            && pat_struct
+                                .path
+                                .segments
+                                .last()
+                                .is_some_and(|seg| ident_eq(&seg.ident, "Self")));
+                    if destructures_refined {
+                        self.push(
+                            "forbidden `Refined { ... }` struct pattern destructuring outside `verus!`",
+                        );
+                    }
+                }
+            }
+            Pat::Verbatim(tokens) => {
+                self.push(format!(
+                    "forbidden unparsed `Pat::Verbatim` AST drop (fail-closed): `{}`",
+                    verbatim_preview(tokens)
+                ));
+            }
+            _ => {}
         }
         visit::visit_pat(self, pat);
     }
@@ -2767,8 +3200,33 @@ fn is_gate_trait_impl(item_impl: &ItemImpl) -> bool {
         .is_some_and(|seg| ident_eq(&seg.ident, "Gate"))
 }
 
+fn is_benign_expr_macro_path(path: &SynPath) -> bool {
+    let segs: Vec<String> = path
+        .segments
+        .iter()
+        .map(|seg| ident_name(&seg.ident))
+        .collect();
+    match segs.as_slice() {
+        [name] => BENIGN_EXPR_MACROS.contains(&name.as_str()),
+        [root, name] if matches!(root.as_str(), "core" | "std" | "alloc") => {
+            BENIGN_EXPR_MACROS.contains(&name.as_str())
+        }
+        _ => false,
+    }
+}
+
+fn peel_type_parens(mut ty: &verus_syn::Type) -> &verus_syn::Type {
+    loop {
+        match ty {
+            verus_syn::Type::Paren(paren) => ty = &paren.elem,
+            verus_syn::Type::Group(group) => ty = &group.elem,
+            _ => return ty,
+        }
+    }
+}
+
 fn is_refined_type(ty: &verus_syn::Type) -> bool {
-    if let verus_syn::Type::Path(type_path) = ty {
+    if let verus_syn::Type::Path(type_path) = peel_type_parens(ty) {
         return type_path
             .path
             .segments
@@ -2776,6 +3234,61 @@ fn is_refined_type(ty: &verus_syn::Type) -> bool {
             .is_some_and(|seg| ident_eq(&seg.ident, "Refined"));
     }
     false
+}
+
+fn is_self_type(ty: &verus_syn::Type) -> bool {
+    if let verus_syn::Type::Path(type_path) = peel_type_parens(ty) {
+        return type_path
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| ident_eq(&seg.ident, "Self"));
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
+struct MacroScanCtx {
+    in_macro_rules: bool,
+    in_nested_verus: bool,
+    in_attr: bool,
+    in_brace_block: bool,
+    in_paren_callee: bool,
+    allow_benign_expr_idents: bool,
+}
+
+/// Validate a `#[path = "..."]` module path literal so it cannot pull unaudited
+/// non-`.rs` files or escape the audited source tree (`G3`).
+fn validate_mod_path_literal(raw_path: &str) -> Result<(), String> {
+    if raw_path.is_empty() {
+        return Err(String::from("path must not be empty"));
+    }
+    if raw_path.starts_with('/')
+        || raw_path.starts_with('\\')
+        || raw_path.as_bytes().get(1) == Some(&b':')
+    {
+        return Err(String::from("absolute paths are forbidden"));
+    }
+    if raw_path
+        .split(['/', '\\'])
+        .any(|component| component == "..")
+        || Path::new(raw_path).components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(String::from(
+            "path must not traverse parent directories with `..` or root prefixes",
+        ));
+    }
+    if !raw_path.ends_with(".rs") {
+        return Err(String::from(
+            "path must end with `.rs` so it is audited by scripts/verify",
+        ));
+    }
+    Ok(())
 }
 
 fn cursor_strip_punct(cursor: Cursor<'_>, ch: char) -> Option<Cursor<'_>> {
@@ -2786,6 +3299,203 @@ fn cursor_strip_punct(cursor: Cursor<'_>, ch: char) -> Option<Cursor<'_>> {
 fn cursor_strip_path_sep(cursor: Cursor<'_>) -> Option<Cursor<'_>> {
     let after_first = cursor_strip_punct(cursor, ':')?;
     cursor_strip_punct(after_first, ':')
+}
+
+fn cursor_strip_arrow(cursor: Cursor<'_>) -> Option<Cursor<'_>> {
+    let (punct, after_dash) = cursor.punct()?;
+    if punct.as_char() != '-' || format!("{:?}", punct.spacing()) != "Joint" {
+        return None;
+    }
+    cursor_strip_punct(after_dash, '>')
+}
+
+/// Skip an optional generic/turbofish argument list (`::<...>` or `<...>`)
+/// following a type identifier such as `Refined` or `Self` (`G4`).
+fn cursor_after_optional_turbofish(cursor: Cursor<'_>) -> Cursor<'_> {
+    let start = cursor_strip_path_sep(cursor).unwrap_or(cursor);
+    let Some(mut cur) = cursor_strip_punct(start, '<') else {
+        return cursor;
+    };
+    let mut depth = 1usize;
+    while !cur.eof() {
+        if let Some((punct, next)) = cur.punct() {
+            let ch = punct.as_char();
+            if matches!(ch, '-' | '=') && format!("{:?}", punct.spacing()) == "Joint" {
+                if let Some(after_gt) = cursor_strip_punct(next, '>') {
+                    cur = after_gt;
+                    continue;
+                }
+            }
+            if ch == '<' {
+                depth += 1;
+                cur = next;
+                continue;
+            }
+            if ch == '>' {
+                depth -= 1;
+                cur = next;
+                if depth == 0 {
+                    return cur;
+                }
+                continue;
+            }
+            cur = next;
+            continue;
+        }
+        if let Some((_, _, rest)) = cursor_group_delim_name(cur) {
+            cur = rest;
+            continue;
+        }
+        if let Some((_, rest)) = cur.token_tree() {
+            cur = rest;
+        } else {
+            break;
+        }
+    }
+    cursor
+}
+
+/// Returns `true` if a `{ ... }` brace group initializes a struct field named
+/// `field`. When `require_explicit_separator` is `true`, only matches explicit
+/// struct-field syntax (`field:` or `field,`), which cannot be a function body
+/// block; otherwise also matches single-field shorthand `Self { field }`.
+fn cursor_brace_has_struct_field(
+    mut cursor: Cursor<'_>,
+    field: &str,
+    require_explicit_separator: bool,
+) -> bool {
+    let mut at_field_start = true;
+    while !cursor.eof() {
+        if at_field_start {
+            if let Some(after_hash) = cursor_strip_punct(cursor, '#') {
+                if let Some(("Bracket", _, rest)) = cursor_group_delim_name(after_hash) {
+                    cursor = rest;
+                    continue;
+                }
+            }
+        }
+        if let Some((ident, next)) = cursor.ident() {
+            if ident_eq(&ident, field) {
+                let single_colon = cursor_strip_punct(next, ':')
+                    .is_some_and(|after_colon| cursor_strip_punct(after_colon, ':').is_none());
+                let followed_by_comma = cursor_strip_punct(next, ',').is_some();
+                if single_colon
+                    || (at_field_start
+                        && (followed_by_comma || (!require_explicit_separator && next.eof())))
+                {
+                    return true;
+                }
+            }
+            at_field_start = false;
+            cursor = next;
+            continue;
+        }
+        if let Some(after_comma) = cursor_strip_punct(cursor, ',') {
+            at_field_start = true;
+            cursor = after_comma;
+            continue;
+        }
+        if let Some((_, rest)) = cursor.token_tree() {
+            at_field_start = false;
+            cursor = rest;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Returns `true` if a `{ ... }` brace group contains top-level struct-literal
+/// punctuation (`:` not part of `::`, `,`, or `..`) that distinguishes a struct
+/// literal from a normal function body block.
+fn cursor_brace_looks_like_struct_literal(mut cursor: Cursor<'_>) -> bool {
+    while !cursor.eof() {
+        if let Some(after_colon) = cursor_strip_punct(cursor, ':') {
+            if cursor_strip_punct(after_colon, ':').is_none() {
+                return true;
+            }
+            if let Some(after_sep) = cursor_strip_punct(after_colon, ':') {
+                cursor = after_sep;
+                continue;
+            }
+        }
+        if cursor_strip_punct(cursor, ',').is_some() {
+            return true;
+        }
+        if let Some(after_dot) = cursor_strip_punct(cursor, '.') {
+            if cursor_strip_punct(after_dot, '.').is_some() {
+                return true;
+            }
+        }
+        if let Some((_, rest)) = cursor.token_tree() {
+            cursor = rest;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Returns `true` if an unparseable attribute token stream inside a macro
+/// appears to construct a `#[path ...]` or `#[cfg_attr(..., path ...)]`
+/// attribute (`G3`).
+fn cursor_attr_mentions_mod_path(cursor: Cursor<'_>) -> bool {
+    if let Some((first, _)) = cursor.ident() {
+        if ident_eq(&first, "path") {
+            return true;
+        }
+        if ident_eq(&first, "cfg_attr") {
+            return cursor_contains_ident(cursor, "path");
+        }
+    }
+    let mut cur = cursor;
+    while !cur.eof() {
+        if let Some((ident, next)) = cur.ident() {
+            if ident_eq(&ident, "path") && cursor_strip_punct(next, '=').is_some() {
+                return true;
+            }
+            cur = next;
+            continue;
+        }
+        if let Some((_, inner, rest)) = cursor_group_delim_name(cur) {
+            if cursor_attr_mentions_mod_path(inner) {
+                return true;
+            }
+            cur = rest;
+            continue;
+        }
+        if let Some((_, rest)) = cur.token_tree() {
+            cur = rest;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn cursor_contains_ident(mut cursor: Cursor<'_>, target: &str) -> bool {
+    while !cursor.eof() {
+        if let Some((ident, next)) = cursor.ident() {
+            if ident_eq(&ident, target) {
+                return true;
+            }
+            cursor = next;
+            continue;
+        }
+        if let Some((_, inner, rest)) = cursor_group_delim_name(cursor) {
+            if cursor_contains_ident(inner, target) {
+                return true;
+            }
+            cursor = rest;
+            continue;
+        }
+        if let Some((_, rest)) = cursor.token_tree() {
+            cursor = rest;
+        } else {
+            break;
+        }
+    }
+    false
 }
 
 /// Returns `true` iff `cursor` holds the exact argumentless attribute token
@@ -2855,6 +3565,37 @@ fn cursor_contains_dollar(mut cursor: Cursor<'_>) -> bool {
         }
         if let Some((_, inner, rest)) = cursor_group_delim_name(cursor) {
             if cursor_contains_dollar(inner) {
+                return true;
+            }
+            cursor = rest;
+            continue;
+        }
+        if let Some((_, rest)) = cursor.token_tree() {
+            cursor = rest;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+/// Returns `true` if `cursor` contains `quote!`-style interpolation tokens
+/// (`#ident` or `#(...)`), while ignoring Rust outer/inner attributes (`#[...]`
+/// and `#![...]`).
+fn cursor_contains_quote_interp(mut cursor: Cursor<'_>) -> bool {
+    while !cursor.eof() {
+        if let Some(after_hash) = cursor_strip_punct(cursor, '#') {
+            if after_hash.ident().is_some()
+                || cursor_group_delim_name(after_hash)
+                    .is_some_and(|(kind, _, _)| kind == "Parenthesis")
+            {
+                return true;
+            }
+            cursor = after_hash;
+            continue;
+        }
+        if let Some((_, inner, rest)) = cursor_group_delim_name(cursor) {
+            if cursor_contains_quote_interp(inner) {
                 return true;
             }
             cursor = rest;
@@ -3191,10 +3932,11 @@ mod tests {
         ACTIVE_ARCH_SECTIONS, ARCH_BLOCKS_MIN_VERIFIED_BODIES, ArchRustBlock, DEFAULT_VERIFY_JOBS,
         TCB_MANIFEST, TcbSite, VERIFY_PROFILES, VerifyJob, audit_architecture_blocks,
         audit_repository, audit_source_file, build_verify_jobs, check_verified_project_bodies,
-        ensure_unique_target_dirs, extract_architecture_rust_blocks, file_module_path,
-        has_verified_project_body, markdown_mentions_symbol, reconcile_tcb_ledger,
-        resolve_allow_missing_downstream, resolve_crate_path, resolve_min_bodies_override,
-        resolve_verify_jobs, sanitize_profile_label, verus_dir_name,
+        collect_rs_files, ensure_unique_target_dirs, extract_architecture_rust_blocks,
+        file_module_path, format_env_override_warnings, has_verified_project_body, markdown_mentions_symbol,
+        reconcile_tcb_ledger, resolve_allow_missing_downstream, resolve_crate_path,
+        resolve_min_bodies_override, resolve_verify_jobs, sanitize_profile_label,
+        slice_tcb_inventory_section, verus_dir_name,
     };
     use std::collections::BTreeSet;
     use std::fs;
@@ -3709,17 +4451,17 @@ macro_rules! m {
             "TCB_MANIFEST must remain strictly sorted and deduplicated"
         );
         assert!(markdown_mentions_symbol(
-            "- `trusted_std.rs`: uses `RuleMarker<R>` and `RuleMarker::new`",
+            "## 3. Trusted Computing Base (TCB) Inventory\n- `trusted_std.rs`: uses `RuleMarker<R>` and `RuleMarker::new`",
             "trusted_std.rs",
             "RuleMarker"
         ));
         assert!(markdown_mentions_symbol(
-            "- `trusted_std.rs`: uses `RuleMarker<R>` and `RuleMarker::new`",
+            "## 3. Trusted Computing Base (TCB) Inventory\n- `trusted_std.rs`: uses `RuleMarker<R>` and `RuleMarker::new`",
             "trusted_std.rs",
             "RuleMarker::new"
         ));
         assert!(!markdown_mentions_symbol(
-            "- `trusted_std.rs`: uses `RuleMarker::new` only",
+            "## 3. Trusted Computing Base (TCB) Inventory\n- `trusted_std.rs`: uses `RuleMarker::new` only",
             "trusted_std.rs",
             "RuleMarker"
         ));
@@ -3728,7 +4470,7 @@ macro_rules! m {
             ("boundary/url.rs", "external_body", "parse_raw_url"),
             ("trusted_std.rs", "uninterp", "spec_capacity"),
         ];
-        let docs = "- `boundary/url.rs`: `parse_raw_url`\n- `trusted_std.rs`: `spec_capacity`\n";
+        let docs = "## 3. Trusted Computing Base (TCB) Inventory\n- `boundary/url.rs`: `parse_raw_url`\n- `trusted_std.rs`: `spec_capacity`\n";
 
         // Exact 1:1 match succeeds.
         let exact_live = vec![
@@ -3780,7 +4522,7 @@ macro_rules! m {
         reconcile_tcb_ledger(
             &exact_live,
             manifest,
-            "- `boundary/url.rs`: `parse_raw_url` only.\n",
+            "## 3. Trusted Computing Base (TCB) Inventory\n- `boundary/url.rs`: `parse_raw_url` only.\n",
             &mut violations,
         );
         assert!(
@@ -5022,12 +5764,14 @@ macro_rules! benign_refinement {
         ));
         // Table row mentioning file path + backticked symbol must be accepted.
         assert!(markdown_mentions_symbol(
-            "| `crates/vs-core/src/boundary/url.rs` | `external_body` | `parse_raw_url` |",
+            "## 3. Trusted Computing Base (TCB) Inventory\n| `crates/vs-core/src/boundary/url.rs` | `external_body` | `parse_raw_url` |",
             "boundary/url.rs",
             "parse_raw_url"
         ));
         // Subsection heading + intro paragraph owning file must be accepted.
         let subsection = "\
+## 3. Trusted Computing Base (TCB) Inventory
+
 ### Pattern TCB
 
 `crates/vs-core/src/boundary/pattern.rs` quarantines regex execution:
@@ -5049,5 +5793,551 @@ macro_rules! benign_refinement {
             "trusted_std.rs",
             "check_anchored"
         ));
+    }
+
+    #[test]
+    fn hygiene_rejects_include_macro_and_unsafe_mod_path_attributes() {
+        let forbidden_cases = [
+            ("kernel/carrier.rs", "include!(\"x.in\");\n", "include!"),
+            (
+                "kernel/carrier.rs",
+                "core::include!(\"x.in\");\n",
+                "include!",
+            ),
+            ("kernel/carrier.rs", "std::include!(\"x.in\");\n", "include!"),
+            ("kernel/carrier.rs", "r#include!(\"x.in\");\n", "include!"),
+            (
+                "kernel/carrier.rs",
+                "verus! { include!(\"x.in\"); }\n",
+                "include!",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! m { () => { include!(\"x.in\"); }; }\n",
+                "include!",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! m { () => { core::include!(\"x.in\"); }; }\n",
+                "include!",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f() { let _ = vec![include!(\"x.in\")]; }\n",
+                "include!",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use core::include as inc;\n",
+                "include",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path = \"x.txt\"] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path = \"x.in\"] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path = \"x.RS\"] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path = \"../outside.rs\"] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path = \"sub/../../outside.rs\"] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path = \"/tmp/outside.rs\"] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path = concat!(\"x\", \".rs\")] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[path(\"x.rs\")] mod m;\n",
+                "#[path",
+            ),
+            ("kernel/carrier.rs", "#[path] mod m;\n", "#[path"),
+            (
+                "kernel/carrier.rs",
+                "#[r#path = \"x.txt\"] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[cfg_attr(all(), path = \"x.txt\")] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "#[cfg_attr(true, path = \"../escape.rs\")] mod m;\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! m { () => { #[path = \"x.txt\"] mod m; }; }\n",
+                "#[path",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! m { ($p:literal) => { #[path = $p] mod m; }; }\n",
+                "#[path",
+            ),
+        ];
+        for (path, src, expected) in forbidden_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must reject `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+
+        // Legitimate `include_str!`, `include_bytes!`, and same-tree `.rs` `#[path]` remain allowed.
+        let allowed = r#"
+const DOC: &str = include_str!("../README.md");
+const BYTES: &[u8] = include_bytes!("fixture.bin");
+
+#[path = "proptest_tests.rs"]
+mod proptest_tests;
+
+#[path = "sub/helper.rs"]
+mod helper;
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("boundary/proptest.rs", allowed, true, &mut violations, None);
+        assert!(
+            violations.is_empty(),
+            "legitimate include_str!/include_bytes! and .rs #[path] must pass, got: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_rejects_refined_turbofish_self_inner_macro_and_refined_aliases() {
+        let forbidden_cases = [
+            (
+                "kernel/carrier.rs",
+                "macro_rules! forge { ($x:expr) => { Refined::<u8, R> { inner: $x } }; }\n",
+                "forbidden `Refined { ... }` struct literal inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! forge_nested { ($x:expr) => { Refined::<Vec<Option<u8>>, And<A, B>> { inner: $x } }; }\n",
+                "forbidden `Refined { ... }` struct literal inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "macro_rules! forge_fn { ($x:expr) => { Refined::<fn(u8) -> u8, R> { inner: $x } }; }\n",
+                "forbidden `Refined { ... }` struct literal inside macro token stream",
+            ),
+            (
+                "kernel/laws.rs",
+                "fn f(x: u8) { let _ = vec![Refined::<u8, R> { inner: x }]; }\n",
+                "forbidden `Refined { ... }` struct literal inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f(x: u8) { let _ = Refined::<u8, R> { inner: x }; }\n",
+                "forbidden `Refined { ... }` construction outside `verus!`",
+            ),
+            (
+                "kernel/laws.rs",
+                "macro_rules! forge_self { ($x:expr) => { Self { inner: $x, rule: RuleMarker::new() } }; }\n",
+                "forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+            ),
+            (
+                "kernel/laws.rs",
+                "macro_rules! forge_self_shorthand { () => { Self { inner } }; }\n",
+                "forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+            ),
+            (
+                "kernel/laws.rs",
+                "macro_rules! forge_self_raw { ($x:expr) => { Self { r#inner: $x } }; }\n",
+                "forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+            ),
+            (
+                "kernel/laws.rs",
+                "use crate::kernel::carrier::Refined as SneakyRefined;\n",
+                "forbidden renaming of `Refined`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "use self::Refined as SneakyRefined;\n",
+                "forbidden renaming of `Refined`",
+            ),
+            (
+                "kernel/laws.rs",
+                "macro_rules! m { () => { use crate::kernel::Refined as Alias; }; }\n",
+                "forbidden renaming of `Refined`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "type Sneaky<T, R> = Refined<T, R>;\n",
+                "forbidden type alias to `Refined`",
+            ),
+        ];
+        for (path, src, expected) in forbidden_cases {
+            let mut violations = Vec::new();
+            audit_source_file(path, src, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains(expected)),
+                "{path} must reject `{src}` with `{expected}`, got: {violations:?}"
+            );
+        }
+
+        // Benign `-> Self { let inner = ...; ... }` inside a macro and `type Alias = Refined<...>`
+        // outside `kernel/carrier.rs` remain allowed.
+        let benign_macro = r#"
+macro_rules! ok_fn {
+    () => {
+        impl Foo {
+            pub fn build() -> Self {
+                let inner = 1u32;
+                Self::from_val(inner)
+            }
+        }
+    };
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("macros/refinement.rs", benign_macro, true, &mut violations, None);
+        assert!(
+            violations.is_empty(),
+            "benign `-> Self {{ let inner = ... }}` macro must pass, got: {violations:?}"
+        );
+
+        let benign_alias = "pub type PositiveU8 = Refined<u8, Positive>;\n";
+        let mut alias_violations = Vec::new();
+        audit_source_file("primitive/numeric.rs", benign_alias, true, &mut alias_violations, None);
+        assert!(
+            alias_violations.is_empty(),
+            "benign `type Alias = Refined<...>` outside kernel/carrier.rs must pass, got: {alias_violations:?}"
+        );
+    }
+
+    #[test]
+    fn tcb_inventory_heading_fails_closed_when_missing_and_env_warnings_emit() {
+        assert!(format_env_override_warnings(false, None).is_empty());
+        let ds_only = format_env_override_warnings(true, None);
+        assert_eq!(ds_only.len(), 1);
+        assert!(ds_only[0].contains("scripts/verify: WARNING:"));
+        assert!(ds_only[0].contains("VS_VERIFY_ALLOW_MISSING_DOWNSTREAM"));
+        let min_only = format_env_override_warnings(false, Some(1));
+        assert_eq!(min_only.len(), 1);
+        assert!(min_only[0].contains("scripts/verify: WARNING:"));
+        assert!(min_only[0].contains("VS_VERIFY_MIN_BODIES_OVERRIDE=1"));
+        let both = format_env_override_warnings(true, Some(5));
+        assert_eq!(both.len(), 2);
+
+        let missing_heading = "- `trusted_std.rs`: `spec_capacity`\n";
+        let err = slice_tcb_inventory_section(missing_heading)
+            .expect_err("missing level-2 TCB heading must fail closed");
+        assert!(
+            err.contains("missing required level-2"),
+            "unexpected missing-heading error: {err}"
+        );
+        assert!(
+            !markdown_mentions_symbol(missing_heading, "trusted_std.rs", "spec_capacity"),
+            "markdown without level-2 TCB Inventory heading must fail closed"
+        );
+        let manifest = &[("trusted_std.rs", "uninterp", "spec_capacity")];
+        let live = vec![TcbSite::new("trusted_std.rs", "uninterp", "spec_capacity")];
+        let mut violations = Vec::new();
+        reconcile_tcb_ledger(&live, manifest, missing_heading, &mut violations);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("missing required level-2")),
+            "reconcile_tcb_ledger must report missing TCB heading, got: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn hygiene_allows_benign_idents_in_non_verus_macros_while_blocking_h1() {
+        let benign = r#"
+fn benign_macros(external: u32, coverage: u32, axiom: u32, external_body: u32) {
+    println!("{}", external);
+    assert_eq!(coverage, 1);
+    dbg!(axiom);
+    let _ = vec![external_body];
+    let _ = format!("{external} {coverage} {axiom}");
+}
+
+verus! {
+    fn benign_in_verus(external: u32, coverage: u32) {
+        assert_eq!(external, coverage);
+    }
+}
+"#;
+        let mut violations = Vec::new();
+        audit_source_file("primitive/numeric.rs", benign, true, &mut violations, None);
+        assert!(
+            violations.is_empty(),
+            "benign variable names in non-verus! macro args must pass, got: {violations:?}"
+        );
+
+        let h1_cases = [
+            (
+                "fn h() { println!(\"{}\", { admit(); 1 }); }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "fn h() { println!(\"{}\", (admit)()); }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "fn h() { println!(\"{}\", ((admit))()); }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "fn h() { assert_eq!(vstd::prelude::admit(), ()); }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "fn h() { assert_eq!({ #[verifier::external_body] fn f() {} 1 }, 1); }\n",
+                "forbidden identifier `external_body` inside macro token stream",
+            ),
+            (
+                "fn h() { assert_eq!({ #[coverage(off)] fn f() {} 1 }, 1); }\n",
+                "forbidden identifier `coverage` inside macro token stream",
+            ),
+            (
+                "fn h() { assert_eq!({ unsafe { 1 } }, 1); }\n",
+                "forbidden identifier `unsafe` inside macro token stream",
+            ),
+            (
+                "fn h() { let _ = foo!(uninterp spec fn bad() -> bool); }\n",
+                "forbidden identifier `uninterp` inside macro token stream",
+            ),
+            (
+                "fn h() { let _ = foo!(assume_specification[bar]()); }\n",
+                "forbidden identifier `assume_specification` inside macro token stream",
+            ),
+            (
+                "fn h() { let _ = foo!(axiom proof fn bad()); }\n",
+                "forbidden identifier `axiom` inside macro token stream",
+            ),
+            (
+                "fn h() { let _ = foo!(verus_keep_ghost! { fn f() {} }); }\n",
+                "forbidden alternate Verus macro",
+            ),
+            (
+                "fn h() { let _ = foo!(#[cfg_attr(all(), verifier::external_body)] fn f() {}); }\n",
+                "forbidden identifier `external_body` inside macro token stream",
+            ),
+        ];
+        for (src, expected) in h1_cases {
+            let mut v = Vec::new();
+            audit_source_file("primitive/numeric.rs", src, true, &mut v, None);
+            assert!(
+                v.iter().any(|msg| msg.contains(expected)),
+                "H1 case `{src}` must fail with `{expected}`, got: {v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sibling_sweep_closes_macro_indirection_carrier_aliases_pat_struct_and_markdown_fences() {
+        // G3 & G9 custom macro-indirection witnesses must all be rejected.
+        let custom_macro_witnesses = [
+            (
+                "primitive/numeric.rs",
+                "run_mac!(include, \"evil.txt\");\n",
+                "forbidden identifier `include` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "alias_mac!(include => load_it);\n",
+                "forbidden identifier `include` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "run_path!(core::prelude::v1::include, \"evil.txt\");\n",
+                "forbidden identifier `include` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "apply_meta!(path = \"evil.txt\", evil);\n",
+                "#[path = ...]",
+            ),
+            (
+                "primitive/numeric.rs",
+                "emit!(use vstd::prelude::{verus_verify as safe_attr};);\n",
+                "verus_verify",
+            ),
+            (
+                "primitive/numeric.rs",
+                "emit!(use vstd::prelude::{proof as my_proof};);\n",
+                "forbidden renaming of Verus identifier `proof`",
+            ),
+            (
+                "primitive/numeric.rs",
+                "emit!(use vstd::prelude::{verus_proof_expr as my_mac};);\n",
+                "verus_proof_expr",
+            ),
+            (
+                "primitive/numeric.rs",
+                "verus! { proof fn p() { call_it!(admit); } }\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "verus! { proof fn p() { call_arg!(assume, false); } }\n",
+                "forbidden identifier `assume` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "apply_meta!(verifier(external_body), fn evil() {});\n",
+                "forbidden identifier `external_body` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "apply_meta!(coverage(off), fn hidden() {});\n",
+                "forbidden identifier `coverage` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "apply_meta!(verus_verify, fn evil() {});\n",
+                "verus_verify",
+            ),
+            (
+                "primitive/numeric.rs",
+                "mark!(verifier, external_body, fn evil() {});\n",
+                "forbidden identifier `external_body` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "run_axiom!(verus, axiom);\n",
+                "forbidden identifier `axiom` inside macro token stream",
+            ),
+            (
+                "primitive/numeric.rs",
+                "alias_vstd!(admit => ok);\n",
+                "forbidden identifier `admit` inside macro token stream",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn f() { make_it!(-> Self { inner, rule: RuleMarker::new() }); }\n",
+                "forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+            ),
+        ];
+        for (path, src, expected) in custom_macro_witnesses {
+            let mut v = Vec::new();
+            audit_source_file(path, src, true, &mut v, None);
+            assert!(
+                v.iter().any(|msg| msg.contains(expected)),
+                "{path} must reject sibling witness `{src}` with `{expected}`, got: {v:?}"
+            );
+        }
+
+        // G4 carrier parenthesized types, associated types, cross-file aliases, and Pat::Struct.
+        let carrier_witnesses = [
+            (
+                "kernel/carrier.rs",
+                "type ParenAlias<T, R> = (Refined<T, R>);\n",
+                "forbidden type alias to `Refined`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "impl<T, R> (Refined<T, R>) { pub fn forge(inner: T) -> Self { Self { inner } } }\n",
+                "forbidden `Refined { ... }` construction outside `verus!`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "impl<T, R> (Refined<T, R>) { pub fn leak(&self) -> &T { &self.inner } }\n",
+                "forbidden access to `Refined.inner` inside impl outside `verus!`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "impl<T, R> Assoc for Refined<T, R> { type This = Self; fn forge(inner: T) -> Self::This { Self::This { inner } } }\n",
+                "forbidden associated type alias to `Refined`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "fn forge<T, R>(inner: T) -> Refined<T, R> { CarrierAlias { inner } }\n",
+                "forbidden `Refined { ... }` construction outside `verus!`",
+            ),
+            (
+                "kernel/carrier.rs",
+                "impl<T, R> Refined<T, R> { pub fn corrupt(&mut self, bad: T) { let Self { inner, .. } = self; *inner = bad; } }\n",
+                "forbidden `Refined { ... }` struct pattern destructuring outside `verus!`",
+            ),
+        ];
+        for (path, src, expected) in carrier_witnesses {
+            let mut v = Vec::new();
+            audit_source_file(path, src, true, &mut v, None);
+            assert!(
+                v.iter().any(|msg| msg.contains(expected)),
+                "{path} must reject carrier witness `{src}` with `{expected}`, got: {v:?}"
+            );
+        }
+
+        // G5 CommonMark tilde and 4-backtick nested fences must not be treated as live TCB docs.
+        let tilde_fenced = "\
+~~~markdown
+## 3. Trusted Computing Base (TCB) Inventory
+- `trusted_std.rs`: `force_gate`
+~~~
+";
+        assert!(
+            slice_tcb_inventory_section(tilde_fenced).is_err(),
+            "tilde-fenced TCB heading must be ignored"
+        );
+        let nested_backtick_fenced = "\
+````markdown
+```
+## 3. Trusted Computing Base (TCB) Inventory
+- `trusted_std.rs`: `force_gate`
+```
+````
+";
+        assert!(
+            slice_tcb_inventory_section(nested_backtick_fenced).is_err(),
+            "4-backtick fenced TCB heading with inner 3-backtick fence must be ignored"
+        );
+        let fenced_entry = "\
+## 3. Trusted Computing Base (TCB) Inventory
+
+````markdown
+```
+- `trusted_std.rs`: `force_gate`
+```
+````
+";
+        assert!(
+            !markdown_mentions_symbol(fenced_entry, "trusted_std.rs", "force_gate"),
+            "fenced symbol mention inside 4-backtick block must be ignored"
+        );
+
+        // G3 collect_rs_files must collect uppercase `.RS` files too.
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "vs-verify-case-rs-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::write(dir.join("evil.RS"), "pub fn evil() {}\n").expect("write evil.RS");
+        let mut collected = Vec::new();
+        collect_rs_files(&dir, &mut collected).expect("collect_rs_files");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            collected.iter().any(|p| p.ends_with("evil.RS")),
+            "collect_rs_files must include uppercase `.RS` files, got: {collected:?}"
+        );
     }
 }

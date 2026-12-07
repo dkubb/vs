@@ -437,7 +437,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (27 tests)
+// VerifyGate controls (31 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -447,6 +447,11 @@ fn verify_gate_accepts_verified_library() {
     let result = fixture.verify();
     result.assert_success("scripts/verify on sentinel verified library");
     result.assert_stdout_contains("verification results:: 1 verified, 0 errors");
+    result.assert_stderr_contains(
+        "scripts/verify: WARNING: VS_VERIFY_ALLOW_MISSING_DOWNSTREAM=1 is set",
+    );
+    result
+        .assert_stderr_contains("scripts/verify: WARNING: VS_VERIFY_MIN_BODIES_OVERRIDE=1 is set");
 }
 
 #[test]
@@ -835,6 +840,75 @@ fn verify_gate_rejects_admit_in_architecture_md_block() {
     result.assert_failure("scripts/verify on admit() inside docs/ARCHITECTURE.md block");
     result.assert_stderr_contains("docs/ARCHITECTURE.md#ARC-L0-01");
     result.assert_stderr_contains("forbidden call `admit(...)`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_include_macro() {
+    let fixture = VerifyGateFixture::new();
+    fs::write(
+        fixture.repo.join("crates/vs-core/src/sneaky.in"),
+        "verus! { #[verifier::external_body] pub fn sneaky() {} }\n",
+    )
+    .expect("write sneaky.in");
+    let bad = format!("{SENTINEL_LIB}\ninclude!(\"sneaky.in\");\n");
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on include! pulling non-.rs source");
+    result.assert_stderr_contains("lib.rs: forbidden `include!` macro");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_non_rs_mod_path_attribute() {
+    let fixture = VerifyGateFixture::new();
+    fs::write(
+        fixture.repo.join("crates/vs-core/src/sneaky.txt"),
+        "verus! { #[verifier::external_body] pub fn sneaky() {} }\n",
+    )
+    .expect("write sneaky.txt");
+    let bad = format!("{SENTINEL_LIB}\n#[path = \"sneaky.txt\"]\nmod sneaky;\n");
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on non-.rs #[path] attribute");
+    result.assert_stderr_contains("lib.rs: forbidden `#[path = \"sneaky.txt\"]` attribute");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_macro_rules_forging_refined_turbofish_and_self_inner() {
+    let fixture = VerifyGateFixture::new();
+    let bad = format!(
+        "{SENTINEL_LIB}\nmacro_rules! forge_turbofish {{\n    ($x:expr) => {{\n        Refined::<u8, R> {{ inner: $x, rule: RuleMarker::new() }}\n    }};\n}}\nmacro_rules! forge_self_inner {{\n    ($x:expr) => {{\n        Self {{ inner: $x, rule: RuleMarker::new() }}\n    }};\n}}\n"
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure(
+        "scripts/verify on macro_rules! forging Refined::<...>{} and Self { inner: ... }",
+    );
+    result.assert_stderr_contains(
+        "lib.rs: forbidden `Refined { ... }` struct literal inside macro token stream",
+    );
+    result.assert_stderr_contains(
+        "lib.rs: forbidden `Refined { ... }` construction via `Self { ... }` inside macro token stream",
+    );
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_missing_tcb_inventory_heading() {
+    let fixture = VerifyGateFixture::new();
+    let doc_path = fixture.repo.join("docs/verification.md");
+    let orig = fs::read_to_string(&doc_path).expect("read docs/verification.md");
+    let mutated = replace_unique(
+        &orig,
+        "## 3. Trusted Computing Base (TCB) Inventory",
+        "## 3. Removed Heading",
+    );
+    fs::write(&doc_path, mutated).expect("write mutated docs/verification.md");
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify when docs/verification.md lacks level-2 TCB heading");
+    result.assert_stderr_contains("docs/verification.md: missing required level-2");
 }
 
 // ---------------------------------------------------------------------------
