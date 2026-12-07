@@ -556,3 +556,214 @@ fn order_independent_streaming_caps_abort_at_max_plus_one() {
     );
     assert_eq!(ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 3);
 }
+
+#[test]
+fn or_disjunction_streaming_caps_and_error_block() {
+    use core::convert::Infallible;
+    use vs::{Any, VerifiedClone, refinement};
+
+    static OR_ELEMENT_DEC_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+    struct CountedOrItem(i32);
+
+    impl Model for CountedOrItem {
+        type M = i32;
+    }
+
+    impl StableModel for CountedOrItem {}
+
+    impl VerifiedClone for CountedOrItem {
+        fn verified_clone(&self) -> Self {
+            *self
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for CountedOrItem {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            OR_ELEMENT_DEC_COUNT.fetch_add(1, Ordering::Relaxed);
+            i32::deserialize(deserializer).map(Self)
+        }
+    }
+
+    type TwoBands = Refined<Vec<CountedOrItem>, Or<LenItems<0, 3>, LenItems<10, 12>>>;
+    type ThreeBands =
+        Refined<Vec<CountedOrItem>, Any<(LenItems<0, 3>, LenItems<5, 7>, LenItems<10, 12>)>>;
+
+    refinement! {
+        /// Banded batch exercising `Or<LenItems, LenItems>` streaming cap + error block.
+        #[derive(Debug, PartialEq, Eq)]
+        BandedBatch: Vec<CountedOrItem>, Or<LenItems<0, 3>, LenItems<10, 12>>;
+        no_proptest;
+
+        /// Flat domain error for [`BandedBatch`].
+        #[derive(Clone, Copy)]
+        error [CollectionError<Infallible>; 2] => BandedBatchError {
+            /// Neither 0..=3 nor 10..=12.
+            [
+                CollectionError::LenOutOfRange { actual },
+                CollectionError::LenOutOfRange { .. },
+            ] => OutOfBands {
+                /// Observed count at abort or rejection.
+                actual: usize,
+            }: "banded batch count {actual} outside 0..=3 or 10..=12",
+            unreachable [
+                CollectionError::BadItem { .. }
+                | CollectionError::DuplicateKey { .. }
+                | CollectionError::Unsorted { .. }
+                | CollectionError::ForbiddenItem { .. }
+                | CollectionError::NoneMatched,
+                _,
+            ]
+                | [
+                    _,
+                    CollectionError::BadItem { .. }
+                    | CollectionError::DuplicateKey { .. }
+                    | CollectionError::Unsorted { .. }
+                    | CollectionError::ForbiddenItem { .. }
+                    | CollectionError::NoneMatched,
+                ],
+        }
+    }
+
+    let huge = format!(
+        "[{}]",
+        (1..=2_000)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+
+    OR_ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let or_err = serde_json::from_str::<TwoBands>(&huge).unwrap_err();
+    assert!(
+        or_err
+            .to_string()
+            .contains("collection length 13 is out of allowed range"),
+        "unexpected error: {or_err}",
+    );
+    assert_eq!(OR_ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 13);
+
+    OR_ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let any_err = serde_json::from_str::<ThreeBands>(&huge).unwrap_err();
+    assert!(
+        any_err
+            .to_string()
+            .contains("collection length 13 is out of allowed range"),
+        "unexpected error: {any_err}",
+    );
+    assert_eq!(OR_ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 13);
+
+    OR_ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let banded_err = serde_json::from_str::<BandedBatch>(&huge).unwrap_err();
+    assert!(
+        banded_err
+            .to_string()
+            .contains("banded batch count 13 outside 0..=3 or 10..=12"),
+        "unexpected error: {banded_err}",
+    );
+    assert_eq!(OR_ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 13);
+    assert_eq!(
+        serde_json::from_str::<BandedBatch>("[1,2,3]")
+            .unwrap()
+            .as_inner()
+            .len(),
+        3,
+    );
+}
+
+#[test]
+fn map_err_streaming_cap_and_nested_error_block() {
+    use vs::kernel::laws::Rejected;
+    use vs::{MapErr, VerifiedErrorMapper, refinement};
+
+    static MAP_ERR_ELEMENT_DEC_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+    struct CountedMapErrItem(i32);
+
+    impl Model for CountedMapErrItem {
+        type M = i32;
+    }
+
+    impl StableModel for CountedMapErrItem {}
+
+    impl<'de> serde::Deserialize<'de> for CountedMapErrItem {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            MAP_ERR_ELEMENT_DEC_COUNT.fetch_add(1, Ordering::Relaxed);
+            i32::deserialize(deserializer).map(Self)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct InnerBatchErr;
+
+    impl Model for InnerBatchErr {
+        type M = Self;
+    }
+
+    impl Display for InnerBatchErr {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("inner batch domain error")
+        }
+    }
+
+    struct InnerBatchMapper;
+
+    impl VerifiedErrorMapper<Vec<CountedMapErrItem>, LenItems<1, 3>> for InnerBatchMapper {
+        type Error = InnerBatchErr;
+
+        fn map_error(rejected: Rejected<Vec<CountedMapErrItem>, LenItems<1, 3>>) -> InnerBatchErr {
+            let _err = rejected.into_err();
+            InnerBatchErr
+        }
+    }
+
+    type MappedBatch = Refined<Vec<CountedMapErrItem>, MapErr<LenItems<1, 3>, InnerBatchMapper>>;
+
+    refinement! {
+        /// Outer wrapper with error block over `MapErr<LenItems<1, 3>, InnerBatchMapper>`.
+        #[derive(Debug, PartialEq, Eq)]
+        OuterMappedBatch: Vec<CountedMapErrItem>, MapErr<LenItems<1, 3>, InnerBatchMapper>;
+        no_proptest;
+
+        /// Flat domain error for [`OuterMappedBatch`].
+        #[derive(Clone, Copy)]
+        error InnerBatchErr => OuterMappedBatchError {
+            /// Wrapped inner domain rejection.
+            InnerBatchErr => RejectedBatch: "outer mapped batch rejected",
+        }
+    }
+
+    let huge = format!(
+        "[{}]",
+        (1..=2_000)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+
+    MAP_ERR_ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let mapped_err = serde_json::from_str::<MappedBatch>(&huge).unwrap_err();
+    assert!(
+        mapped_err.to_string().contains("inner batch domain error"),
+        "unexpected error: {mapped_err}",
+    );
+    assert_eq!(MAP_ERR_ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 4);
+
+    MAP_ERR_ELEMENT_DEC_COUNT.store(0, Ordering::Relaxed);
+    let outer_err = serde_json::from_str::<OuterMappedBatch>(&huge).unwrap_err();
+    assert!(
+        outer_err
+            .to_string()
+            .contains("outer mapped batch rejected"),
+        "unexpected error: {outer_err}",
+    );
+    assert_eq!(MAP_ERR_ELEMENT_DEC_COUNT.load(Ordering::Relaxed), 4);
+}

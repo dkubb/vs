@@ -1,8 +1,11 @@
 use super::{
-    ConjunctionDispatch, DeserializeRule, DisjunctionErrors, MAX_PREALLOC_BYTES, MappedWireError,
-    PairCapDispatch, cautious_vec_capacity, closed_set, deserialize_closed_set,
-    deserialize_conjunction_dispatch, deserialize_pair_capped_dispatch, fmt_closed_set_expecting,
-    fmt_disjunction_errors, parse_then_refine, parse_then_refine_with_err, serialize_closed_set,
+    ConjunctionDispatch, DeserializeRule, DisjunctionCapDispatch, DisjunctionErrors,
+    MAX_PREALLOC_BYTES, MappedWireError, PairCapDispatch, StreamingCap, cautious_vec_capacity,
+    closed_set, conjunction_streaming_cap, deserialize_closed_set,
+    deserialize_conjunction_dispatch, deserialize_disjunction_capped_witness_dispatch,
+    deserialize_pair_capped_dispatch, deserialize_pair_capped_witness_dispatch,
+    disjunction_streaming_cap, fmt_closed_set_expecting, fmt_disjunction_errors, parse_then_refine,
+    parse_then_refine_with_err, select_disjunction_cap_dispatch, serialize_closed_set,
 };
 use crate::algebra::total_map::TotalMap;
 use crate::composition::{All, AllLift, And, AndLift, Any, ErrorLift, IdLift, LiftErr, MapErr, Or};
@@ -2672,10 +2675,7 @@ fn map_err_preserves_streaming_bounds_for_seq() {
         pulled: &pulled,
     })
     .expect_err("MapErr<LenItems> must abort at MAX + 1");
-    assert_eq!(
-        len_over.to_string(),
-        "collection length 4 is out of allowed range",
-    );
+    assert_eq!(len_over.to_string(), "custom collection domain error");
     assert_eq!(pulled.get(), 4);
     assert_eq!(
         serde_json::from_str::<Refined<Vec<i32>, MappedLen>>("[1,2]")
@@ -2683,12 +2683,22 @@ fn map_err_preserves_streaming_bounds_for_seq() {
             .as_inner(),
         &[1, 2],
     );
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, MappedLen>>("[1,2,3]")
+            .expect("MapErr exact MAX ok")
+            .as_inner(),
+        &[1, 2, 3],
+    );
     assert_de_err::<Refined<Vec<i32>, MappedLen>>("[]", "custom collection domain error");
     assert_de_err::<Refined<Vec<i32>, MappedLen>>(
-        "[1,2,3,4]",
-        "collection length 4 is out of allowed range",
+        "[1,2,3,4,5,6]",
+        "custom collection domain error",
     );
+    assert_de_err::<Refined<Vec<i32>, MappedLen>>("42", "expected a sequence");
+    assert_de_err::<Refined<Vec<i32>, MappedLen>>(r#"["x"]"#, "invalid type");
+    assert_de_err::<Refined<Vec<i32>, MappedLen>>(r#"[1,2,3,"x"]"#, "invalid type");
     assert_mapped_err::<Vec<i32>, MappedLen>("[]", "custom collection domain error");
+    assert_mapped_err::<Vec<i32>, MappedLen>("[1,2,3,4,5]", "custom collection domain error");
 
     let pulled = Cell::new(0);
     let reversed_over = Refined::<Vec<i32>, MappedReversed>::deserialize(BoundedSeqDeserializer {
@@ -2696,10 +2706,7 @@ fn map_err_preserves_streaming_bounds_for_seq() {
         pulled: &pulled,
     })
     .expect_err("MapErr<ReversedAndLift> must abort at MAX + 1");
-    assert_eq!(
-        reversed_over.to_string(),
-        "collection length 4 is out of allowed range",
-    );
+    assert_eq!(reversed_over.to_string(), "custom collection domain error");
     assert_eq!(pulled.get(), 4);
     assert_de_err::<Refined<Vec<i32>, MappedReversed>>("[-1]", "custom collection domain error");
 
@@ -2709,28 +2716,26 @@ fn map_err_preserves_streaming_bounds_for_seq() {
         pulled: &pulled,
     })
     .expect_err("trailing MapErr<LenItems> must abort at MAX + 1");
-    assert_eq!(
-        trailing_over.to_string(),
-        "collection length 4 is out of allowed range",
-    );
+    assert_eq!(trailing_over.to_string(), "custom collection domain error");
     assert_eq!(pulled.get(), 4);
 }
 
 #[test]
 fn map_err_preserves_streaming_bounds_for_all_map() {
-    type MapM3 = MapErr<
-        AllMap<(
-            LenEntries<1, 2>,
-            AllKeys<Within<1, 5>>,
-            AllValues<Trim<NonEmpty>>,
-        )>,
-        CustomMapMapper,
-    >;
-    type MapM2k = MapErr<AllMap<(LenEntries<1, 2>, AllKeys<Within<1, 5>>)>, CustomMapMapper>;
-    type MapM2v = MapErr<AllMap<(LenEntries<1, 2>, AllValues<Trim<NonEmpty>>)>, CustomMapMapper>;
+    type RawM3 = AllMap<(
+        LenEntries<1, 2>,
+        AllKeys<Within<1, 5>>,
+        AllValues<Trim<NonEmpty>>,
+    )>;
+    type RawM2k = AllMap<(LenEntries<1, 2>, AllKeys<Within<1, 5>>)>;
+    type RawM2v = AllMap<(LenEntries<1, 2>, AllValues<Trim<NonEmpty>>)>;
+    type MapM3 = MapErr<RawM3, CustomMapMapper>;
+    type MapM2k = MapErr<RawM2k, CustomMapMapper>;
+    type MapM2v = MapErr<RawM2v, CustomMapMapper>;
 
     // `MapErr` around all three `LenEntries`-leading `AllMap` forms exercises
-    // each `AllMap::deserialize_capped_raw` implementation.
+    // each `AllMap::deserialize_capped_with_witness` implementation while
+    // surfacing `CustomMapMapper`'s mapped error on overflow and non-overflow.
     let k = Cell::new(0);
     let v = Cell::new(0);
     let e3 = Refined::<BTreeMap<i32, String>, MapM3>::deserialize(BoundedStrMapDeserializer {
@@ -2739,9 +2744,14 @@ fn map_err_preserves_streaming_bounds_for_all_map() {
         vals_pulled: &v,
     })
     .expect_err("MapM3 abort");
-    assert_eq!(e3.to_string(), "map length 3 out of range");
-    assert_eq!((k.get(), v.get()), (3, 2));
+    assert_eq!(e3.to_string(), "custom collection domain error");
+    assert_eq!((k.get(), v.get()), (3, 3));
     assert_de_err::<Refined<BTreeMap<i32, String>, MapM3>>("{}", "custom collection domain error");
+    assert_de_err::<Refined<BTreeMap<i32, String>, MapM3>>(
+        r#"{"1":"a","2":"b","3":"c","4":"d"}"#,
+        "custom collection domain error",
+    );
+    assert_de_err::<Refined<BTreeMap<i32, String>, MapM3>>("[]", "expected a map");
 
     let k = Cell::new(0);
     let v = Cell::new(0);
@@ -2751,9 +2761,20 @@ fn map_err_preserves_streaming_bounds_for_all_map() {
         vals_pulled: &v,
     })
     .expect_err("MapM2k abort");
-    assert_eq!(e2k.to_string(), "map length 3 out of range");
-    assert_eq!((k.get(), v.get()), (3, 2));
+    assert_eq!(e2k.to_string(), "custom collection domain error");
+    assert_eq!((k.get(), v.get()), (3, 3));
     assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>("{}", "custom collection domain error");
+    // Exercise duplicate-key overwrite, non-overflow ok, overflow drain, invalid key,
+    // and invalid value in a single `serde_json` monomorphization of `LenEntriesWitnessVisitor`.
+    let dup_ok: Refined<BTreeMap<i32, i32>, MapM2k> =
+        serde_json::from_str(r#"{"1":10,"2":20,"1":99}"#).expect("dup at MAX ok");
+    assert_eq!(dup_ok.as_inner().get(&1), Some(&99));
+    assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>(
+        r#"{"1":1,"2":2,"3":3,"4":4}"#,
+        "custom collection domain error",
+    );
+    assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>(r#"{"bad":1}"#, "invalid");
+    assert_de_err::<Refined<BTreeMap<i32, i32>, MapM2k>>(r#"{"1":"bad"}"#, "invalid");
 
     let k = Cell::new(0);
     let v = Cell::new(0);
@@ -2763,9 +2784,42 @@ fn map_err_preserves_streaming_bounds_for_all_map() {
         vals_pulled: &v,
     })
     .expect_err("MapM2v abort");
-    assert_eq!(e2v.to_string(), "map length 3 out of range");
-    assert_eq!((k.get(), v.get()), (3, 2));
+    assert_eq!(e2v.to_string(), "custom collection domain error");
+    assert_eq!((k.get(), v.get()), (3, 3));
     assert_de_err::<Refined<BTreeMap<i32, String>, MapM2v>>("{}", "custom collection domain error");
+
+    // Also exercise each `AllMap::deserialize_capped_raw` directly (used when
+    // `AllMap` appears in trailing conjunction position without `MapErr`).
+    let mut de_m3 = serde_json::Deserializer::from_str(r#"{"1":"a","2":"b","3":"c"}"#);
+    assert!(
+        <RawM3 as DeserializeRule<'_, BTreeMap<i32, String>>>::deserialize_capped_raw(
+            &mut de_m3,
+            prefix_mapped,
+        )
+        .expect_err("RawM3 capped raw overflow")
+        .to_string()
+        .contains("mapped:map length 3 out of range")
+    );
+    let mut de_keys = serde_json::Deserializer::from_str(r#"{"1":1,"2":2,"3":3}"#);
+    assert!(
+        <RawM2k as DeserializeRule<'_, BTreeMap<i32, i32>>>::deserialize_capped_raw(
+            &mut de_keys,
+            prefix_mapped,
+        )
+        .expect_err("RawM2k capped raw overflow")
+        .to_string()
+        .contains("mapped:map length 3 out of range")
+    );
+    let mut de_vals = serde_json::Deserializer::from_str(r#"{"1":"a","2":"b","3":"c"}"#);
+    assert!(
+        <RawM2v as DeserializeRule<'_, BTreeMap<i32, String>>>::deserialize_capped_raw(
+            &mut de_vals,
+            prefix_mapped,
+        )
+        .expect_err("RawM2v capped raw overflow")
+        .to_string()
+        .contains("mapped:map length 3 out of range")
+    );
 }
 
 #[test]
@@ -3080,4 +3134,679 @@ fn conjunction_and_pair_dispatch_helpers_exercise_all_arms_in_single_monomorphiz
     const {
         assert!(<BothCapped as DeserializeRule<'_, Vec<i32>>>::HAS_STREAMING_CAP);
     }
+}
+
+#[test]
+fn repro_g1_or_and_any_streaming_caps_abort_at_max_branch_plus_one() {
+    type TwoBands = Or<LenItems<0, 3>, LenItems<10, 12>>;
+    type ReversedBands = Or<LenItems<10, 12>, LenItems<0, 3>>;
+    type ThreeBands = Any<(LenItems<0, 3>, LenItems<5, 7>, LenItems<10, 12>)>;
+    type MapBands = Or<LenEntries<0, 1>, LenEntries<2, 3>>;
+    type UncappedOr = Or<LenItems<0, 3>, Distinct>;
+
+    const {
+        assert!(<TwoBands as DeserializeRule<'_, Vec<i32>>>::HAS_STREAMING_CAP);
+        assert!(matches!(
+            <TwoBands as DeserializeRule<'_, Vec<i32>>>::STREAMING_CAP,
+            Some(StreamingCap::Seq(12))
+        ));
+        assert!(<TwoBands as DeserializeRule<'_, Vec<i32>>>::PRESERVES_STREAMING_BOUND);
+        assert!(matches!(
+            <ReversedBands as DeserializeRule<'_, Vec<i32>>>::STREAMING_CAP,
+            Some(StreamingCap::Seq(12))
+        ));
+        assert!(matches!(
+            <ThreeBands as DeserializeRule<'_, Vec<i32>>>::STREAMING_CAP,
+            Some(StreamingCap::Seq(12))
+        ));
+        assert!(matches!(
+            <MapBands as DeserializeRule<'_, BTreeMap<i32, i32>>>::STREAMING_CAP,
+            Some(StreamingCap::Map(3))
+        ));
+        assert!(!<UncappedOr as DeserializeRule<'_, Vec<i32>>>::HAS_STREAMING_CAP);
+        assert!(<UncappedOr as DeserializeRule<'_, Vec<i32>>>::STREAMING_CAP.is_none());
+        assert!(<UncappedOr as DeserializeRule<'_, Vec<i32>>>::PRESERVES_STREAMING_BOUND);
+        assert!(
+            !<Or<Distinct, ShrinkRule> as DeserializeRule<'_, Vec<i32>>>::PRESERVES_STREAMING_BOUND
+        );
+    }
+
+    let pulled_or = Cell::new(0);
+    let err_or = Refined::<Vec<i32>, TwoBands>::deserialize(BoundedSeqDeserializer {
+        limit: 1_000,
+        pulled: &pulled_or,
+    })
+    .expect_err("Or of capped LenItems must abort at loosest MAX + 1");
+    assert_eq!(pulled_or.get(), 13);
+    assert_eq!(
+        err_or.to_string(),
+        "none of the branches accepted: collection length 13 is out of allowed range; collection length 13 is out of allowed range",
+    );
+
+    let pulled_rev = Cell::new(0);
+    let err_rev = Refined::<Vec<i32>, ReversedBands>::deserialize(BoundedSeqDeserializer {
+        limit: 1_000,
+        pulled: &pulled_rev,
+    })
+    .expect_err("Reversed Or must abort at loosest MAX + 1");
+    assert_eq!(pulled_rev.get(), 13);
+    assert!(err_rev.to_string().contains("collection length 13"));
+
+    let pulled_any = Cell::new(0);
+    let err_any = Refined::<Vec<i32>, ThreeBands>::deserialize(BoundedSeqDeserializer {
+        limit: 1_000,
+        pulled: &pulled_any,
+    })
+    .expect_err("Any of capped LenItems must abort at loosest MAX + 1");
+    assert_eq!(pulled_any.get(), 13);
+    assert!(err_any.to_string().contains("collection length 13"));
+}
+
+#[test]
+fn or_streaming_bands_with_err_maps_and_uncapped_fallback() {
+    type TwoBands = Or<LenItems<0, 3>, LenItems<10, 12>>;
+    type MapBands = Or<LenEntries<0, 1>, LenEntries<2, 3>>;
+    type UncappedOr = Or<LenItems<0, 3>, Distinct>;
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, TwoBands>>("[1,2,3]")
+            .expect("first band ok")
+            .as_inner(),
+        &[1, 2, 3],
+    );
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, TwoBands>>("[1,2,3,4,5,6,7,8,9,10,11]")
+            .expect("second band ok")
+            .as_inner(),
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    );
+    assert_de_err::<Refined<Vec<i32>, TwoBands>>(
+        "[1,2,3,4,5]",
+        "none of the branches accepted: collection length 5",
+    );
+    assert_de_err::<Refined<Vec<i32>, TwoBands>>(
+        "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]",
+        "none of the branches accepted: collection length 13",
+    );
+
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, UncappedOr>>("[1,2,3,4,5]")
+            .expect("uncapped branch accepts")
+            .as_inner(),
+        &[1, 2, 3, 4, 5],
+    );
+
+    let mut de_mid = serde_json::Deserializer::from_str("[1,2,3,4,5]");
+    let mid_err = <TwoBands as DeserializeRule<'_, Vec<i32>>>::deserialize_refined_with_err(
+        &mut de_mid,
+        |errs| alloc::format!("or-mapped:{};{}", errs[0], errs[1]),
+    )
+    .expect_err("between-bands mapped err");
+    assert!(
+        mid_err
+            .to_string()
+            .contains("or-mapped:collection length 5")
+    );
+
+    let pulled_mapped = Cell::new(0);
+    let over_mapped = <TwoBands as DeserializeRule<'_, Vec<i32>>>::deserialize_refined_with_err(
+        BoundedSeqDeserializer {
+            limit: 1_000,
+            pulled: &pulled_mapped,
+        },
+        |errs| alloc::format!("or-mapped:{};{}", errs[0], errs[1]),
+    )
+    .expect_err("overflow mapped err");
+    assert_eq!(pulled_mapped.get(), 13);
+    assert!(
+        over_mapped
+            .to_string()
+            .contains("or-mapped:collection length 13")
+    );
+
+    let k = Cell::new(0);
+    let v = Cell::new(0);
+    let map_over = Refined::<BTreeMap<i32, i32>, MapBands>::deserialize(BoundedMapDeserializer {
+        limit: 1_000,
+        keys_pulled: &k,
+        vals_pulled: &v,
+    })
+    .expect_err("Or of capped LenEntries must abort at loosest MAX + 1");
+    assert_eq!((k.get(), v.get()), (4, 4));
+    assert!(map_over.to_string().contains("map length 4 out of range"));
+    assert_eq!(
+        serde_json::from_str::<Refined<BTreeMap<i32, i32>, MapBands>>(r#"{"1":10,"2":20}"#)
+            .expect("second map band ok")
+            .as_inner()
+            .len(),
+        2,
+    );
+}
+
+#[test]
+fn repro_g8_map_err_preserves_mapped_error_on_streaming_overflow() {
+    type MappedLen = MapErr<LenItems<1, 3>, CustomCollectionMapper>;
+    type LiftedCustom = LiftErr<LenItems<1, 3>, CustomCollectionLift, CustomCollectionErr>;
+
+    struct SecondMapper;
+    impl VerifiedErrorMapper<Vec<i32>, MappedLen> for SecondMapper {
+        type Error = CustomCollectionErr;
+
+        fn map_error(rejected: Rejected<Vec<i32>, MappedLen>) -> CustomCollectionErr {
+            let _err = rejected.into_err();
+            CustomCollectionErr
+        }
+    }
+    type NestedMappedLen = MapErr<MappedLen, SecondMapper>;
+
+    struct OrBandsMapper;
+    impl VerifiedErrorMapper<Vec<i32>, Or<LenItems<0, 3>, LenItems<10, 12>>> for OrBandsMapper {
+        type Error = CustomCollectionErr;
+
+        fn map_error(
+            rejected: Rejected<Vec<i32>, Or<LenItems<0, 3>, LenItems<10, 12>>>,
+        ) -> CustomCollectionErr {
+            let _errs = rejected.into_err();
+            CustomCollectionErr
+        }
+    }
+    type MappedOr = MapErr<Or<LenItems<0, 3>, LenItems<10, 12>>, OrBandsMapper>;
+
+    let pulled = Cell::new(0);
+    let err = Refined::<Vec<i32>, MappedLen>::deserialize(BoundedSeqDeserializer {
+        limit: 1_000,
+        pulled: &pulled,
+    })
+    .expect_err("MapErr<LenItems> must abort at MAX + 1");
+    assert_eq!(pulled.get(), 4);
+    assert_eq!(err.to_string(), "custom collection domain error");
+
+    // Nested MapErr<MapErr<LenItems>> exercises `MapErr::deserialize_capped_with_witness`.
+    let pulled_nested = Cell::new(0);
+    let nested_err = Refined::<Vec<i32>, NestedMappedLen>::deserialize(BoundedSeqDeserializer {
+        limit: 1_000,
+        pulled: &pulled_nested,
+    })
+    .expect_err("Nested MapErr must abort at MAX + 1");
+    assert_eq!(pulled_nested.get(), 4);
+    assert_eq!(nested_err.to_string(), "custom collection domain error");
+
+    // MapErr<Or<LenItems, LenItems>> works without `R::Error: Display`, streams at cap 12,
+    // and emits mapped domain error on both overflow and between-bands rejections.
+    let pulled_or = Cell::new(0);
+    let mapped_or_err = Refined::<Vec<i32>, MappedOr>::deserialize(BoundedSeqDeserializer {
+        limit: 1_000,
+        pulled: &pulled_or,
+    })
+    .expect_err("MapErr<Or> must abort at loosest MAX + 1");
+    assert_eq!(pulled_or.get(), 13);
+    assert_eq!(mapped_or_err.to_string(), "custom collection domain error");
+    assert_de_err::<Refined<Vec<i32>, MappedOr>>("[1,2,3,4,5]", "custom collection domain error");
+
+    // Direct `MapErr::deserialize_capped_raw` accepts non-overflow (including underflow)
+    // and maps overflow through `M::map_error` + caller `map_err`.
+    let mut de_under = serde_json::Deserializer::from_str("[]");
+    assert_eq!(
+        <MappedLen as DeserializeRule<'_, Vec<i32>>>::deserialize_capped_raw(
+            &mut de_under,
+            prefix_mapped,
+        )
+        .expect("underflow allowed by capped raw"),
+        Vec::<i32>::new(),
+    );
+    let mut de_over = serde_json::Deserializer::from_str("[1,2,3,4,5]");
+    let raw_over = <MappedLen as DeserializeRule<'_, Vec<i32>>>::deserialize_capped_raw(
+        &mut de_over,
+        prefix_mapped,
+    )
+    .expect_err("overflow rejected by MapErr::deserialize_capped_raw");
+    assert!(
+        raw_over
+            .to_string()
+            .contains("mapped:custom collection domain error"),
+        "{raw_over}",
+    );
+
+    // Sibling guard: `LiftErr::deserialize_refined` applies `L::lift` on both
+    // streaming overflow and underflow while preserving the streaming cap.
+    let pulled_lift = Cell::new(0);
+    let lift_over = Refined::<Vec<i32>, LiftedCustom>::deserialize(BoundedSeqDeserializer {
+        limit: 1_000,
+        pulled: &pulled_lift,
+    })
+    .expect_err("LiftErr<LenItems> must abort at MAX + 1");
+    assert_eq!(pulled_lift.get(), 4);
+    assert_eq!(lift_over.to_string(), "custom collection domain error");
+    assert_de_err::<Refined<Vec<i32>, LiftedCustom>>("[]", "custom collection domain error");
+}
+
+#[test]
+fn any_arities_2_through_8_stream_and_map_errors_with_max_branch_cap() {
+    fn assert_any_stream<R, const N: usize>()
+    where
+        R: for<'de> DeserializeRule<'de, Vec<i32>>
+            + Rule<Vec<i32>, Error = [CollectionError<Infallible>; N]>,
+    {
+        const {
+            assert!(<R as DeserializeRule<'_, Vec<i32>>>::HAS_STREAMING_CAP);
+            assert!(matches!(
+                <R as DeserializeRule<'_, Vec<i32>>>::STREAMING_CAP,
+                Some(StreamingCap::Seq(6))
+            ));
+            assert!(<R as DeserializeRule<'_, Vec<i32>>>::PRESERVES_STREAMING_BOUND);
+        }
+
+        let pulled = Cell::new(0);
+        let err = Refined::<Vec<i32>, R>::deserialize(BoundedSeqDeserializer {
+            limit: 64,
+            pulled: &pulled,
+        })
+        .expect_err("Any must abort at loosest MAX + 1");
+        assert_eq!(pulled.get(), 7);
+        assert!(err.to_string().contains("collection length 7"));
+
+        let pulled_w = Cell::new(0);
+        let err_w = <R as DeserializeRule<'_, Vec<i32>>>::deserialize_refined_with_err(
+            BoundedSeqDeserializer {
+                limit: 64,
+                pulled: &pulled_w,
+            },
+            |errs| alloc::format!("any-mapped:{}", errs[0]),
+        )
+        .expect_err("Any with_err must abort at loosest MAX + 1");
+        assert_eq!(pulled_w.get(), 7);
+        assert!(err_w.to_string().contains("any-mapped:collection length 7"));
+
+        assert_eq!(
+            serde_json::from_str::<Refined<Vec<i32>, R>>("[1,2,3,4,5,6]")
+                .expect("max band ok")
+                .as_inner(),
+            &[1, 2, 3, 4, 5, 6],
+        );
+    }
+
+    type Y2 = Any<(LenItems<0, 1>, LenItems<5, 6>)>;
+    type Y3 = Any<(LenItems<0, 1>, LenItems<5, 6>, LenItems<2, 3>)>;
+    type Y4 = Any<(
+        LenItems<5, 6>,
+        LenItems<0, 1>,
+        LenItems<2, 3>,
+        LenItems<3, 4>,
+    )>;
+    type Y5 = Any<(
+        LenItems<0, 1>,
+        LenItems<1, 2>,
+        LenItems<2, 3>,
+        LenItems<3, 4>,
+        LenItems<5, 6>,
+    )>;
+    type Y6 = Any<(
+        LenItems<0, 1>,
+        LenItems<1, 2>,
+        LenItems<2, 3>,
+        LenItems<5, 6>,
+        LenItems<3, 4>,
+        LenItems<4, 5>,
+    )>;
+    type Y7 = Any<(
+        LenItems<0, 1>,
+        LenItems<1, 2>,
+        LenItems<2, 3>,
+        LenItems<3, 4>,
+        LenItems<4, 5>,
+        LenItems<5, 6>,
+        LenItems<0, 2>,
+    )>;
+    type Y8 = Any<(
+        LenItems<0, 1>,
+        LenItems<1, 2>,
+        LenItems<2, 3>,
+        LenItems<3, 4>,
+        LenItems<4, 5>,
+        LenItems<0, 2>,
+        LenItems<1, 3>,
+        LenItems<5, 6>,
+    )>;
+
+    type Y3Uncapped = Any<(LenItems<0, 1>, LenItems<2, 3>, Distinct)>;
+
+    assert_any_stream::<Y2, 2>();
+    assert_any_stream::<Y3, 3>();
+    assert_any_stream::<Y4, 4>();
+    assert_any_stream::<Y5, 5>();
+    assert_any_stream::<Y6, 6>();
+    assert_any_stream::<Y7, 7>();
+    assert_any_stream::<Y8, 8>();
+
+    // Uncapped branch inside Any disables streaming cap.
+    const {
+        assert!(!<Y3Uncapped as DeserializeRule<'_, Vec<i32>>>::HAS_STREAMING_CAP);
+        assert!(<Y3Uncapped as DeserializeRule<'_, Vec<i32>>>::STREAMING_CAP.is_none());
+    }
+    assert_eq!(
+        serde_json::from_str::<Refined<Vec<i32>, Y3Uncapped>>("[1,2,3,4,5]")
+            .expect("uncapped Any accepts")
+            .as_inner(),
+        &[1, 2, 3, 4, 5],
+    );
+}
+
+#[test]
+fn streaming_cap_helper_truth_tables_cover_all_arms() {
+    use StreamingCap::{Map, Seq};
+    assert_eq!(alloc::format!("{:?}", Seq(3)), "Seq(3)");
+    assert_eq!(alloc::format!("{:?}", Map(4)), "Map(4)");
+    assert_ne!(Seq(3), Map(3));
+    assert_eq!(
+        conjunction_streaming_cap(Some(Seq(3)), true, Some(Seq(5))),
+        Some(Seq(3)),
+    );
+    assert_eq!(
+        conjunction_streaming_cap(Some(Seq(3)), false, None),
+        Some(Seq(3))
+    );
+    assert_eq!(
+        conjunction_streaming_cap(None, true, Some(Map(4))),
+        Some(Map(4))
+    );
+    assert_eq!(conjunction_streaming_cap(None, true, None), None);
+    assert_eq!(conjunction_streaming_cap(None, false, Some(Seq(3))), None);
+
+    for (left, right, expected_dispatch, expected_cap) in [
+        (
+            Some(Seq(12)),
+            Some(Seq(3)),
+            DisjunctionCapDispatch::Left,
+            Some(Seq(12)),
+        ),
+        (
+            Some(Seq(3)),
+            Some(Seq(3)),
+            DisjunctionCapDispatch::Left,
+            Some(Seq(3)),
+        ),
+        (
+            Some(Seq(3)),
+            Some(Seq(12)),
+            DisjunctionCapDispatch::Right,
+            Some(Seq(12)),
+        ),
+        (
+            Some(Map(5)),
+            Some(Map(2)),
+            DisjunctionCapDispatch::Left,
+            Some(Map(5)),
+        ),
+        (
+            Some(Map(2)),
+            Some(Map(2)),
+            DisjunctionCapDispatch::Left,
+            Some(Map(2)),
+        ),
+        (
+            Some(Map(2)),
+            Some(Map(5)),
+            DisjunctionCapDispatch::Right,
+            Some(Map(5)),
+        ),
+        (
+            Some(Seq(3)),
+            Some(Map(3)),
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+        (
+            Some(Map(3)),
+            Some(Seq(3)),
+            DisjunctionCapDispatch::Uncapped,
+            None,
+        ),
+        (Some(Seq(3)), None, DisjunctionCapDispatch::Uncapped, None),
+        (None, Some(Seq(3)), DisjunctionCapDispatch::Uncapped, None),
+        (None, None, DisjunctionCapDispatch::Uncapped, None),
+    ] {
+        assert_eq!(
+            select_disjunction_cap_dispatch(left, right),
+            expected_dispatch
+        );
+        assert_eq!(disjunction_streaming_cap(left, right), expected_cap);
+    }
+}
+
+#[test]
+fn witness_dispatch_helpers_exercise_all_arms_in_single_monomorphization() {
+    let mut de_num = serde_json::Deserializer::from_str("42");
+    assert_eq!(
+        <Within<1, 10> as DeserializeRule<'_, i32>>::deserialize_capped_with_witness(
+            &mut de_num,
+            |v| Err::<i32, _>(alloc::format!("unexpected:{v}")),
+        )
+        .expect("default witness decodes raw"),
+        42,
+    );
+
+    for (input, mode, expected) in [
+        ("[1,2]", PairCapDispatch::Left, Ok(alloc::vec![1, 2])),
+        ("[1,2,3]", PairCapDispatch::Left, Err("witness:3")),
+        ("[1,2,3]", PairCapDispatch::Right, Ok(alloc::vec![1, 2, 3])),
+        ("[1,2,3,4]", PairCapDispatch::Right, Err("witness:4")),
+        (
+            "[1,2,3,4]",
+            PairCapDispatch::Uncapped,
+            Ok(alloc::vec![1, 2, 3, 4]),
+        ),
+    ] {
+        let mut de = serde_json::Deserializer::from_str(input);
+        let res = deserialize_pair_capped_witness_dispatch::<
+            Vec<i32>,
+            LenItems<0, 2>,
+            LenItems<0, 3>,
+            _,
+            _,
+            _,
+        >(
+            &mut de,
+            |witness| Err(alloc::format!("witness:{}", witness.len())),
+            mode,
+        );
+        match expected {
+            Ok(vals) => assert_eq!(res.expect("expected ok"), vals),
+            Err(needle) => {
+                let msg = res.expect_err("expected err").to_string();
+                assert!(msg.contains(needle), "{msg}");
+            }
+        }
+    }
+
+    for (input, mode, expected) in [
+        ("[1,2]", DisjunctionCapDispatch::Left, Ok(alloc::vec![1, 2])),
+        ("[1,2,3]", DisjunctionCapDispatch::Left, Err("witness:3")),
+        (
+            "[1,2,3]",
+            DisjunctionCapDispatch::Right,
+            Ok(alloc::vec![1, 2, 3]),
+        ),
+        ("[1,2,3,4]", DisjunctionCapDispatch::Right, Err("witness:4")),
+        (
+            "[1,2,3,4]",
+            DisjunctionCapDispatch::Uncapped,
+            Ok(alloc::vec![1, 2, 3, 4]),
+        ),
+    ] {
+        let mut de = serde_json::Deserializer::from_str(input);
+        let res = deserialize_disjunction_capped_witness_dispatch::<
+            Vec<i32>,
+            LenItems<0, 2>,
+            LenItems<0, 3>,
+            _,
+            _,
+            _,
+        >(
+            &mut de,
+            |witness| Err(alloc::format!("witness:{}", witness.len())),
+            mode,
+        );
+        match expected {
+            Ok(vals) => assert_eq!(res.expect("expected ok"), vals),
+            Err(needle) => {
+                let msg = res.expect_err("expected err").to_string();
+                assert!(msg.contains(needle), "{msg}");
+            }
+        }
+    }
+}
+
+fn assert_witness_cap_3<R>()
+where
+    R: for<'de> DeserializeRule<'de, Vec<i32>>,
+{
+    let pulled = Cell::new(0);
+    let err = <R as DeserializeRule<'_, Vec<i32>>>::deserialize_capped_with_witness(
+        BoundedSeqDeserializer {
+            limit: 32,
+            pulled: &pulled,
+        },
+        |witness| Err(alloc::format!("cap-witness:{}", witness.len())),
+    )
+    .expect_err("must abort at 4");
+    assert_eq!(pulled.get(), 4);
+    assert_eq!(err.to_string(), "cap-witness:4");
+}
+
+#[test]
+fn all_and_lift_combinators_forward_capped_witness_hooks() {
+    type E = CollectionError<NumericError>;
+    type All4 = All<(
+        Distinct,
+        Sorted<IdentityKey>,
+        NoneOf<EqPred<99>>,
+        LenItems<0, 3>,
+    )>;
+    type All5 = All<(
+        Distinct,
+        Sorted<IdentityKey>,
+        NoneOf<EqPred<99>>,
+        NoneOf<EqPred<98>>,
+        LenItems<0, 3>,
+    )>;
+    type All6 = All<(
+        Distinct,
+        Sorted<IdentityKey>,
+        NoneOf<EqPred<99>>,
+        NoneOf<EqPred<98>>,
+        NoneOf<EqPred<97>>,
+        LenItems<0, 3>,
+    )>;
+    type All7 = All<(
+        Distinct,
+        Sorted<IdentityKey>,
+        NoneOf<EqPred<99>>,
+        NoneOf<EqPred<98>>,
+        NoneOf<EqPred<97>>,
+        NoneOf<EqPred<96>>,
+        LenItems<0, 3>,
+    )>;
+    type All8 = All<(
+        Distinct,
+        Sorted<IdentityKey>,
+        NoneOf<EqPred<99>>,
+        NoneOf<EqPred<98>>,
+        NoneOf<EqPred<97>>,
+        NoneOf<EqPred<96>>,
+        NoneOf<EqPred<95>>,
+        LenItems<0, 3>,
+    )>;
+
+    assert_witness_cap_3::<And<Distinct, LenItems<0, 3>>>();
+    assert_witness_cap_3::<LiftErr<LenItems<0, 3>, CollectionLenLift, E>>();
+    assert_witness_cap_3::<All<(Distinct, LenItems<0, 3>)>>();
+    assert_witness_cap_3::<All<(Distinct, Sorted<IdentityKey>, LenItems<0, 3>)>>();
+    assert_witness_cap_3::<All4>();
+    assert_witness_cap_3::<All5>();
+    assert_witness_cap_3::<All6>();
+    assert_witness_cap_3::<All7>();
+    assert_witness_cap_3::<All8>();
+}
+
+#[test]
+fn all_lift_arities_2_through_8_forward_capped_witness_hooks() {
+    type E = CollectionError<NumericError>;
+    type L2 = AllLift<
+        (
+            (AllItems<AtLeast<0>>, IdLift),
+            (LenItems<0, 3>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L3 = AllLift<
+        (
+            (AllItems<AtLeast<0>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (LenItems<0, 3>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L4 = AllLift<
+        (
+            (AllItems<AtLeast<0>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted<IdentityKey>, CollectionLenLift),
+            (LenItems<0, 3>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L5 = AllLift<
+        (
+            (AllItems<AtLeast<0>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted<IdentityKey>, CollectionLenLift),
+            (NoneOf<EqPred<99>>, CollectionLenLift),
+            (LenItems<0, 3>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L6 = AllLift<
+        (
+            (AllItems<AtLeast<0>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted<IdentityKey>, CollectionLenLift),
+            (NoneOf<EqPred<99>>, CollectionLenLift),
+            (NoneOf<EqPred<98>>, CollectionLenLift),
+            (LenItems<0, 3>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L7 = AllLift<
+        (
+            (AllItems<AtLeast<0>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted<IdentityKey>, CollectionLenLift),
+            (NoneOf<EqPred<99>>, CollectionLenLift),
+            (NoneOf<EqPred<98>>, CollectionLenLift),
+            (NoneOf<EqPred<97>>, CollectionLenLift),
+            (LenItems<0, 3>, CollectionLenLift),
+        ),
+        E,
+    >;
+    type L8 = AllLift<
+        (
+            (AllItems<AtLeast<0>>, IdLift),
+            (Distinct, CollectionLenLift),
+            (Sorted<IdentityKey>, CollectionLenLift),
+            (NoneOf<EqPred<99>>, CollectionLenLift),
+            (NoneOf<EqPred<98>>, CollectionLenLift),
+            (NoneOf<EqPred<97>>, CollectionLenLift),
+            (NoneOf<EqPred<96>>, CollectionLenLift),
+            (LenItems<0, 3>, CollectionLenLift),
+        ),
+        E,
+    >;
+
+    assert_witness_cap_3::<L2>();
+    assert_witness_cap_3::<L3>();
+    assert_witness_cap_3::<L4>();
+    assert_witness_cap_3::<L5>();
+    assert_witness_cap_3::<L6>();
+    assert_witness_cap_3::<L7>();
+    assert_witness_cap_3::<L8>();
 }

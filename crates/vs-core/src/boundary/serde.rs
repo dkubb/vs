@@ -60,6 +60,19 @@ use core::time::Duration;
 
 // ─── Core `DeserializeRule` trait & `parse_then_refine` helper ───────────────
 
+/// Wire-level streaming cardinality cap enforced during deserialization
+/// (`VS-CORE-07`, `VS-TCB-02`).
+///
+/// Carrying the cap unit (`Seq` vs `Map`) ensures disjunction combinators
+/// ([`Or`], [`Any`]) only compare and merge caps that count the same wire unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamingCap {
+    /// Sequence element count cap (`LenItems`).
+    Seq(usize),
+    /// Map distinct-key count cap (`LenEntries` / `LenEntries`-leading `AllMap`).
+    Map(usize),
+}
+
 /// Per-rule deserialization hook for [`Refined<T, R>`] (`ARC-L4-01`,
 /// `VS-CORE-06`).
 ///
@@ -77,6 +90,10 @@ use core::time::Duration;
 ///   streaming `DoS` caps regardless of operand order whenever every preceding
 ///   stage preserves wire streaming bounds, while still running the full
 ///   declared rule pipeline through Verus-verified constructors.
+/// - Disjunctions ([`Or`], [`Any`]) enforce the loosest same-unit streaming
+///   cap whenever every branch carries a finite same-unit [`StreamingCap`],
+///   aborting unbounded wire payloads at `max(MAX_i) + 1` while surfacing
+///   genuine `[E; N]` rejections.
 ///
 /// Carries no `T: 'static` bound (`VS-CORE-04`), so borrowed carriers such as
 /// `Refined<&'de str, NonEmpty>` deserialize zero-copy directly from `'de`.
@@ -86,6 +103,10 @@ pub trait DeserializeRule<'de, T: StableModel>: Rule<T> {
     /// `AllMap`, or a combinator/wrapper that can enforce one without crossing
     /// a non-bound-preserving transformer; `VS-CORE-07`, `VS-TCB-02`).
     const HAS_STREAMING_CAP: bool = false;
+
+    /// Concrete unit-tagged wire-level streaming upper-bound cap enforced by
+    /// this rule, when finite (`VS-CORE-07`, `VS-TCB-02`).
+    const STREAMING_CAP: Option<StreamingCap> = None;
 
     /// `true` when this rule preserves the wire cardinality / streaming bound
     /// checked by streaming caps on `T` (every pure filter plus
@@ -112,10 +133,11 @@ pub trait DeserializeRule<'de, T: StableModel>: Rule<T> {
     ///
     /// Streaming rules ([`LenItems`], [`LenEntries`], and `HttpUrl`)
     /// and streaming-forwarding combinators ([`And`], [`All`], [`LiftErr`],
-    /// [`AndLift`], [`AllLift`], [`MapErr`], and `LenEntries`-leading
-    /// [`AllMap`]) override this hook so error-mapping domain wrappers (such
-    /// as `refinement!` with an `error` block) retain full streaming
-    /// denial-of-service protection while surfacing mapped domain errors.
+    /// [`AndLift`], [`AllLift`], [`MapErr`], [`Or`], [`Any`], and
+    /// `LenEntries`-leading [`AllMap`]) override this hook so error-mapping
+    /// domain wrappers (such as `refinement!` with an `error` block) retain
+    /// full streaming denial-of-service protection while surfacing mapped
+    /// domain errors.
     ///
     /// # Errors
     ///
@@ -141,9 +163,10 @@ pub trait DeserializeRule<'de, T: StableModel>: Rule<T> {
     /// `VS-TCB-02`).
     ///
     /// Used when a streaming cap appears in a non-leading position of a
-    /// conjunction (`And`, `AndLift`, `All`, `AllLift`) or inside `MapErr` so
-    /// overflow aborts in bounded work while non-overflow payloads still run
-    /// the entire rule pipeline in exact declared order.
+    /// conjunction (`And`, `AndLift`, `All`, `AllLift`), inside `MapErr`, or
+    /// across disjunctions (`Or`, `Any`) so overflow aborts in bounded work
+    /// while non-overflow payloads still run the entire rule pipeline in exact
+    /// declared order.
     ///
     /// # Errors
     ///
@@ -156,6 +179,32 @@ pub trait DeserializeRule<'de, T: StableModel>: Rule<T> {
         D: serde::Deserializer<'de>,
         E: Display,
         F: FnMut(Self::Error) -> E,
+    {
+        T::deserialize(deserializer)
+    }
+
+    /// Decode raw `T` while enforcing this rule's wire-level streaming
+    /// upper-bound cap; upon overflow at `MAX + 1`, invoke `on_overflow` with
+    /// a genuine `(MAX + 1)`-sized carrier witness inside the active visitor
+    /// so combinators such as [`MapErr`], [`Or`], and [`Any`] can run
+    /// [`Rule::refine`] and surface mapped domain errors via genuine
+    /// Verus-verified rejections without reading unbounded wire tails
+    /// (`VS-CORE-07`, `VS-TCB-02`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `D::Error` when wire decoding fails or when `on_overflow`
+    /// returns `Err(err)` (rendered via `serde::de::Error::custom`).
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        _on_overflow: F,
+    ) -> Result<T, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(T) -> Result<T, E>,
     {
         T::deserialize(deserializer)
     }
@@ -673,11 +722,56 @@ where
     }
 }
 
+struct LenItemsWitnessVisitor<T, F, const MIN: usize, const MAX: usize> {
+    on_overflow: F,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<'de, T, E, F, const MIN: usize, const MAX: usize> serde::de::Visitor<'de>
+    for LenItemsWitnessVisitor<T, F, MIN, MAX>
+where
+    T: StableModel + serde::Deserialize<'de>,
+    E: Display,
+    F: FnOnce(Vec<T>) -> Result<Vec<T>, E>,
+{
+    type Value = Vec<T>;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a sequence")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        let mut bound = StreamingSeqBound::<MIN, MAX>::new();
+        let mut items: Vec<T> =
+            Vec::with_capacity(cautious_vec_capacity::<T>(seq.size_hint(), MAX));
+
+        loop {
+            match bound.step_item() {
+                SeqStreamStep::Accept => match seq.next_element::<T>()? {
+                    Some(item) => items.push(item),
+                    None => return Ok(items),
+                },
+                SeqStreamStep::Drain => {
+                    if let Some(item) = seq.next_element::<T>()? {
+                        items.push(item);
+                        return (self.on_overflow)(items).map_err(serde::de::Error::custom);
+                    }
+                    return Ok(items);
+                }
+            }
+        }
+    }
+}
+
 impl<'de, T, const MIN: usize, const MAX: usize> DeserializeRule<'de, Vec<T>> for LenItems<MIN, MAX>
 where
     T: StableModel + serde::Deserialize<'de>,
 {
     const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::Seq(MAX));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -721,6 +815,25 @@ where
         deserializer.deserialize_seq(LenItemsSeqVisitor::<T, F, _, _, MIN, MAX> {
             map_err,
             finish: Ok,
+            _marker: PhantomData,
+        })
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<Vec<T>, D::Error>
+    where
+        Vec<T>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(Vec<T>) -> Result<Vec<T>, E>,
+    {
+        // Force `BoundOrderGate<MIN, MAX>` before reading any wire tokens.
+        let _gate = StreamingSeqBound::<MIN, MAX>::new();
+        deserializer.deserialize_seq(LenItemsWitnessVisitor::<T, F, MIN, MAX> {
+            on_overflow,
             _marker: PhantomData,
         })
     }
@@ -878,6 +991,49 @@ where
     }
 }
 
+struct LenEntriesWitnessVisitor<K, V, F, const MIN: usize, const MAX: usize> {
+    on_overflow: F,
+    _marker: PhantomData<fn() -> (K, V)>,
+}
+
+impl<'de, K, V, E, F, const MIN: usize, const MAX: usize> serde::de::Visitor<'de>
+    for LenEntriesWitnessVisitor<K, V, F, MIN, MAX>
+where
+    K: VerifiedBTreeKey + VerifiedClone + serde::Deserialize<'de>,
+    V: StableModel + serde::Deserialize<'de>,
+    E: Display,
+    F: FnOnce(BTreeMap<K, V>) -> Result<BTreeMap<K, V>, E>,
+{
+    type Value = BTreeMap<K, V>;
+
+    fn expecting(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a map")
+    }
+
+    fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut bound = StreamingMapBound::<K, MIN, MAX>::new();
+        let mut entries: BTreeMap<K, V> = BTreeMap::new();
+
+        while let Some(key) = access.next_key::<K>()? {
+            let value = access.next_value::<V>()?;
+            match bound.step_key(key.verified_clone()) {
+                MapStreamStep::Insert | MapStreamStep::Overwrite => {
+                    let _prev = entries.insert(key, value);
+                }
+                MapStreamStep::Drain => {
+                    let _prev = entries.insert(key, value);
+                    return (self.on_overflow)(entries).map_err(serde::de::Error::custom);
+                }
+            }
+        }
+
+        Ok(entries)
+    }
+}
+
 impl<'de, K, V, const MIN: usize, const MAX: usize> DeserializeRule<'de, BTreeMap<K, V>>
     for LenEntries<MIN, MAX>
 where
@@ -885,6 +1041,7 @@ where
     V: StableModel + serde::Deserialize<'de>,
 {
     const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::Map(MAX));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -931,6 +1088,25 @@ where
         deserializer.deserialize_map(LenEntriesMapVisitor::<K, V, F, _, _, MIN, MAX> {
             map_err,
             finish: Ok,
+            _marker: PhantomData,
+        })
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(BTreeMap<K, V>) -> Result<BTreeMap<K, V>, E>,
+    {
+        // Force `BoundOrderGate<MIN, MAX>` before reading any wire tokens.
+        let _gate = StreamingMapBound::<K, MIN, MAX>::new();
+        deserializer.deserialize_map(LenEntriesWitnessVisitor::<K, V, F, MIN, MAX> {
+            on_overflow,
             _marker: PhantomData,
         })
     }
@@ -983,6 +1159,7 @@ where
     VR::Error: Display,
 {
     const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::Map(MAX));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -1024,6 +1201,20 @@ where
         LenEntries::<MIN, MAX>::deserialize_capped_raw(deserializer, |err| {
             map_err(MapLenLift::lift(err))
         })
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(BTreeMap<K, V>) -> Result<BTreeMap<K, V>, E>,
+    {
+        LenEntries::<MIN, MAX>::deserialize_capped_with_witness(deserializer, on_overflow)
     }
 }
 
@@ -1036,6 +1227,7 @@ where
     KR::Error: Display,
 {
     const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::Map(MAX));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -1077,6 +1269,20 @@ where
         LenEntries::<MIN, MAX>::deserialize_capped_raw(deserializer, |err| {
             map_err(MapLenLift::lift(err))
         })
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(BTreeMap<K, V>) -> Result<BTreeMap<K, V>, E>,
+    {
+        LenEntries::<MIN, MAX>::deserialize_capped_with_witness(deserializer, on_overflow)
     }
 }
 
@@ -1089,6 +1295,7 @@ where
     VR::Error: Display,
 {
     const HAS_STREAMING_CAP: bool = true;
+    const STREAMING_CAP: Option<StreamingCap> = Some(StreamingCap::Map(MAX));
     const PRESERVES_STREAMING_BOUND: bool = true;
 
     #[inline]
@@ -1130,6 +1337,20 @@ where
         LenEntries::<MIN, MAX>::deserialize_capped_raw(deserializer, |err| {
             map_err(MapLenLift::lift(err))
         })
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, E, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        BTreeMap<K, V>: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        E: Display,
+        F: FnOnce(BTreeMap<K, V>) -> Result<BTreeMap<K, V>, E>,
+    {
+        LenEntries::<MIN, MAX>::deserialize_capped_with_witness(deserializer, on_overflow)
     }
 }
 
@@ -1290,6 +1511,56 @@ const fn select_pair_cap_dispatch(
 }
 
 #[inline]
+const fn conjunction_streaming_cap(
+    left_cap: Option<StreamingCap>,
+    left_preserves_bound: bool,
+    right_cap: Option<StreamingCap>,
+) -> Option<StreamingCap> {
+    match left_cap {
+        Some(cap) => Some(cap),
+        None if left_preserves_bound => right_cap,
+        None => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisjunctionCapDispatch {
+    Left,
+    Right,
+    Uncapped,
+}
+
+#[inline]
+const fn select_disjunction_cap_dispatch(
+    left_cap: Option<StreamingCap>,
+    right_cap: Option<StreamingCap>,
+) -> DisjunctionCapDispatch {
+    match (left_cap, right_cap) {
+        (Some(StreamingCap::Seq(a)), Some(StreamingCap::Seq(b)))
+        | (Some(StreamingCap::Map(a)), Some(StreamingCap::Map(b))) => {
+            if a >= b {
+                DisjunctionCapDispatch::Left
+            } else {
+                DisjunctionCapDispatch::Right
+            }
+        }
+        _ => DisjunctionCapDispatch::Uncapped,
+    }
+}
+
+#[inline]
+const fn disjunction_streaming_cap(
+    left_cap: Option<StreamingCap>,
+    right_cap: Option<StreamingCap>,
+) -> Option<StreamingCap> {
+    match select_disjunction_cap_dispatch(left_cap, right_cap) {
+        DisjunctionCapDispatch::Left => left_cap,
+        DisjunctionCapDispatch::Right => right_cap,
+        DisjunctionCapDispatch::Uncapped => None,
+    }
+}
+
+#[inline]
 fn deserialize_conjunction_dispatch<'de, T, Whole, First, FirstLift, D, Out, F, Cont>(
     deserializer: D,
     mut map_err: F,
@@ -1350,7 +1621,10 @@ where
         deserializer,
         map_err,
         continue_after_first,
-        select_conjunction_dispatch(First::HAS_STREAMING_CAP, Whole::HAS_STREAMING_CAP),
+        select_conjunction_dispatch(
+            First::STREAMING_CAP.is_some(),
+            Whole::STREAMING_CAP.is_some(),
+        ),
     )
 }
 
@@ -1404,10 +1678,104 @@ where
         deserializer,
         map_err,
         select_pair_cap_dispatch(
-            Left::HAS_STREAMING_CAP,
+            Left::STREAMING_CAP.is_some(),
             Left::PRESERVES_STREAMING_BOUND,
-            Right::HAS_STREAMING_CAP,
+            Right::STREAMING_CAP.is_some(),
         ),
+    )
+}
+
+#[inline]
+fn deserialize_pair_capped_witness_dispatch<'de, T, Left, Right, D, Out, F>(
+    deserializer: D,
+    on_overflow: F,
+    dispatch: PairCapDispatch,
+) -> Result<T, D::Error>
+where
+    T: StableModel + serde::Deserialize<'de>,
+    Left: DeserializeRule<'de, T>,
+    Right: DeserializeRule<'de, T>,
+    D: serde::Deserializer<'de>,
+    Out: Display,
+    F: FnOnce(T) -> Result<T, Out>,
+{
+    match dispatch {
+        PairCapDispatch::Left => Left::deserialize_capped_with_witness(deserializer, on_overflow),
+        PairCapDispatch::Right => Right::deserialize_capped_with_witness(deserializer, on_overflow),
+        PairCapDispatch::Uncapped => T::deserialize(deserializer),
+    }
+}
+
+/// Shared binary capped-witness dispatch for `(Left, Right)` conjunction steps
+/// (`And`, `AndLift`, and inductive `All` / `AllLift` steps).
+#[inline]
+fn deserialize_pair_capped_witness<'de, T, Left, Right, D, Out, F>(
+    deserializer: D,
+    on_overflow: F,
+) -> Result<T, D::Error>
+where
+    T: StableModel + serde::Deserialize<'de>,
+    Left: DeserializeRule<'de, T>,
+    Right: DeserializeRule<'de, T>,
+    D: serde::Deserializer<'de>,
+    Out: Display,
+    F: FnOnce(T) -> Result<T, Out>,
+{
+    deserialize_pair_capped_witness_dispatch::<T, Left, Right, D, Out, F>(
+        deserializer,
+        on_overflow,
+        select_pair_cap_dispatch(
+            Left::STREAMING_CAP.is_some(),
+            Left::PRESERVES_STREAMING_BOUND,
+            Right::STREAMING_CAP.is_some(),
+        ),
+    )
+}
+
+#[inline]
+fn deserialize_disjunction_capped_witness_dispatch<'de, T, Left, Right, D, Out, F>(
+    deserializer: D,
+    on_overflow: F,
+    dispatch: DisjunctionCapDispatch,
+) -> Result<T, D::Error>
+where
+    T: StableModel + serde::Deserialize<'de>,
+    Left: DeserializeRule<'de, T>,
+    Right: DeserializeRule<'de, T>,
+    D: serde::Deserializer<'de>,
+    Out: Display,
+    F: FnOnce(T) -> Result<T, Out>,
+{
+    match dispatch {
+        DisjunctionCapDispatch::Left => {
+            Left::deserialize_capped_with_witness(deserializer, on_overflow)
+        }
+        DisjunctionCapDispatch::Right => {
+            Right::deserialize_capped_with_witness(deserializer, on_overflow)
+        }
+        DisjunctionCapDispatch::Uncapped => T::deserialize(deserializer),
+    }
+}
+
+/// Shared binary capped-witness dispatch for `(Left, Right)` disjunction steps
+/// (`Or` and inductive `Any` steps).
+#[inline]
+fn deserialize_disjunction_capped_witness<'de, T, Left, Right, D, Out, F>(
+    deserializer: D,
+    on_overflow: F,
+) -> Result<T, D::Error>
+where
+    T: StableModel + serde::Deserialize<'de>,
+    Left: DeserializeRule<'de, T>,
+    Right: DeserializeRule<'de, T>,
+    D: serde::Deserializer<'de>,
+    Out: Display,
+    F: FnOnce(T) -> Result<T, Out>,
+{
+    deserialize_disjunction_capped_witness_dispatch::<T, Left, Right, D, Out, F>(
+        deserializer,
+        on_overflow,
+        select_disjunction_cap_dispatch(Left::STREAMING_CAP, Right::STREAMING_CAP),
     )
 }
 
@@ -1418,8 +1786,12 @@ where
     A: DeserializeRule<'de, T> + Rule<T, Error = E> + PipelineCompatible<T, B>,
     B: DeserializeRule<'de, T> + Rule<T, Error = E>,
 {
-    const HAS_STREAMING_CAP: bool =
-        A::HAS_STREAMING_CAP || (A::PRESERVES_STREAMING_BOUND && B::HAS_STREAMING_CAP);
+    const STREAMING_CAP: Option<StreamingCap> = conjunction_streaming_cap(
+        A::STREAMING_CAP,
+        A::PRESERVES_STREAMING_BOUND,
+        B::STREAMING_CAP,
+    );
+    const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
     const PRESERVES_STREAMING_BOUND: bool =
         A::PRESERVES_STREAMING_BOUND && B::PRESERVES_STREAMING_BOUND;
 
@@ -1459,16 +1831,31 @@ where
     {
         deserialize_pair_capped_raw::<T, E, A, IdLift, B, IdLift, _, _, _>(deserializer, map_err)
     }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, Out, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<T, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnOnce(T) -> Result<T, Out>,
+    {
+        deserialize_pair_capped_witness::<T, A, B, _, _, _>(deserializer, on_overflow)
+    }
 }
 
 impl<'de, T, E, R, L> DeserializeRule<'de, T> for LiftErr<R, L, E>
 where
-    T: StableModel,
+    T: StableModel + serde::Deserialize<'de>,
     E: Model + Display,
     R: DeserializeRule<'de, T>,
     L: ErrorLift<R::Error, E>,
 {
-    const HAS_STREAMING_CAP: bool = R::HAS_STREAMING_CAP;
+    const STREAMING_CAP: Option<StreamingCap> = R::STREAMING_CAP;
+    const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
     const PRESERVES_STREAMING_BOUND: bool = R::PRESERVES_STREAMING_BOUND;
 
     #[inline]
@@ -1476,8 +1863,7 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let inner = R::deserialize_refined(deserializer)?;
-        Ok(Self::from_inner_refined(inner))
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
     }
 
     #[inline]
@@ -1505,6 +1891,20 @@ where
     {
         R::deserialize_capped_raw(deserializer, |err| map_err(L::lift(err)))
     }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, Out, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<T, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnOnce(T) -> Result<T, Out>,
+    {
+        R::deserialize_capped_with_witness(deserializer, on_overflow)
+    }
 }
 
 impl<'de, T, E, A, LA, B, LB> DeserializeRule<'de, T> for AndLift<A, LA, B, LB, E>
@@ -1516,8 +1916,12 @@ where
     B: DeserializeRule<'de, T>,
     LB: ErrorLift<B::Error, E>,
 {
-    const HAS_STREAMING_CAP: bool =
-        A::HAS_STREAMING_CAP || (A::PRESERVES_STREAMING_BOUND && B::HAS_STREAMING_CAP);
+    const STREAMING_CAP: Option<StreamingCap> = conjunction_streaming_cap(
+        A::STREAMING_CAP,
+        A::PRESERVES_STREAMING_BOUND,
+        B::STREAMING_CAP,
+    );
+    const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
     const PRESERVES_STREAMING_BOUND: bool =
         A::PRESERVES_STREAMING_BOUND && B::PRESERVES_STREAMING_BOUND;
 
@@ -1557,6 +1961,20 @@ where
     {
         deserialize_pair_capped_raw::<T, E, A, LA, B, LB, _, _, _>(deserializer, map_err)
     }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, Out, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<T, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnOnce(T) -> Result<T, Out>,
+    {
+        deserialize_pair_capped_witness::<T, A, B, _, _, _>(deserializer, on_overflow)
+    }
 }
 
 fn fmt_disjunction_errors(
@@ -1587,26 +2005,58 @@ impl<E: Display> Display for DisjunctionErrors<'_, E> {
     }
 }
 
+struct OwnedDisjunctionErrors<E, const N: usize>([E; N]);
+
+impl<E: Display, const N: usize> Display for OwnedDisjunctionErrors<E, N> {
+    #[inline]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&DisjunctionErrors(&self.0), f)
+    }
+}
+
+#[inline]
+fn parse_disjunction_with_err<'de, T, R, E, const N: usize, D, Out, F>(
+    deserializer: D,
+    mut map_err: F,
+) -> Result<Refined<T, R>, D::Error>
+where
+    T: StableModel + serde::Deserialize<'de>,
+    E: Display,
+    R: DeserializeRule<'de, T> + Rule<T, Error = [E; N]>,
+    D: serde::Deserializer<'de>,
+    Out: Display,
+    F: FnMut([E; N]) -> Out,
+{
+    let raw = R::deserialize_capped_raw(deserializer, &mut map_err)?;
+    Refined::<T, R>::try_new(raw).map_err(|errs| serde::de::Error::custom(map_err(errs)))
+}
+
+#[inline]
 fn parse_disjunction<'de, T, R, E, const N: usize, D>(
     deserializer: D,
 ) -> Result<Refined<T, R>, D::Error>
 where
     T: StableModel + serde::Deserialize<'de>,
     E: Display,
-    R: Rule<T, Error = [E; N]>,
+    R: DeserializeRule<'de, T> + Rule<T, Error = [E; N]>,
     D: serde::Deserializer<'de>,
 {
-    let raw = T::deserialize(deserializer)?;
-    Refined::<T, R>::try_new(raw).map_err(|errs| serde::de::Error::custom(DisjunctionErrors(&errs)))
+    parse_disjunction_with_err(deserializer, OwnedDisjunctionErrors)
 }
 
 impl<'de, T, E, A, B> DeserializeRule<'de, T> for Or<A, B>
 where
     T: StableModel + VerifiedClone + serde::Deserialize<'de>,
     E: Model + Display,
-    A: Rule<T, Error = E> + OrCompatible<T, B>,
-    B: Rule<T, Error = E>,
+    A: DeserializeRule<'de, T> + Rule<T, Error = E> + OrCompatible<T, B>,
+    B: DeserializeRule<'de, T> + Rule<T, Error = E>,
 {
+    const STREAMING_CAP: Option<StreamingCap> =
+        disjunction_streaming_cap(A::STREAMING_CAP, B::STREAMING_CAP);
+    const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
+    const PRESERVES_STREAMING_BOUND: bool =
+        A::PRESERVES_STREAMING_BOUND && B::PRESERVES_STREAMING_BOUND;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<T, Self>, D::Error>
     where
@@ -1614,22 +2064,62 @@ where
     {
         parse_disjunction(deserializer)
     }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, Out, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<T, Self>, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        parse_disjunction_with_err(deserializer, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, Out, F>(deserializer: D, mut map_err: F) -> Result<T, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        Self::deserialize_capped_with_witness(deserializer, |witness| {
+            Self::refine(witness).map_err(&mut map_err)
+        })
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, Out, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<T, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnOnce(T) -> Result<T, Out>,
+    {
+        deserialize_disjunction_capped_witness::<T, A, B, _, _, _>(deserializer, on_overflow)
+    }
 }
 
-/// Preserves `R`'s streaming wire-cap `DoS` bound (aborting immediately at
-/// `MAX + 1` via `R::deserialize_capped_raw`), then narrows through
-/// [`Refined::try_new`] so every non-overflow rejection surfaces `M`'s mapped
-/// domain error via a genuine Verus-verified `Rejected` witness (`ARC-L4-01`,
-/// `VS-CORE-07`, `VS-TCB-02`).
+/// Preserves `R`'s streaming wire-cap `DoS` bound while routing both overflow
+/// and non-overflow rejections through [`Refined::try_new`] / `Self::refine`
+/// so `M::map_error` always runs on a genuine Verus-verified `Rejected`
+/// witness (`ARC-L4-01`, `VS-CORE-07`, `VS-TCB-02`).
 impl<'de, T, R, M> DeserializeRule<'de, T> for MapErr<R, M>
 where
     T: StableModel + serde::Deserialize<'de>,
     R: DeserializeRule<'de, T>,
-    R::Error: Display,
     M: VerifiedErrorMapper<T, R>,
     M::Error: Display,
 {
-    const HAS_STREAMING_CAP: bool = R::HAS_STREAMING_CAP;
+    const STREAMING_CAP: Option<StreamingCap> = R::STREAMING_CAP;
+    const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
     const PRESERVES_STREAMING_BOUND: bool = R::PRESERVES_STREAMING_BOUND;
 
     #[inline]
@@ -1651,19 +2141,35 @@ where
         Out: Display,
         F: FnMut(Self::Error) -> Out,
     {
-        let raw = R::deserialize_capped_raw(deserializer, core::convert::identity)?;
+        let raw = Self::deserialize_capped_raw(deserializer, &mut map_err)?;
         Refined::<T, Self>::try_new(raw).map_err(|err| serde::de::Error::custom(map_err(err)))
     }
 
     #[inline]
-    fn deserialize_capped_raw<D, Out, F>(deserializer: D, _map_err: F) -> Result<T, D::Error>
+    fn deserialize_capped_raw<D, Out, F>(deserializer: D, mut map_err: F) -> Result<T, D::Error>
     where
         T: serde::Deserialize<'de>,
         D: serde::Deserializer<'de>,
         Out: Display,
         F: FnMut(Self::Error) -> Out,
     {
-        R::deserialize_capped_raw(deserializer, core::convert::identity)
+        R::deserialize_capped_with_witness(deserializer, |witness| {
+            Self::refine(witness).map_err(&mut map_err)
+        })
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, Out, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<T, D::Error>
+    where
+        T: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnOnce(T) -> Result<T, Out>,
+    {
+        R::deserialize_capped_with_witness(deserializer, on_overflow)
     }
 }
 
@@ -1683,10 +2189,13 @@ macro_rules! impl_all_deserialize {
             $($Rest: DeserializeRule<'de, T> + Rule<T, Error = E>,)+
             $($CL: PipelineCompatible<T, $CR, Error = E>,)+
         {
-            const HAS_STREAMING_CAP: bool =
-                <$Prefix as DeserializeRule<'de, T>>::HAS_STREAMING_CAP
-                    || (<$Prefix as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND
-                        && <$Last as DeserializeRule<'de, T>>::HAS_STREAMING_CAP);
+            const STREAMING_CAP: Option<StreamingCap> = conjunction_streaming_cap(
+                <$Prefix as DeserializeRule<'de, T>>::STREAMING_CAP,
+                <$Prefix as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND,
+                <$Last as DeserializeRule<'de, T>>::STREAMING_CAP,
+            );
+
+            const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
 
             const PRESERVES_STREAMING_BOUND: bool =
                 <$Prefix as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND
@@ -1732,6 +2241,23 @@ macro_rules! impl_all_deserialize {
                 deserialize_pair_capped_raw::<T, E, $Prefix, IdLift, $Last, IdLift, _, _, _>(
                     deserializer,
                     map_err,
+                )
+            }
+
+            #[inline]
+            fn deserialize_capped_with_witness<D, Out, F>(
+                deserializer: D,
+                on_overflow: F,
+            ) -> Result<T, D::Error>
+            where
+                T: serde::Deserialize<'de>,
+                D: serde::Deserializer<'de>,
+                Out: Display,
+                F: FnOnce(T) -> Result<T, Out>,
+            {
+                deserialize_pair_capped_witness::<T, $Prefix, $Last, _, _, _>(
+                    deserializer,
+                    on_overflow,
                 )
             }
         }
@@ -1834,10 +2360,13 @@ macro_rules! impl_all_lift_deserialize {
             $B1: PipelineCompatible<T, $B2>,
             $($CL: PipelineCompatible<T, $CR, Error = E>,)*
         {
-            const HAS_STREAMING_CAP: bool =
-                <$Prefix as DeserializeRule<'de, T>>::HAS_STREAMING_CAP
-                    || (<$Prefix as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND
-                        && <$Last as DeserializeRule<'de, T>>::HAS_STREAMING_CAP);
+            const STREAMING_CAP: Option<StreamingCap> = conjunction_streaming_cap(
+                <$Prefix as DeserializeRule<'de, T>>::STREAMING_CAP,
+                <$Prefix as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND,
+                <$Last as DeserializeRule<'de, T>>::STREAMING_CAP,
+            );
+
+            const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
 
             const PRESERVES_STREAMING_BOUND: bool =
                 <$Prefix as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND
@@ -1883,6 +2412,23 @@ macro_rules! impl_all_lift_deserialize {
                 deserialize_pair_capped_raw::<T, E, $Prefix, $PrefixLift, $Last, $LastLift, _, _, _>(
                     deserializer,
                     map_err,
+                )
+            }
+
+            #[inline]
+            fn deserialize_capped_with_witness<D, Out, F>(
+                deserializer: D,
+                on_overflow: F,
+            ) -> Result<T, D::Error>
+            where
+                T: serde::Deserialize<'de>,
+                D: serde::Deserializer<'de>,
+                Out: Display,
+                F: FnOnce(T) -> Result<T, Out>,
+            {
+                deserialize_pair_capped_witness::<T, $Prefix, $Last, _, _, _>(
+                    deserializer,
+                    on_overflow,
                 )
             }
         }
@@ -1972,14 +2518,30 @@ impl_all_lift_deserialize!(
 );
 
 macro_rules! impl_any_deserialize {
-    ($count:literal; $($R:ident),+ $(,)?) => {
-        impl<'de, T, E, $($R),+> DeserializeRule<'de, T> for Any<($($R,)+)>
+    (
+        count: $count:literal;
+        head: $Head:ident;
+        rest: [$($Rest:ident),+];
+        tail: $Tail:ty;
+    ) => {
+        impl<'de, T, E, $Head, $($Rest),+> DeserializeRule<'de, T> for Any<($Head, $($Rest,)+)>
         where
             T: StableModel + VerifiedClone + serde::Deserialize<'de>,
             E: Model + Display,
-            $($R: Rule<T, Error = E>,)+
+            $Head: DeserializeRule<'de, T> + Rule<T, Error = E>,
+            $($Rest: DeserializeRule<'de, T> + Rule<T, Error = E>,)+
             Self: Rule<T, Error = [E; $count]>,
+            $Tail: DeserializeRule<'de, T>,
         {
+            const STREAMING_CAP: Option<StreamingCap> = disjunction_streaming_cap(
+                <$Head as DeserializeRule<'de, T>>::STREAMING_CAP,
+                <$Tail as DeserializeRule<'de, T>>::STREAMING_CAP,
+            );
+            const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
+            const PRESERVES_STREAMING_BOUND: bool =
+                <$Head as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND
+                    && <$Tail as DeserializeRule<'de, T>>::PRESERVES_STREAMING_BOUND;
+
             #[inline]
             fn deserialize_refined<D>(deserializer: D) -> Result<Refined<T, Self>, D::Error>
             where
@@ -1987,17 +2549,64 @@ macro_rules! impl_any_deserialize {
             {
                 parse_disjunction(deserializer)
             }
+
+            #[inline]
+            fn deserialize_refined_with_err<D, Out, F>(
+                deserializer: D,
+                map_err: F,
+            ) -> Result<Refined<T, Self>, D::Error>
+            where
+                T: serde::Deserialize<'de>,
+                D: serde::Deserializer<'de>,
+                Out: Display,
+                F: FnMut(Self::Error) -> Out,
+            {
+                parse_disjunction_with_err(deserializer, map_err)
+            }
+
+            #[inline]
+            fn deserialize_capped_raw<D, Out, F>(
+                deserializer: D,
+                mut map_err: F,
+            ) -> Result<T, D::Error>
+            where
+                T: serde::Deserialize<'de>,
+                D: serde::Deserializer<'de>,
+                Out: Display,
+                F: FnMut(Self::Error) -> Out,
+            {
+                Self::deserialize_capped_with_witness(deserializer, |witness| {
+                    Self::refine(witness).map_err(&mut map_err)
+                })
+            }
+
+            #[inline]
+            fn deserialize_capped_with_witness<D, Out, F>(
+                deserializer: D,
+                on_overflow: F,
+            ) -> Result<T, D::Error>
+            where
+                T: serde::Deserialize<'de>,
+                D: serde::Deserializer<'de>,
+                Out: Display,
+                F: FnOnce(T) -> Result<T, Out>,
+            {
+                deserialize_disjunction_capped_witness::<T, $Head, $Tail, _, _, _>(
+                    deserializer,
+                    on_overflow,
+                )
+            }
         }
     };
 }
 
-impl_any_deserialize!(2; R1, R2);
-impl_any_deserialize!(3; R1, R2, R3);
-impl_any_deserialize!(4; R1, R2, R3, R4);
-impl_any_deserialize!(5; R1, R2, R3, R4, R5);
-impl_any_deserialize!(6; R1, R2, R3, R4, R5, R6);
-impl_any_deserialize!(7; R1, R2, R3, R4, R5, R6, R7);
-impl_any_deserialize!(8; R1, R2, R3, R4, R5, R6, R7, R8);
+impl_any_deserialize!(count: 2; head: R1; rest: [R2]; tail: R2;);
+impl_any_deserialize!(count: 3; head: R1; rest: [R2, R3]; tail: Any<(R2, R3)>;);
+impl_any_deserialize!(count: 4; head: R1; rest: [R2, R3, R4]; tail: Any<(R2, R3, R4)>;);
+impl_any_deserialize!(count: 5; head: R1; rest: [R2, R3, R4, R5]; tail: Any<(R2, R3, R4, R5)>;);
+impl_any_deserialize!(count: 6; head: R1; rest: [R2, R3, R4, R5, R6]; tail: Any<(R2, R3, R4, R5, R6)>;);
+impl_any_deserialize!(count: 7; head: R1; rest: [R2, R3, R4, R5, R6, R7]; tail: Any<(R2, R3, R4, R5, R6, R7)>;);
+impl_any_deserialize!(count: 8; head: R1; rest: [R2, R3, R4, R5, R6, R7, R8]; tail: Any<(R2, R3, R4, R5, R6, R7, R8)>;);
 
 // ─── Layer 2 `ClosedSet` & `TotalMap` serde impls ────────────────────────────
 

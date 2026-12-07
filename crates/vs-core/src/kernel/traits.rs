@@ -23,10 +23,13 @@ pub trait Model {
 /// Persistence marker for carriers whose logical model cannot change through
 /// a shared reference `&self` (`VS-CORE-02`).
 ///
-/// Built-in library carriers enforce immutability-through-`&self` structurally.
-/// Unsealed so consumer structs may implement it under the documented
-/// conditional persistence contract (never wrapping interior-mutability types
-/// such as `Cell` or `RefCell`).
+/// Built-in scalar and container carriers enforce immutability-through-`&self`
+/// structurally (modulo generic element types), while [`Opaque<T>`] requires
+/// `T: Copy` to block owned interior-mutability types (callers must still not
+/// wrap shared references to interior-mutable state such as `&Cell<T>` or
+/// `&Atomic*`). Unsealed so consumer structs may implement it under the
+/// documented conditional persistence contract (never wrapping
+/// interior-mutability types such as `Cell` or `RefCell`).
 pub trait StableModel: Model {
 
 }
@@ -90,16 +93,18 @@ pub trait VerifiedOrd: VerifiedEq {
 /// (`VS-CORE-04`).
 ///
 /// Supplies [`StableModel`] and [`VerifiedClone`] ONLY when `T: Copy`: Rust
-/// structurally forbids [`Copy`] on interior-mutability types (`UnsafeCell`,
-/// `Cell`, `RefCell`, `Mutex`, atomics), enforcing [`StableModel`]'s
-/// immutability-through-`&self` contract in ordinary Rust builds while bitwise
-/// `Copy` preserves exact identity. Non-`Copy` foreign types needing verified
-/// persistence, cloning, equality, or ordering should use a local newtype with
-/// per-type evidence.
+/// structurally forbids [`Copy`] on owned interior-mutability types
+/// (`UnsafeCell`, `Cell`, `RefCell`, `Mutex`, atomics), while bitwise `Copy`
+/// preserves exact identity. Because shared references are `Copy` and stable
+/// Rust has no `Freeze` trait, callers must still uphold [`StableModel`]'s
+/// immutability-through-`&self` contract by not wrapping shared references to
+/// interior-mutable state (such as `&Cell<T>` or `&Atomic*`). Non-`Copy`
+/// foreign types needing verified persistence, cloning, equality, or ordering
+/// should use a local newtype with per-type evidence.
 ///
-/// Interior-mutability types (such as [`core::cell::Cell`]) cannot implement
-/// [`Copy`], so wrapping them in `Opaque` fails to satisfy [`StableModel`] at
-/// compile time:
+/// Owned interior-mutability types (such as [`core::cell::Cell`]) cannot
+/// implement [`Copy`], so wrapping them in `Opaque` fails to satisfy
+/// [`StableModel`] at compile time:
 ///
 /// ```compile_fail
 /// use core::cell::Cell;
