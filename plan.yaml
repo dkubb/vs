@@ -1233,3 +1233,40 @@ tasks:
   git_worktree_path: /Users/dkubb/workspace/dkubb/vs-wt/FM-07
   git_base_revision: 65acb2d320f90793ef3caf30a4673c6bdc8e43f0
   git_head_revision: 65acb2d320f90793ef3caf30a4673c6bdc8e43f0
+- id: POL-01
+  title: 'Harden scripts/verify against include!/non-.rs #[path], turbofish Refined, override warnings, and macro false positives (G3, G4, G5, G9)'
+  description: 'Close Fable Pass 2 residuals G3 (ban include! and non-.rs #[path]), G4 (catch Refined::<...>{} and Self { inner: ... } in macros outside kernel/carrier.rs), G5 (warn on VS_VERIFY_* env overrides and fail closed if TCB heading missing), and G9 (narrow FORBIDDEN_MACRO_IDENTS so benign local identifiers in println!/assert!/dbg! do not false-positive while still blocking all cheat calls/attrs/macros). Add unit tests and tests/verify_gate.rs live controls.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FAB-06
+- id: POL-02
+  title: Add Or/Any max-disjunct streaming caps, fix MapErr overflow error mapping, and clarify Opaque Copy caveat (G1, G8, G2)
+  description: 'Close Fable Pass 2 residuals G1 (stream Or/Any with the loosest finite disjunct cap and investigate AllItems inner streaming), G8 (preserve M::map_error on MapErr<LenItems> streaming overflow), and G2 (honestly document stable-Rust &Cell/&Atomic* caveat on impl<T: Copy> StableModel for Opaque<T>). Follow surface-hardening repro->fix->guard->sibling-sweep protocol.'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FAB-06
+- id: POL-03
+  title: Fix refinement! AsRef ambiguity, silence all Verus auto-trigger notes, and add NormalRelativePath (DOG-04, DOG-05, DOG-06)
+  description: 'Close remaining RTI dogfooding items DOG-04 (suppress auto impl AsRef<Carrier> in refinement! when an explicit impl AsRef<...>; is declared, with prelude-free downstream inference test and macro sibling sweep), DOG-05 (add explicit #[trigger] annotations eliminating all automatically chose triggers notes across vs-core), and DOG-06 (add Verus-verified NormalRelativePath rejecting dot segments with Implies->RelativePath, Schema, and proptest support).'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - FAB-06
+- id: POL-04
+  title: Ratchet zero Verus trigger notes in scripts/verify, wire NormalRelativePath serde, and sync docs (G2/G6/G7/DOG-05)
+  description: Add zero automatically-chose-triggers ratchet to scripts/verify, wire NormalRelativePath DeserializeRule if needed, fix stale ARCHITECTURE.md:480 Opaque impl, document SizeProfile byte-vs-char behavior (G6), tighten DecimalInterval vs Schema::intersect associativity wording in docs/verification.md (G7), and sync all counts.
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - POL-01
+  - POL-02
+  - POL-03
+- id: POL-05
+  title: 'Run final integrated offline gates and push verified main to Draft PR #1'
+  description: 'Verify all integrated offline gates (bootstrap-verus, scripts/verify with 0 trigger notes, just ci, just coverage, just verify-gate, just kani, cargo deny, zero latest tags) and push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1).'
+  status: pending
+  assignee: https://github.com/dkubb
+  depends_on:
+  - POL-04
