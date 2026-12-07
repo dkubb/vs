@@ -101,14 +101,20 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   modules so every uninterpreted spec function must use canonical
   `uninterp spec fn` and pass 1:1 `TCB_MANIFEST` accounting (while continuing
   to allow bodyless `TraitItem::Fn` declarations); enforces a 1:1
-  `OPAQUE_SPEC_MANIFEST` ledger over every `#[verifier::opaque]` item across
-  the workspace (keeping sound `opaque` spec functions separate from unsound
-  `TCB_MANIFEST`) AND forbids disguised `uninterp` stubs (`#[verifier::opaque]`
-  spec functions whose body reduces to a constant boolean `true` or `false`
-  after peeling leading `let`/`const`/discarded statements, blocks, casts,
-  `return`, unary `!`, constant boolean binary/Verus `&&&`/`|||` ops, and
-  agreeing `if`/`match` branches, across free, `impl`, and trait default
-  methods); parses `#[cfg_attr(...)]`
+  `OPAQUE_SPEC_MANIFEST` ledger over every `#[verifier::opaque]` and
+  `#[verifier::opaque_outside_module]` item across the workspace (keeping sound
+  `opaque` spec functions separate from unsound `TCB_MANIFEST`, rejecting
+  non-item verifier TCB/opaque attributes fail-closed, scoping `Gate::VALID`
+  strictly to `crates/vs-core/src`, banning non-direct `FORBIDDEN_CALLS`
+  function-value paths and `extern crate self` inside `vs-core`, and scoping
+  `coverage(off)` to top-level `kernel/laws.rs::unwrap_proved_some`) AND
+  forbids disguised `uninterp` stubs (`#[verifier::opaque]` /
+  `#[verifier::opaque_outside_module]` spec functions whose body reduces to a
+  constant boolean `true` or `false` after peeling leading `let`/`const`/
+  discarded statements, typed/parenthesized bindings, blocks, `as bool` casts,
+  references/derefs, `return`, unary `!`, constant boolean binary/Verus
+  `&&&`/`|||` ops, and agreeing `if`/`match` branches, across free, `impl`, and
+  trait default methods); parses `#[cfg_attr(...)]`
   fail-closed (supporting Rust 1.88+ `cfg_boolean_literals` such as `true`,
   `not(false)`, `all(...)`, and `any(...)`, recursively descending into nested
   `cfg_attr(...)`, and emitting an explicit hygiene violation on any
@@ -141,10 +147,10 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
   `TCB_MANIFEST`, and every manifest symbol must be explicitly mentioned inside
   a backticked code span scoped to its owning file in `docs/verification.md`'s
   TCB inventory section.
-- **Verify-gate negative controls (`just verify-gate`):** runs all **52/52**
+- **Verify-gate negative controls (`just verify-gate`):** runs all **53/53**
   control tests in `tests/verify_gate.rs` via `cargo nextest` (triggered in
   `.github/workflows/ci.yml` on `push` to `main` and on `pull_request` in the
-  pinned `ubuntu-24.04` `verify-gate` job alongside all **36/36**
+  pinned `ubuntu-24.04` `verify-gate` job alongside all **37/37**
   `rust-script --test scripts/verify` unit tests), covering AST hygiene
   rejections (including `assume(false)` inside TCB files, unlisted
   `#[verifier::external_body]` inside TCB files, `macro_rules!` hiding
@@ -1251,8 +1257,8 @@ backticked code span in this section:
      re-exports); detailed in **Unicode TCB** below.
 4. **Development Scripts (`scripts/`):** `scripts/bootstrap-verus`,
    `scripts/verify`, and `scripts/support.rs` run via `rust-script` and are
-   covered by `rust-script --test` (`36/36`) and `tests/verify_gate.rs`
-   (`52/52`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
+   covered by `rust-script --test` (`37/37`) and `tests/verify_gate.rs`
+   (`53/53`, `just verify-gate`); `scripts/check-coverage` is a fail-closed
    bash + POSIX `awk` 4-axis branch-coverage wrapper invoked by `just coverage`,
    `scripts/hooks/pre-push`, and `ci.yml`; `scripts/verus-mutants-oracle` is a
    pure-bash zero-compile Verus oracle wrapper invoked by `cargo-verus-mutants`.

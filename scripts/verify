@@ -121,6 +121,10 @@ const TCB_VERIFIER_ATTRS: &[&str] = &[
     "external_type_specification",
 ];
 
+/// Verifier opacity attributes tracked in the 1:1 `OPAQUE_SPEC_MANIFEST`
+/// ledger across `crates/vs-core/src` and forbidden elsewhere.
+const OPAQUE_VERIFIER_ATTRS: &[&str] = &["opaque", "opaque_outside_module"];
+
 /// Function call identifiers forbidden everywhere (including inside TCB modules).
 ///
 /// Includes surface forms (`admit`, `assume`, `assume_new`) plus desugared
@@ -1816,6 +1820,7 @@ fn audit_source_file_with_ledgers(
         source_rank,
         current_mod_path,
         inline_mod_depth: 0,
+        inline_fn_depth: 0,
         inside_verus: false,
         inside_cfg_test: false,
         inside_gate_impl: false,
@@ -1823,6 +1828,7 @@ fn audit_source_file_with_ledgers(
         current_impl_self_ty: None,
         current_trait_name: None,
         suppress_cov_attr_check: false,
+        audited_item_attrs: BTreeSet::new(),
         violations,
         live_tcb_sites,
         live_opaque_sites,
@@ -1839,6 +1845,7 @@ struct FileAuditor<'a> {
     source_rank: Option<LayerRank>,
     current_mod_path: Vec<String>,
     inline_mod_depth: usize,
+    inline_fn_depth: usize,
     inside_verus: bool,
     inside_cfg_test: bool,
     inside_gate_impl: bool,
@@ -1846,6 +1853,7 @@ struct FileAuditor<'a> {
     current_impl_self_ty: Option<String>,
     current_trait_name: Option<String>,
     suppress_cov_attr_check: bool,
+    audited_item_attrs: BTreeSet<usize>,
     violations: &'a mut Vec<String>,
     live_tcb_sites: Option<&'a mut Vec<TcbSite>>,
     live_opaque_sites: Option<&'a mut Vec<OpaqueSpecSite>>,
@@ -1883,23 +1891,25 @@ impl FileAuditor<'_> {
     ) {
         let mut verifier_names = Vec::new();
         for attr in attrs {
-            // `ALWAYS_FORBIDDEN_VERIFIER_ATTRS` and malformed `cfg_attr(...)`
-            // attributes are enforced fail-closed across every AST position
-            // (items, impl/trait items, closures, loops, statements) inside
-            // `visit_attribute`. Here we enforce TCB-scoped attributes and
-            // record 1:1 TCB and opaque-spec ledger sites.
+            self.audited_item_attrs
+                .insert(std::ptr::from_ref(attr) as usize);
+            // `ALWAYS_FORBIDDEN_VERIFIER_ATTRS`, non-item `TCB_VERIFIER_ATTRS`/
+            // `OPAQUE_VERIFIER_ATTRS`, and malformed `cfg_attr(...)` attributes
+            // are enforced fail-closed across every AST position inside
+            // `visit_attribute`. Here we enforce item-scoped TCB/opaque rules
+            // and record 1:1 ledger sites.
             let _ = extract_verifier_attr_names(attr, &mut verifier_names);
         }
         let has_ext_type = verifier_names
             .iter()
             .any(|name| name == "external_type_specification");
         for name in verifier_names {
-            if name == "opaque" {
+            if OPAQUE_VERIFIER_ATTRS.contains(&name.as_str()) {
                 if self.is_vs_core_src {
                     self.record_opaque(symbol);
                 } else {
                     self.push(format!(
-                        "forbidden unlisted `#[verifier::opaque]` site `{symbol}` outside `crates/vs-core/src`"
+                        "forbidden unlisted `#[verifier::{name}]` site `{symbol}` outside `crates/vs-core/src`"
                     ));
                 }
                 continue;
@@ -1943,6 +1953,7 @@ impl FileAuditor<'_> {
             let allow_schema_regex_uninterp = self.is_vs_core_src
                 && self.rel_path == SCHEMA_UNINTERP_ALLOWED_FILE
                 && self.inline_mod_depth == 0
+                && self.inline_fn_depth == 0
                 && !self.inside_cfg_test
                 && symbol == SCHEMA_UNINTERP_ALLOWED_FN;
             if self.is_tcb || allow_schema_regex_uninterp {
@@ -1981,12 +1992,15 @@ impl FileAuditor<'_> {
         for attr in attrs {
             let _ = extract_verifier_attr_names(attr, &mut verifier_names);
         }
-        if !verifier_names.iter().any(|name| name == "opaque") {
+        let Some(opaque_attr) = verifier_names
+            .iter()
+            .find(|name| OPAQUE_VERIFIER_ATTRS.contains(&name.as_str()))
+        else {
             return;
-        }
+        };
         if let Some(val) = block_const_bool(block) {
             self.push(format!(
-                "forbidden `#[verifier::opaque]` spec function `{symbol}` with constant boolean body `{val}` (disguised `uninterp` stub; use canonical `uninterp spec fn` in TCB_MANIFEST or provide a real body)"
+                "forbidden `#[verifier::{opaque_attr}]` spec function `{symbol}` with constant boolean body `{val}` (disguised `uninterp` stub; use canonical `uninterp spec fn` in TCB_MANIFEST or provide a real body)"
             ));
         }
     }
@@ -2376,7 +2390,6 @@ impl FileAuditor<'_> {
                         attr_inner,
                         MacroScanCtx {
                             in_attr: true,
-                            in_paren_callee: false,
                             ..ctx
                         },
                     );
@@ -2407,8 +2420,6 @@ impl FileAuditor<'_> {
             if let Some((ident, next)) = cursor.ident() {
                 let name = ident_name(&ident);
                 let strict = ctx.in_macro_rules || ctx.in_attr || !ctx.allow_benign_expr_idents;
-                let followed_by_paren = cursor_group_delim_name(next)
-                    .is_some_and(|(kind, _, _)| kind == "Parenthesis");
                 let followed_by_path_sep = cursor_strip_path_sep(next).is_some();
                 let followed_by_bang = cursor_strip_punct(next, '!').is_some();
                 let followed_by_single_eq = cursor_strip_punct(next, '=')
@@ -2416,17 +2427,7 @@ impl FileAuditor<'_> {
 
                 if FORBIDDEN_ALWAYS_MACRO_IDENTS.contains(&name.as_str())
                     || (strict && FORBIDDEN_MACRO_IDENTS.contains(&name.as_str()))
-                {
-                    self.push(format!(
-                        "forbidden identifier `{name}` inside macro token stream"
-                    ));
-                } else if FORBIDDEN_CALLS.contains(&name.as_str())
-                    && (ctx.in_brace_block
-                        || ctx.in_paren_callee
-                        || prev_was_path_sep
-                        || followed_by_paren
-                        || followed_by_path_sep
-                        || followed_by_bang)
+                    || FORBIDDEN_CALLS.contains(&name.as_str())
                 {
                     self.push(format!(
                         "forbidden identifier `{name}` inside macro token stream"
@@ -2577,13 +2578,7 @@ impl FileAuditor<'_> {
                                 if let Some(("Parenthesis", allow_inner, after_allow)) =
                                     cursor_group_delim_name(after_attr)
                                 {
-                                    self.scan_macro_cursor(
-                                        allow_inner,
-                                        MacroScanCtx {
-                                            in_paren_callee: false,
-                                            ..ctx
-                                        },
-                                    );
+                                    self.scan_macro_cursor(allow_inner, ctx);
                                     prev_was_path_sep = false;
                                     prev_was_return_or_impl_ctx = false;
                                     prev_was_let = false;
@@ -2617,7 +2612,6 @@ impl FileAuditor<'_> {
                                 inner,
                                 MacroScanCtx {
                                     in_nested_verus: true,
-                                    in_paren_callee: false,
                                     ..ctx
                                 },
                             );
@@ -2655,25 +2649,8 @@ impl FileAuditor<'_> {
                 continue;
             }
 
-            if let Some((kind, inner, rest)) = cursor_group_delim_name(cursor) {
-                let child_ctx = match kind {
-                    "Brace" => MacroScanCtx {
-                        in_brace_block: true,
-                        in_paren_callee: false,
-                        ..ctx
-                    },
-                    "Parenthesis" => MacroScanCtx {
-                        in_paren_callee: ctx.in_paren_callee
-                            || cursor_group_delim_name(rest)
-                                .is_some_and(|(next_kind, _, _)| next_kind == "Parenthesis"),
-                        ..ctx
-                    },
-                    _ => MacroScanCtx {
-                        in_paren_callee: false,
-                        ..ctx
-                    },
-                };
-                self.scan_macro_cursor(inner, child_ctx);
+            if let Some((_, inner, rest)) = cursor_group_delim_name(cursor) {
+                self.scan_macro_cursor(inner, ctx);
                 prev_was_path_sep = false;
                 prev_was_return_or_impl_ctx = false;
                 prev_was_let = false;
@@ -2701,11 +2678,21 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
         self.check_meta_syntax_aliases(&attr.meta);
+        let audited_as_item = self
+            .audited_item_attrs
+            .contains(&(std::ptr::from_ref(attr) as usize));
         let mut verifier_names = Vec::new();
         let _ = extract_verifier_attr_names(attr, &mut verifier_names);
         for name in verifier_names {
             if ALWAYS_FORBIDDEN_VERIFIER_ATTRS.contains(&name.as_str()) {
                 self.push(format!("forbidden verifier attribute `#[verifier::{name}]`"));
+            } else if !audited_as_item
+                && (TCB_VERIFIER_ATTRS.contains(&name.as_str())
+                    || OPAQUE_VERIFIER_ATTRS.contains(&name.as_str()))
+            {
+                self.push(format!(
+                    "forbidden verifier attribute `#[verifier::{name}]` in non-item position"
+                ));
             }
         }
         if !self.suppress_cov_attr_check && attr_has_coverage_off(attr) {
@@ -2753,8 +2740,6 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 in_macro_rules: is_macro_rules,
                 in_nested_verus: self.inside_verus,
                 in_attr: false,
-                in_brace_block: false,
-                in_paren_callee: false,
                 allow_benign_expr_idents,
             },
         );
@@ -2799,6 +2784,12 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.check_item_attrs(&item_extern.attrs, false, &crate_name);
                 if crate_name == "verus_builtin_macros" {
                     self.push("forbidden `extern crate verus_builtin_macros`");
+                } else if self.is_vs_core_src
+                    && self.source_rank.is_some()
+                    && !self.inside_cfg_test
+                    && crate_name == "self"
+                {
+                    self.push("forbidden `extern crate self` aliasing inside stratified `vs-core` layer module");
                 } else if matches!(crate_name.as_str(), "vstd" | "__vstd" | "verus_builtin") {
                     if let Some((_, alias)) = &item_extern.rename {
                         let alias_name = ident_name(alias);
@@ -2820,6 +2811,7 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 let allow_cov = self.is_vs_core_src
                     && self.rel_path == COVERAGE_OFF_ALLOWED_FILE
                     && self.inline_mod_depth == 0
+                    && self.inline_fn_depth == 0
                     && !self.inside_cfg_test
                     && fn_name == COVERAGE_OFF_ALLOWED_FN;
                 let prev_suppress = self.suppress_cov_attr_check;
@@ -2830,7 +2822,9 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.suppress_cov_attr_check = prev_suppress;
                 self.visit_visibility(&item_fn.vis);
                 self.visit_signature(&item_fn.sig);
+                self.inline_fn_depth += 1;
                 self.visit_block(&item_fn.block);
+                self.inline_fn_depth -= 1;
                 return;
             }
             Item::Trait(item_trait) => {
@@ -2901,6 +2895,12 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 let sym = ident_name(&item_group.ident);
                 self.check_item_attrs(&item_group.attrs, false, &sym);
             }
+            Item::BroadcastUse(item_buse) => {
+                self.check_item_attrs(&item_buse.attrs, false, "<broadcast_use>");
+            }
+            Item::Global(item_global) => {
+                self.check_item_attrs(&item_global.attrs, false, "<global>");
+            }
             Item::ForeignMod(item_foreign) => {
                 self.check_item_attrs(&item_foreign.attrs, false, "<extern>");
             }
@@ -2934,9 +2934,14 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                 self.check_signature(sig, &sym);
                 self.check_bodyless_fn(sig, semi_token.is_some(), &sym);
                 self.check_opaque_const_stub(attrs, sig, block, &sym);
+                self.inline_fn_depth += 1;
+                visit::visit_impl_item(self, item);
+                self.inline_fn_depth -= 1;
+                return;
             }
             ImplItem::Const(ImplItemConst { attrs, ident, .. }) => {
-                let allow_gate_valid = self.inside_gate_impl && ident_eq(ident, "VALID");
+                let allow_gate_valid =
+                    self.is_vs_core_src && self.inside_gate_impl && ident_eq(ident, "VALID");
                 let sym = if allow_gate_valid {
                     prefix
                 } else {
@@ -3099,6 +3104,14 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
                         if FORBIDDEN_CALLS.contains(&name.as_str()) {
                             self.push(format!("forbidden call `{name}(...)`"));
                         }
+                    }
+                }
+            }
+            Expr::Path(expr_path) => {
+                if let Some(last) = expr_path.path.segments.last() {
+                    let name = ident_name(&last.ident);
+                    if FORBIDDEN_CALLS.contains(&name.as_str()) {
+                        self.push(format!("forbidden Verus directive reference `{name}`"));
                     }
                 }
             }
@@ -3296,18 +3309,97 @@ fn remove_pat_bindings(pat: &Pat, env: &mut BTreeMap<String, bool>) {
     }
 }
 
+/// Peel surrounding `Pat::Type` / `Pat::Paren` wrappers to extract a simple
+/// identifier binding (such as `let b: bool = true;` or `let (b) = true;`).
+fn peel_simple_ident_pat(mut pat: &Pat) -> Option<&Ident> {
+    loop {
+        match pat {
+            Pat::Ident(pat_ident) if pat_ident.subpat.is_none() => return Some(&pat_ident.ident),
+            Pat::Type(pat_type) => pat = &pat_type.pat,
+            Pat::Paren(pat_paren) => pat = &pat_paren.pat,
+            _ => return None,
+        }
+    }
+}
+
+/// Strip pattern bindings introduced by `if let ...` (including `&&`-chained
+/// `let` chains) from `env` before evaluating the `then` branch.
+fn remove_cond_let_bindings(expr: &Expr, env: &mut BTreeMap<String, bool>) {
+    match expr {
+        Expr::Let(expr_let) => remove_pat_bindings(&expr_let.pat, env),
+        Expr::Binary(bin) if matches!(bin.op, BinOp::And(_)) => {
+            remove_cond_let_bindings(&bin.left, env);
+            remove_cond_let_bindings(&bin.right, env);
+        }
+        Expr::Paren(paren) => remove_cond_let_bindings(&paren.expr, env),
+        Expr::Group(group) => remove_cond_let_bindings(&group.expr, env),
+        _ => {}
+    }
+}
+
+/// Return `true` iff `ty` is the primitive `bool` type (after peeling parens).
+fn is_bool_type(ty: &Type) -> bool {
+    if let Type::Path(type_path) = peel_type_parens(ty) {
+        return type_path.qself.is_none()
+            && type_path.path.segments.len() == 1
+            && ident_eq(&type_path.path.segments[0].ident, "bool");
+    }
+    false
+}
+
+struct ControlFlowFinder {
+    found_return: bool,
+    found_break: bool,
+}
+
+impl<'ast> Visit<'ast> for ControlFlowFinder {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match expr {
+            Expr::Return(_) => self.found_return = true,
+            Expr::Break(_) => self.found_break = true,
+            Expr::Closure(_) => return,
+            _ => {}
+        }
+        visit::visit_expr(self, expr);
+    }
+
+    fn visit_item(&mut self, _item: &'ast Item) {
+        // Nested items have their own control-flow scope.
+    }
+}
+
+fn expr_contains_return(expr: &Expr) -> bool {
+    let mut finder = ControlFlowFinder {
+        found_return: false,
+        found_break: false,
+    };
+    finder.visit_expr(expr);
+    finder.found_return
+}
+
+fn block_contains_break(block: &Block) -> bool {
+    let mut finder = ControlFlowFinder {
+        found_return: false,
+        found_break: false,
+    };
+    finder.visit_block(block);
+    finder.found_break
+}
+
 /// Return `Some(val)` when `expr` reduces to a constant boolean under `env`,
-/// peeling parentheses, macro groups, casts, nested blocks, explicit `return`,
-/// unary `!`, constant boolean binary ops (`&&`, `||`, `&`, `|`, `^`, `==`,
-/// `!=`, `==>`, `<==`, `<==>`, `===`, `!==`), Verus `&&&`/`|||` chains, and
-/// agreeing `if`/`match` branches.
+/// peeling parentheses, macro groups, `as bool` casts, references/derefs,
+/// blocks (unlabeled or break-free labeled), explicit `return`, unary `!`,
+/// constant boolean binary ops (`&&`, `||`, `&`, `|`, `^`, `==`, `!=`, `==>`,
+/// `<==`, `<==>`, `===`, `!==`), Verus `&&&`/`|||` chains, and agreeing
+/// `if`/`match` branches.
 fn expr_const_bool(expr: &Expr, env: &BTreeMap<String, bool>) -> Option<bool> {
     match expr {
         Expr::Paren(paren) => expr_const_bool(&paren.expr, env),
         Expr::Group(group) => expr_const_bool(&group.expr, env),
-        Expr::Cast(cast) => expr_const_bool(&cast.expr, env),
+        Expr::Cast(cast) if is_bool_type(&cast.ty) => expr_const_bool(&cast.expr, env),
+        Expr::Reference(expr_ref) => expr_const_bool(&expr_ref.expr, env),
         Expr::Block(expr_block) => {
-            if expr_block.label.is_none() {
+            if expr_block.label.is_none() || !block_contains_break(&expr_block.block) {
                 block_const_bool_with_env(&expr_block.block, env)
             } else {
                 None
@@ -3324,9 +3416,11 @@ fn expr_const_bool(expr: &Expr, env: &BTreeMap<String, bool>) -> Option<bool> {
             env.get(&ident_name(&expr_path.path.segments[0].ident))
                 .copied()
         }
-        Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
-            expr_const_bool(&unary.expr, env).map(|val| !val)
-        }
+        Expr::Unary(unary) => match unary.op {
+            UnOp::Not(_) => expr_const_bool(&unary.expr, env).map(|val| !val),
+            UnOp::Deref(_) => expr_const_bool(&unary.expr, env),
+            _ => None,
+        },
         Expr::Binary(bin) => {
             let lhs = expr_const_bool(&bin.left, env);
             let rhs = expr_const_bool(&bin.right, env);
@@ -3385,9 +3479,11 @@ fn expr_const_bool(expr: &Expr, env: &BTreeMap<String, bool>) -> Option<bool> {
             all_false.then_some(false)
         }
         Expr::If(expr_if) => {
+            let mut then_env = env.clone();
+            remove_cond_let_bindings(&expr_if.cond, &mut then_env);
             if let Some(cond) = expr_const_bool(&expr_if.cond, env) {
                 if cond {
-                    block_const_bool_with_env(&expr_if.then_branch, env)
+                    block_const_bool_with_env(&expr_if.then_branch, &then_env)
                 } else {
                     expr_if
                         .else_branch
@@ -3395,7 +3491,7 @@ fn expr_const_bool(expr: &Expr, env: &BTreeMap<String, bool>) -> Option<bool> {
                         .and_then(|(_, else_expr)| expr_const_bool(else_expr, env))
                 }
             } else {
-                let then_val = block_const_bool_with_env(&expr_if.then_branch, env)?;
+                let then_val = block_const_bool_with_env(&expr_if.then_branch, &then_env)?;
                 let else_val = expr_if
                     .else_branch
                     .as_ref()
@@ -3445,9 +3541,9 @@ fn block_const_bool_with_env(block: &Block, outer_env: &BTreeMap<String, bool>) 
                         None
                     }
                 });
-                if let Pat::Ident(pat_ident) = &local.pat {
-                    if pat_ident.subpat.is_none() {
-                        let name = ident_name(&pat_ident.ident);
+                if let Some(ident) = peel_simple_ident_pat(&local.pat) {
+                    if local.init.as_ref().is_none_or(|i| i.diverge.is_none()) {
+                        let name = ident_name(ident);
                         if let Some(val) = init_val {
                             local_env.insert(name, val);
                         } else {
@@ -3479,7 +3575,12 @@ fn block_const_bool_with_env(block: &Block, outer_env: &BTreeMap<String, bool>) 
             Stmt::Expr(expr, None) if idx == last_idx => {
                 return expr_const_bool(expr, &local_env);
             }
-            Stmt::Expr(_, Some(_)) | Stmt::Item(_) => {}
+            Stmt::Expr(expr, Some(_)) => {
+                if expr_contains_return(expr) {
+                    return None;
+                }
+            }
+            Stmt::Item(_) => {}
             _ => return None,
         }
     }
@@ -3769,8 +3870,6 @@ struct MacroScanCtx {
     in_macro_rules: bool,
     in_nested_verus: bool,
     in_attr: bool,
-    in_brace_block: bool,
-    in_paren_callee: bool,
     allow_benign_expr_idents: bool,
 }
 
@@ -7201,5 +7300,150 @@ impl E {
         for w in OPAQUE_SPEC_MANIFEST.windows(2) {
             assert!(w[0] < w[1], "OPAQUE_SPEC_MANIFEST must be strictly sorted");
         }
+    }
+
+    #[test]
+    fn abl2_sibling_sweep_hardening_guards_pass() {
+        // S1-1: `#[verifier::opaque_outside_module]` is tracked identically to `opaque`
+        // (both constant-stub check and ledgering / outside-vs-core ban).
+        let mut live_opaque = Vec::new();
+        let mut v = Vec::new();
+        audit_source_file_with_ledgers(
+            "algebra/schema.rs",
+            "verus! {\n#[verifier::opaque_outside_module]\npub open spec fn smuggled(_x: int) -> bool { true }\n}\n",
+            true,
+            &mut v,
+            None,
+            Some(&mut live_opaque),
+        );
+        assert!(
+            v.iter().any(|m| {
+                m.contains("forbidden `#[verifier::opaque_outside_module]` spec function `smuggled` with constant boolean body `true`")
+            }),
+            "opaque_outside_module constant stub must be rejected, got: {v:?}"
+        );
+        assert_eq!(
+            live_opaque,
+            vec![OpaqueSpecSite::new("algebra/schema.rs", "smuggled")]
+        );
+        let mut v_out = Vec::new();
+        audit_source_file(
+            "tests/verus_downstream/src/lib.rs",
+            "verus! {\n#[verifier::opaque_outside_module]\npub open spec fn smuggled(x: int) -> bool { x > 0 }\n}\n",
+            false,
+            &mut v_out,
+            None,
+        );
+        assert!(
+            v_out.iter().any(|m| {
+                m.contains("forbidden unlisted `#[verifier::opaque_outside_module]` site `smuggled` outside `crates/vs-core/src`")
+            }),
+            "opaque_outside_module outside vs-core must be rejected, got: {v_out:?}"
+        );
+
+        // S1-2: `impl Gate for Cheat { #[verifier::external_body] const VALID: () }`
+        // outside `crates/vs-core/src` must be rejected.
+        let mut v_gate = Vec::new();
+        audit_source_file(
+            "tests/verus_downstream/src/lib.rs",
+            "verus! {\ntrait Gate { const VALID: (); }\nstruct Cheat;\nimpl Gate for Cheat {\n    #[verifier::external_body]\n    const VALID: () = ();\n}\n}\n",
+            false,
+            &mut v_gate,
+            None,
+        );
+        assert!(
+            v_gate
+                .iter()
+                .any(|m| m.contains("forbidden verifier attribute `#[verifier::external_body]`")),
+            "Gate::VALID external_body outside vs-core must be rejected, got: {v_gate:?}"
+        );
+
+        // S1-3: non-direct `FORBIDDEN_CALLS` function-value references & macro args.
+        for bad_call in [
+            "verus! { proof fn f() { ({ admit })(); } }\n",
+            "verus! { proof fn f() { let g = admit; g(); } }\n",
+            "verus! { proof fn f() { (if true { verus_builtin::assume_ } else { verus_builtin::assume_ })(false); } }\n",
+            "fn f() { let _ = vec![admit]; }\n",
+        ] {
+            let mut v_call = Vec::new();
+            audit_source_file("kernel/laws.rs", bad_call, true, &mut v_call, None);
+            assert!(
+                !v_call.is_empty(),
+                "non-direct FORBIDDEN_CALLS `{bad_call}` must be rejected"
+            );
+        }
+
+        // S1-4 & S1-5: typed/paren let bindings, labeled blocks, and `*&true` are caught;
+        // valid `if let` shadowing, `as u8` casts, and early-return statements are NOT false-flagged.
+        for bad_opaque in [
+            "verus! { #[verifier::opaque] pub open spec fn s(_x: int) -> bool { let b: bool = true; b } }\n",
+            "verus! { #[verifier::opaque] pub open spec fn s(_x: int) -> bool { let (b) = !false; b } }\n",
+            "verus! { #[verifier::opaque] pub open spec fn s(_x: int) -> bool { 'a: { true } } }\n",
+            "verus! { #[verifier::opaque] pub open spec fn s(_x: int) -> bool { *&true } }\n",
+        ] {
+            let mut v_op = Vec::new();
+            audit_source_file("algebra/schema.rs", bad_opaque, true, &mut v_op, None);
+            assert!(
+                v_op.iter().any(|m| m.contains("constant boolean body `true`")),
+                "hostile rewrite `{bad_opaque}` must be caught, got: {v_op:?}"
+            );
+        }
+        for valid_opaque in [
+            "verus! { #[verifier::opaque] pub open spec fn ok(opt: Option<bool>) -> bool { let b = true; if let Some(b) = opt { b } else { true } } }\n",
+            "verus! { #[verifier::opaque] pub open spec fn ok(x: u8, y: u8) -> bool { ((true as u8) | x) == ((true as u8) | y) } }\n",
+            "verus! { #[verifier::opaque] pub open spec fn ok(x: int) -> bool { if x > 0 { return true; }; false } }\n",
+        ] {
+            let mut v_ok = Vec::new();
+            audit_source_file("algebra/schema.rs", valid_opaque, true, &mut v_ok, None);
+            assert!(
+                v_ok.is_empty(),
+                "valid non-constant opaque spec fn `{valid_opaque}` must not be false-flagged, got: {v_ok:?}"
+            );
+        }
+
+        // S1-6: non-item position `#[verifier::external_body]` / `#[verifier::opaque]` and
+        // `Item::BroadcastUse` / `Item::Global` fail closed.
+        for bad_pos in [
+            "verus! { #[verifier::external] broadcast use foo; }\n",
+            "verus! { fn f() { #[verifier::external_body] { let _ = 1; } } }\n",
+            "verus! { fn f() { #[verifier::opaque] let _ = 1; } }\n",
+        ] {
+            let mut v_pos = Vec::new();
+            audit_source_file("kernel/laws.rs", bad_pos, true, &mut v_pos, None);
+            assert!(
+                !v_pos.is_empty(),
+                "non-item / broadcast_use verifier attr `{bad_pos}` must fail closed"
+            );
+        }
+
+        // S1-7: `extern crate self` inside vs-core and nested `#[coverage(off)] fn unwrap_proved_some`.
+        let mut v_self = Vec::new();
+        audit_source_file(
+            "kernel/laws.rs",
+            "extern crate self as vs_core;\n",
+            true,
+            &mut v_self,
+            None,
+        );
+        assert!(
+            v_self
+                .iter()
+                .any(|m| m.contains("forbidden `extern crate self`")),
+            "extern crate self inside vs-core must be rejected, got: {v_self:?}"
+        );
+        let mut v_nested_cov = Vec::new();
+        audit_source_file(
+            "kernel/laws.rs",
+            "pub fn outer() {\n    #[coverage(off)]\n    fn unwrap_proved_some() {}\n}\n",
+            true,
+            &mut v_nested_cov,
+            None,
+        );
+        assert!(
+            v_nested_cov
+                .iter()
+                .any(|m| m.contains("forbidden `coverage(off)` attribute")),
+            "nested #[coverage(off)] fn unwrap_proved_some must be rejected, got: {v_nested_cov:?}"
+        );
     }
 }

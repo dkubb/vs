@@ -451,7 +451,7 @@ impl DownstreamFixture {
 }
 
 // ---------------------------------------------------------------------------
-// VerifyGate controls (35 tests)
+// VerifyGate controls (36 tests)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1018,6 +1018,33 @@ pub open spec fn unlisted_real(x: int) -> bool {
     let result = fixture.verify();
     result.assert_failure("scripts/verify on unlisted non-constant #[verifier::opaque] spec fn");
     result.assert_stderr_contains("lib.rs: unlisted `#[verifier::opaque]` site `unlisted_real`");
+}
+
+#[test]
+#[ignore = "verify-gate harness"]
+fn verify_gate_rejects_unlisted_opaque_outside_module_stub() {
+    let fixture = VerifyGateFixture::new();
+    let bad = replace_unique(
+        SENTINEL_LIB,
+        "} // verus!",
+        "/// Disguised `#[verifier::opaque_outside_module]` constant-bool stub.
+#[verifier::opaque_outside_module]
+pub open spec fn smuggled_outside_module(_x: int) -> bool {
+    let b: bool = true;
+    b
+}
+
+} // verus!",
+    );
+    fixture.write_lib(&bad);
+    let result = fixture.verify();
+    result.assert_failure("scripts/verify on #[verifier::opaque_outside_module] stub");
+    result.assert_stderr_contains(
+        "lib.rs: forbidden `#[verifier::opaque_outside_module]` spec function `smuggled_outside_module` with constant boolean body `true`",
+    );
+    result.assert_stderr_contains(
+        "lib.rs: unlisted `#[verifier::opaque]` site `smuggled_outside_module`",
+    );
 }
 
 // ---------------------------------------------------------------------------
