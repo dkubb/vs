@@ -1299,7 +1299,7 @@ tasks:
 - id: ABL-03
   title: Harden refinement! @check_residual_no_wildcard to recurse into delimited groups and @-bindings (AV2-L1)
   description: Make @check_residual_no_wildcard in macros/refinement.rs descend recursively into parenthesized pattern groups and @-bindings so unreachable (_), unreachable (A | _), and unreachable x @ _ are rejected at compile time without breaking valid payload wildcards; pin with compile_fail doctests and run independent sibling sweep across all macro token filters.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - POL-05
