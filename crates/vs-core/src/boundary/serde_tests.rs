@@ -5038,4 +5038,34 @@ fn ascii_case_transformers_preserve_capped_raw_witness_and_trim_semantics() {
     let trimmed_lower: Refined<String, AsciiLowercase<Trim<LenBytes<1, 8>>>> =
         serde_json::from_str(r#""   HeLLo   ""#).expect("trimmed lower ok");
     assert_eq!(trimmed_lower.as_inner(), "hello");
+
+    // Exact MAX-byte boundary on `StrByteCapWitnessVisitor` across `visit_str`,
+    // `visit_borrowed_str`, and `visit_string` must NOT invoke `on_overflow`.
+    let exact = "12345678";
+    let ok_str = <LenBytes<0, 8> as DeserializeRule<'_, String>>::deserialize_capped_with_witness(
+        StrOnlyDeserializer {
+            raw: exact,
+            borrowed: false,
+        },
+        |_| Err::<String, _>("unexpected overflow on exact cap"),
+    )
+    .expect("visit_str at exact MAX must not overflow");
+    assert_eq!(ok_str, exact);
+    let ok_borrowed =
+        <LenBytes<0, 8> as DeserializeRule<'_, String>>::deserialize_capped_with_witness(
+            StrOnlyDeserializer {
+                raw: exact,
+                borrowed: true,
+            },
+            |_| Err::<String, _>("unexpected overflow on exact cap"),
+        )
+        .expect("visit_borrowed_str at exact MAX must not overflow");
+    assert_eq!(ok_borrowed, exact);
+    let ok_owned =
+        <LenBytes<0, 8> as DeserializeRule<'_, String>>::deserialize_capped_with_witness(
+            serde::de::value::StringDeserializer::<serde::de::value::Error>::new(exact.to_string()),
+            |_| Err::<String, _>("unexpected overflow on exact cap"),
+        )
+        .expect("visit_string at exact MAX must not overflow");
+    assert_eq!(ok_owned, exact);
 }
