@@ -3430,13 +3430,14 @@ macro_rules! refinement {
         wire_arms = [$($wire_arms:tt)*],
         residual_toks = [$residual:pat $(,)?],
     ) => {
-        $crate::__vstd::prelude::verus! {
-            $(#[$eattr])*
-            #[derive(Debug, PartialEq, Eq)]
-            $($evis)* enum $error {
-                $($variants)*
-            }
+        #[$crate::__vstd::prelude::verus_verify]
+        $(#[$eattr])*
+        #[derive(Debug, PartialEq, Eq)]
+        $($evis)* enum $error {
+            $($variants)*
+        }
 
+        $crate::__vstd::prelude::verus! {
             impl $crate::kernel::Model for $error {
                 type M = Self;
 
@@ -3626,13 +3627,14 @@ macro_rules! refinement {
         spec_arms = [$($spec_arms:tt)*],
         total_arms = [$($total_arms:tt)*],
     ) => {
-        $crate::__vstd::prelude::verus! {
-            $(#[$eattr])*
-            #[derive(Debug, PartialEq, Eq)]
-            $($evis)* enum $error {
-                $($variants)*
-            }
+        #[$crate::__vstd::prelude::verus_verify]
+        $(#[$eattr])*
+        #[derive(Debug, PartialEq, Eq)]
+        $($evis)* enum $error {
+            $($variants)*
+        }
 
+        $crate::__vstd::prelude::verus! {
             impl $crate::kernel::Model for $error {
                 type M = Self;
 

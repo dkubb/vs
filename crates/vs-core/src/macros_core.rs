@@ -1454,13 +1454,14 @@ macro_rules! record_core {
         variants = [$($variants:tt)*],
         displays = [$($displays:tt)*],
     ) => {
-        $crate::__vstd::prelude::verus! {
-            $(#[$eattr])*
-            #[derive(Debug, PartialEq, Eq)]
-            $($vis)* enum $error {
-                $($variants)*
-            }
+        #[$crate::__vstd::prelude::verus_verify]
+        $(#[$eattr])*
+        #[derive(Debug, PartialEq, Eq)]
+        $($vis)* enum $error {
+            $($variants)*
+        }
 
+        $crate::__vstd::prelude::verus! {
             impl $crate::kernel::Model for $error {
                 type M = Self;
 

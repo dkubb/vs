@@ -1884,6 +1884,22 @@ impl FileAuditor<'_> {
         in_nested_verus: bool,
     ) {
         while !cursor.eof() {
+            if in_macro_rules
+                && !in_nested_verus
+                && self.is_vs_core_src
+                && matches!(self.rel_path, "macros/refinement.rs" | "macros_core.rs")
+            {
+                if let Some(after_hash) = cursor_strip_punct(cursor, '#') {
+                    if let Some(("Bracket", attr_inner, rest)) = cursor_group_delim_name(after_hash)
+                    {
+                        if is_bare_crate_verus_verify_attr(attr_inner) {
+                            cursor = rest;
+                            continue;
+                        }
+                    }
+                }
+            }
+
             if let Some((ident, next)) = cursor.ident() {
                 let name = ident_name(&ident);
 
@@ -2772,6 +2788,51 @@ fn cursor_strip_path_sep(cursor: Cursor<'_>) -> Option<Cursor<'_>> {
     cursor_strip_punct(after_first, ':')
 }
 
+/// Returns `true` iff `cursor` holds the exact argumentless attribute token
+/// stream `$crate::__vstd::prelude::verus_verify` and nothing else.
+///
+/// Used exclusively to allow `refinement!` and `record_core!` to mark emitted
+/// error `enum`s as transparent Verus datatypes without triggering Verus's
+/// undocumented `enum_synthesize` `arrow_*` methods under consumer
+/// `-D missing_docs`. Any argument list (such as `verus_verify(external_body)`)
+/// or dynamic metavariable fails the trailing `eof()` check and is rejected.
+fn is_bare_crate_verus_verify_attr(cursor: Cursor<'_>) -> bool {
+    let Some(c) = cursor_strip_punct(cursor, '$') else {
+        return false;
+    };
+    let Some((seg0, c)) = c.ident() else {
+        return false;
+    };
+    if !ident_eq(&seg0, "crate") {
+        return false;
+    }
+    let Some(c) = cursor_strip_path_sep(c) else {
+        return false;
+    };
+    let Some((seg1, c)) = c.ident() else {
+        return false;
+    };
+    if !ident_eq(&seg1, "__vstd") {
+        return false;
+    }
+    let Some(c) = cursor_strip_path_sep(c) else {
+        return false;
+    };
+    let Some((seg2, c)) = c.ident() else {
+        return false;
+    };
+    if !ident_eq(&seg2, "prelude") {
+        return false;
+    }
+    let Some(c) = cursor_strip_path_sep(c) else {
+        return false;
+    };
+    let Some((seg3, c)) = c.ident() else {
+        return false;
+    };
+    ident_eq(&seg3, "verus_verify") && c.eof()
+}
+
 fn cursor_group_delim_name(cursor: Cursor<'_>) -> Option<(&'static str, Cursor<'_>, Cursor<'_>)> {
     let (inner, delim, _span, rest) = cursor.any_group()?;
     let kind = match format!("{delim:?}").as_str() {
@@ -3564,6 +3625,57 @@ pub fn unwrap_proved_some<T>(opt: Option<T>) -> T {
         let mut violations = Vec::new();
         audit_source_file("kernel/carrier.rs", kernel_ok, true, &mut violations, None);
         assert!(violations.is_empty(), "got: {violations:?}");
+    }
+
+    #[test]
+    fn hygiene_allows_only_bare_macro_verus_verify_in_error_enum_macros() {
+        let bare_macro = r#"
+macro_rules! m {
+    ($name:ident) => {
+        #[$crate::__vstd::prelude::verus_verify]
+        pub enum $name { A { x: usize } }
+    };
+}
+"#;
+        for allowed_file in ["macros/refinement.rs", "macros_core.rs"] {
+            let mut violations = Vec::new();
+            audit_source_file(allowed_file, bare_macro, true, &mut violations, None);
+            assert!(
+                violations.is_empty(),
+                "expected bare macro verus_verify to pass in {allowed_file}, got: {violations:?}"
+            );
+        }
+
+        // Disallowed outside macros/refinement.rs and macros_core.rs.
+        let mut other_file_violations = Vec::new();
+        audit_source_file(
+            "primitive/string.rs",
+            bare_macro,
+            true,
+            &mut other_file_violations,
+            None,
+        );
+        assert!(
+            other_file_violations
+                .iter()
+                .any(|v| v.contains("verus_verify")),
+            "expected rejection in primitive/string.rs, got: {other_file_violations:?}"
+        );
+
+        // Disallowed with any arguments, metavariables, inside verus!, or on plain items.
+        for bad in [
+            "macro_rules! m { ($n:ident) => { #[$crate::__vstd::prelude::verus_verify(external_body)] pub enum $n {} }; }\n",
+            "macro_rules! m { ($n:ident, $($a:tt)*) => { #[$crate::__vstd::prelude::verus_verify($($a)*)] pub enum $n {} }; }\n",
+            "macro_rules! m { ($n:ident) => { $crate::__vstd::prelude::verus! { #[$crate::__vstd::prelude::verus_verify] pub enum $n {} } }; }\n",
+            "#[vstd::prelude::verus_verify]\npub enum Direct {}\n",
+        ] {
+            let mut violations = Vec::new();
+            audit_source_file("macros/refinement.rs", bad, true, &mut violations, None);
+            assert!(
+                violations.iter().any(|v| v.contains("verus_verify")),
+                "expected rejection for `{bad}`, got: {violations:?}"
+            );
+        }
     }
 
     #[test]

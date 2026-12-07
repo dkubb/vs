@@ -12,7 +12,6 @@
 //!    and `Opaque<CopyThirdParty>` with `Clone` + `VerifiedClone`.
 
 #![no_std]
-#![cfg_attr(verus_only, allow(missing_docs))]
 
 extern crate alloc;
 
@@ -29,31 +28,39 @@ use vstd::string::StrSliceExecFns;
 
 // ─── Local Prototype Stub Rules (pure Verus, zero TCB) ──────────────────────
 
-verus! {
+#[cfg_attr(verus_only, allow(missing_docs))]
+mod stub_error_scope {
+    use vs_core::{Model, StableModel};
+    use vstd::prelude::*;
 
-/// Structured error produced by the local prototype string rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StubError {
-    /// Input was empty after canonicalisation.
-    Empty,
-    /// Character at `index` failed the character predicate.
-    BadChar {
-        /// Zero-based character index of the first failing character.
-        index: usize,
-    },
-}
+    verus! {
+        /// Structured error produced by the local prototype string rules.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum StubError {
+            /// Input was empty after canonicalisation.
+            Empty,
+            /// Character at `index` failed the character predicate.
+            BadChar {
+                /// Zero-based character index of the first failing character.
+                index: usize,
+            },
+        }
 
-impl Model for StubError {
-    type M = Self;
+        impl Model for StubError {
+            type M = Self;
 
-    open spec fn model(&self) -> Self {
-        *self
+            open spec fn model(&self) -> Self {
+                *self
+            }
+        }
+
+        impl StableModel for StubError {}
     }
 }
 
-impl StableModel for StubError {
+pub use stub_error_scope::StubError;
 
-}
+verus! {
 
 /// Predicate over Unicode scalar values (prototype for Layer 1 `CharPredicate`).
 pub trait CharPredicate {
@@ -2637,5 +2644,140 @@ pub mod char_literal_in_refinement {
         /// Direct `vs::char_literal!('-')` inline inside `refinement!`.
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub DirectDashMacro: String, EachChar<vs::char_literal!('-')>;
+    }
+}
+
+/// Regression fixture verifying all public `vs` macros compile and Verus-verify
+/// cleanly under strict `#[deny(missing_docs)]` with NO `verus_only` allow
+/// (`DOG-09`).
+#[deny(missing_docs)]
+pub mod strict_missing_docs_macros {
+    use alloc::string::String;
+    use vs::{
+        And, AsciiAlphanumeric, CharEither, EachChar, NonEmpty, NumericError, StringError, Within,
+    };
+
+    type StrictMutantIdChar = CharEither<AsciiAlphanumeric, vs::char_literal!('-')>;
+    type StrictMutantIdRule = And<NonEmpty, EachChar<StrictMutantIdChar>>;
+
+    vs::refinement! {
+        /// Non-empty ASCII alphanumeric-or-hyphen mutation identifier.
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub StrictMutantId: String, StrictMutantIdRule;
+        impl Display;
+
+        /// Rejection when a mutation identifier is empty or contains an unsupported character.
+        #[derive(Clone, Copy)]
+        error StringError => pub StrictMutantIdError {
+            /// Identifier is empty.
+            StringError::Empty => Empty: "mutation ID must not be empty",
+            /// Identifier contains a character outside `[A-Za-z0-9-]`.
+            StringError::BadChar { offset } => BadChar {
+                /// UTF-8 byte offset of the offending character.
+                offset: usize,
+            }: "mutation ID contains unsupported character at byte offset {offset}",
+            unreachable StringError::ByteLenOutOfRange { .. }
+                | StringError::CharCountOutOfRange { .. }
+                | StringError::BadFirstChar
+                | StringError::BadHexLength { .. },
+        }
+    }
+
+    vs::refinement! {
+        /// Bounded port number with total error mapping and payload variant.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub StrictPort: u16, Within<1, 65535>;
+        impl Display;
+
+        /// Rejection when a port number is outside `1..=65535`.
+        #[derive(Clone, Copy)]
+        error NumericError => pub StrictPortError {
+            /// Port value was out of range.
+            NumericError::OutOfRange { value } => OutOfRange {
+                /// Rejected port value.
+                value: i128,
+            }: "port {value} out of range",
+        }
+    }
+
+    /// Nested `record!` fixture under strict `#[deny(missing_docs)]`.
+    pub mod strict_record {
+        #[cfg(verus_only)]
+        use vs::Model;
+        #[cfg(verus_only)]
+        use vstd::prelude::*;
+
+        vs::record! {
+            /// Ordered range with `pub` error enum carrying payload fields.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct StrictRange {
+                /// Lower bound.
+                lo: u16,
+                /// Upper bound.
+                hi: u16,
+            }
+            exec_rule(lo, hi) {
+                if *lo <= *hi {
+                    Ok(())
+                } else {
+                    Err(StrictRangeError::Inverted { lo: *lo, hi: *hi })
+                }
+            }
+            spec_rule(lo, hi) {
+                if lo <= hi {
+                    Ok(())
+                } else {
+                    Err(StrictRangeError::Inverted { lo: lo as u16, hi: hi as u16 })
+                }
+            }
+            proof_equiv(lo, hi) {}
+            /// Error when `lo > hi`.
+            #[derive(Clone, Copy)]
+            error StrictRangeError {
+                /// Bounds are inverted.
+                Inverted {
+                    /// Lower bound.
+                    lo: u16,
+                    /// Upper bound.
+                    hi: u16,
+                } => "inverted range {lo}..={hi}",
+            }
+        }
+    }
+
+    vs::closed_set! {
+        /// Closed target kind under strict `#[deny(missing_docs)]`.
+        pub enum StrictTargetKind {
+            /// Function target.
+            Function = "function",
+            /// Diff target.
+            Diff = "diff",
+        }
+    }
+
+    vstd::prelude::verus! {
+        /// Proof witness confirming `#[verus_verify]`-emitted error enums remain
+        /// transparent Verus algebraic datatypes supporting `match` and `is`.
+        pub proof fn witness_strict_error_enums_transparent(
+            m: StrictMutantIdError,
+            p: StrictPortError,
+            r: strict_record::StrictRangeError,
+        )
+            ensures
+                (m is Empty) <==> match m {
+                    StrictMutantIdError::Empty => true,
+                    StrictMutantIdError::BadChar { .. } => false,
+                },
+                (m is BadChar) <==> match m {
+                    StrictMutantIdError::Empty => false,
+                    StrictMutantIdError::BadChar { .. } => true,
+                },
+                (p is OutOfRange) <==> match p {
+                    StrictPortError::OutOfRange { .. } => true,
+                },
+                (r is Inverted) <==> match r {
+                    strict_record::StrictRangeError::Inverted { .. } => true,
+                },
+        {}
     }
 }
