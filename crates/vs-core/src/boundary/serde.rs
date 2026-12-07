@@ -1129,33 +1129,138 @@ where
     }
 }
 
+#[inline]
+fn deserialize_case_fold_refined_with_err<'de, S, R, Whole, D, Out, F>(
+    deserializer: D,
+    mut map_err: F,
+) -> Result<Refined<S, Whole>, D::Error>
+where
+    S: StableModel + serde::Deserialize<'de>,
+    R: DeserializeRule<'de, S>,
+    Whole: Rule<S, Error = R::Error>,
+    D: serde::Deserializer<'de>,
+    Out: Display,
+    F: FnMut(R::Error) -> Out,
+{
+    let raw = R::deserialize_capped_raw(deserializer, &mut map_err)?;
+    Refined::<S, Whole>::try_new(raw).map_err(|err| serde::de::Error::custom(map_err(err)))
+}
+
 impl<'de, S, R> DeserializeRule<'de, S> for AsciiLowercase<R>
 where
     S: StableModel + serde::Deserialize<'de>,
-    Self: Rule<S>,
+    R: DeserializeRule<'de, S>,
+    Self: Rule<S, Error = R::Error>,
     <Self as SpecRule<S>>::Error: Display,
 {
+    const STREAMING_CAP: Option<StreamingCap> = R::STREAMING_CAP;
+    const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
+    const PRESERVES_STREAMING_BOUND: bool = R::PRESERVES_STREAMING_BOUND;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        parse_then_refine(deserializer)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, Out, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<S, Self>, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        deserialize_case_fold_refined_with_err::<S, R, Self, _, _, _>(deserializer, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, Out, F>(deserializer: D, map_err: F) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        R::deserialize_capped_raw(deserializer, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, Out, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnOnce(S) -> Result<S, Out>,
+    {
+        R::deserialize_capped_with_witness(deserializer, on_overflow)
     }
 }
 
 impl<'de, S, R> DeserializeRule<'de, S> for AsciiUppercase<R>
 where
     S: StableModel + serde::Deserialize<'de>,
-    Self: Rule<S>,
+    R: DeserializeRule<'de, S>,
+    Self: Rule<S, Error = R::Error>,
     <Self as SpecRule<S>>::Error: Display,
 {
+    const STREAMING_CAP: Option<StreamingCap> = R::STREAMING_CAP;
+    const HAS_STREAMING_CAP: bool = Self::STREAMING_CAP.is_some();
+    const PRESERVES_STREAMING_BOUND: bool = R::PRESERVES_STREAMING_BOUND;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        parse_then_refine(deserializer)
+        Self::deserialize_refined_with_err(deserializer, core::convert::identity)
+    }
+
+    #[inline]
+    fn deserialize_refined_with_err<D, Out, F>(
+        deserializer: D,
+        map_err: F,
+    ) -> Result<Refined<S, Self>, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        deserialize_case_fold_refined_with_err::<S, R, Self, _, _, _>(deserializer, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_raw<D, Out, F>(deserializer: D, map_err: F) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnMut(Self::Error) -> Out,
+    {
+        R::deserialize_capped_raw(deserializer, map_err)
+    }
+
+    #[inline]
+    fn deserialize_capped_with_witness<D, Out, F>(
+        deserializer: D,
+        on_overflow: F,
+    ) -> Result<S, D::Error>
+    where
+        S: serde::Deserialize<'de>,
+        D: serde::Deserializer<'de>,
+        Out: Display,
+        F: FnOnce(S) -> Result<S, Out>,
+    {
+        R::deserialize_capped_with_witness(deserializer, on_overflow)
     }
 }
 

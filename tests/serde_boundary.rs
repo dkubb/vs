@@ -1053,3 +1053,50 @@ fn string_rules_enforce_pre_allocation_str_bytes_caps_through_public_facade() {
     let borrowed_ok: Refined<&str, LenBytes<1, 8>> = serde_json::from_str(r#""borrowed""#).unwrap();
     assert_eq!(*borrowed_ok.as_inner(), "borrowed");
 }
+
+#[test]
+fn ascii_case_transformers_preserve_str_bytes_caps_through_public_facade() {
+    use vs::boundary::serde::{DeserializeRule, StreamingCap};
+
+    let huge = format!(r#""!{}""#, "x".repeat(10_000));
+
+    assert_eq!(
+        <AsciiLowercase<LenBytes<1, 32>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(32)),
+    );
+    assert_eq!(
+        <AsciiUppercase<LenChars<1, 16>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(64)),
+    );
+    let lowered: Refined<String, AsciiLowercase<LenBytes<1, 32>>> =
+        serde_json::from_str(r#""HeLLo""#).unwrap();
+    assert_eq!(lowered.as_inner(), "hello");
+    let lowered_over =
+        serde_json::from_str::<Refined<String, AsciiLowercase<LenBytes<1, 32>>>>(&huge)
+            .unwrap_err();
+    assert!(
+        lowered_over
+            .to_string()
+            .contains("byte length 10001 not in admissible range"),
+        "unexpected error: {lowered_over}",
+    );
+    #[cfg(feature = "hex")]
+    {
+        use vs::primitive::HexFixedNormalized;
+        assert_eq!(
+            <HexFixedNormalized<8> as DeserializeRule<'_, String>>::STREAMING_CAP,
+            Some(StreamingCap::StrBytes(8)),
+        );
+        let hex_ok: Refined<String, HexFixedNormalized<8>> =
+            serde_json::from_str(r#""DeAdBeEf""#).unwrap();
+        assert_eq!(hex_ok.as_inner(), "deadbeef");
+        let hex_over =
+            serde_json::from_str::<Refined<String, HexFixedNormalized<8>>>(&huge).unwrap_err();
+        assert!(
+            hex_over
+                .to_string()
+                .contains("hex string length 10001 does not match expected length"),
+            "unexpected error: {hex_over}",
+        );
+    }
+}

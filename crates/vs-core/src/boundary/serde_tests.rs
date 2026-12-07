@@ -3675,11 +3675,20 @@ fn streaming_cap_str_bytes_truth_tables_cover_all_arms() {
         assert!(<RelativePath as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
         assert!(<NormalRelativePath as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
         assert!(!<Trim<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND);
+        // ASCII case folding preserves UTF-8 byte length 1:1, so it delegates
+        // `PRESERVES_STREAMING_BOUND` to its inner rule (staying `false` when
+        // wrapping shrinking `Trim<_>`).
         assert!(
-            !<AsciiLowercase<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+            <AsciiLowercase<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
         );
         assert!(
-            !<AsciiUppercase<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+            <AsciiUppercase<NonEmpty> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+        );
+        assert!(
+            !<AsciiLowercase<Trim<NonEmpty>> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+        );
+        assert!(
+            !<AsciiUppercase<Trim<NonEmpty>> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
         );
     }
     #[cfg(feature = "hex")]
@@ -4867,4 +4876,166 @@ fn str_bytes_map_err_and_disjunctions_truncate_witnesses() {
             "mapped-str-overflow:9",
         );
     }
+}
+
+#[test]
+fn repro_f2_sibling_ascii_case_transformers_forward_str_bytes_caps() {
+    const {
+        assert!(<AsciiLowercase<LenBytes<2, 8>> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(<AsciiUppercase<LenChars<1, 4>> as DeserializeRule<'_, String>>::HAS_STREAMING_CAP);
+        assert!(
+            !<AsciiLowercase<Trim<NonEmpty>> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+        );
+        assert!(
+            !<AsciiUppercase<Trim<NonEmpty>> as DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+        );
+        assert!(
+            <AsciiLowercase<Trim<LenBytes<1, 8>>> as DeserializeRule<'_, String>>::STREAMING_CAP
+                .is_none()
+        );
+        assert!(
+            <AsciiUppercase<Trim<LenBytes<1, 8>>> as DeserializeRule<'_, String>>::STREAMING_CAP
+                .is_none()
+        );
+    }
+    assert_eq!(
+        <AsciiLowercase<LenBytes<2, 8>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(8)),
+    );
+    assert_eq!(
+        <AsciiUppercase<LenChars<1, 4>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(16)),
+    );
+    assert_eq!(
+        <And<AsciiLowercase<NonEmpty>, LenBytes<1, 8>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(8)),
+    );
+    assert_eq!(
+        <And<AsciiUppercase<NonEmpty>, LenBytes<1, 8>> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(8)),
+    );
+    #[cfg(feature = "hex")]
+    assert_eq!(
+        <HexFixedNormalized<8> as DeserializeRule<'_, String>>::STREAMING_CAP,
+        Some(StreamingCap::StrBytes(8)),
+    );
+
+    let huge = "A".repeat(10_000);
+
+    // Pre-allocation rejection via StrOnlyDeserializer (proving deserialize_str, not deserialize_string).
+    let err_lower =
+        Refined::<String, AsciiLowercase<LenBytes<2, 8>>>::deserialize(StrOnlyDeserializer {
+            raw: &huge,
+            borrowed: false,
+        })
+        .expect_err("oversized AsciiLowercase<LenBytes> must reject pre-allocation");
+    assert!(
+        err_lower
+            .to_string()
+            .contains("byte length 10000 not in admissible range"),
+        "unexpected error: {err_lower}",
+    );
+
+    let err_upper =
+        Refined::<String, AsciiUppercase<LenChars<1, 4>>>::deserialize(StrOnlyDeserializer {
+            raw: &huge,
+            borrowed: false,
+        })
+        .expect_err("oversized AsciiUppercase<LenChars> must reject pre-allocation");
+    assert!(
+        err_upper
+            .to_string()
+            .contains("character count 5 not in admissible range"),
+        "unexpected error: {err_upper}",
+    );
+
+    #[cfg(feature = "hex")]
+    {
+        let err_hex_norm =
+            Refined::<String, HexFixedNormalized<8>>::deserialize(StrOnlyDeserializer {
+                raw: &huge,
+                borrowed: false,
+            })
+            .expect_err("oversized HexFixedNormalized must reject pre-allocation");
+        assert!(
+            err_hex_norm
+                .to_string()
+                .contains("hex string length 10000 does not match expected length"),
+            "unexpected error: {err_hex_norm}",
+        );
+        let ok_hex_norm: Refined<String, HexFixedNormalized<8>> =
+            serde_json::from_str(r#""DeAdBeEf""#).expect("hex norm ok");
+        assert_eq!(ok_hex_norm.as_inner(), "deadbeef");
+    }
+}
+
+#[test]
+fn ascii_case_transformers_preserve_capped_raw_witness_and_trim_semantics() {
+    let huge_json = serde_json::to_string(&"A".repeat(10_000)).expect("ser huge");
+
+    // Single-monomorphization ok / < MIN / overflow + capped_raw + capped_with_witness for both.
+    let ok_lo: Refined<String, AsciiLowercase<LenBytes<2, 4>>> =
+        serde_json::from_str(r#""AbC""#).expect("lower ok");
+    assert_eq!(ok_lo.as_inner(), "abc");
+    assert_de_err::<Refined<String, AsciiLowercase<LenBytes<2, 4>>>>(
+        r#""A""#,
+        "byte length 1 not in admissible range",
+    );
+    assert_de_err::<Refined<String, AsciiLowercase<LenBytes<2, 4>>>>(
+        &huge_json,
+        "byte length 10000 not in admissible range",
+    );
+    assert_de_err::<Refined<String, And<AsciiLowercase<NonEmpty>, LenBytes<2, 4>>>>(
+        &huge_json,
+        "byte length 10000 not in admissible range",
+    );
+    assert_de_err::<Refined<String, Or<LenBytes<2, 4>, AsciiLowercase<LenBytes<2, 6>>>>>(
+        &huge_json,
+        "byte length 7 not in admissible range",
+    );
+    let mut de_lo_raw = serde_json::Deserializer::from_str(&huge_json);
+    assert!(
+        <AsciiLowercase<LenBytes<2, 4>> as DeserializeRule<'_, String>>::deserialize_capped_raw(
+            &mut de_lo_raw,
+            core::convert::identity,
+        )
+        .expect_err("AsciiLowercase deserialize_capped_raw must reject")
+        .to_string()
+        .contains("byte length 10000 not in admissible range"),
+    );
+
+    let ok_up: Refined<String, AsciiUppercase<LenBytes<2, 4>>> =
+        serde_json::from_str(r#""aBc""#).expect("upper ok");
+    assert_eq!(ok_up.as_inner(), "ABC");
+    assert_de_err::<Refined<String, AsciiUppercase<LenBytes<2, 4>>>>(
+        r#""a""#,
+        "byte length 1 not in admissible range",
+    );
+    assert_de_err::<Refined<String, AsciiUppercase<LenBytes<2, 4>>>>(
+        &huge_json,
+        "byte length 10000 not in admissible range",
+    );
+    assert_de_err::<Refined<String, And<AsciiUppercase<NonEmpty>, LenBytes<2, 4>>>>(
+        &huge_json,
+        "byte length 10000 not in admissible range",
+    );
+    assert_de_err::<Refined<String, Or<LenBytes<2, 4>, AsciiUppercase<LenBytes<2, 6>>>>>(
+        &huge_json,
+        "byte length 7 not in admissible range",
+    );
+    let mut de_up_raw = serde_json::Deserializer::from_str(&huge_json);
+    assert!(
+        <AsciiUppercase<LenBytes<2, 4>> as DeserializeRule<'_, String>>::deserialize_capped_raw(
+            &mut de_up_raw,
+            core::convert::identity,
+        )
+        .expect_err("AsciiUppercase deserialize_capped_raw must reject")
+        .to_string()
+        .contains("byte length 10000 not in admissible range"),
+    );
+
+    // Wrapping Trim preserves uncapped shrinking semantics (raw 11 bytes trims to 5 <= 8).
+    let trimmed_lower: Refined<String, AsciiLowercase<Trim<LenBytes<1, 8>>>> =
+        serde_json::from_str(r#""   HeLLo   ""#).expect("trimmed lower ok");
+    assert_eq!(trimmed_lower.as_inner(), "hello");
 }
