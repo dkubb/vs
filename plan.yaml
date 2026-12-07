@@ -1258,7 +1258,7 @@ tasks:
 - id: POL-03
   title: Fix refinement! AsRef ambiguity, silence all Verus auto-trigger notes, and add NormalRelativePath (DOG-04, DOG-05, DOG-06)
   description: 'Close remaining RTI dogfooding items DOG-04 (suppress auto impl AsRef<Carrier> in refinement! when an explicit impl AsRef<...>; is declared, with prelude-free downstream inference test and macro sibling sweep), DOG-05 (add explicit #[trigger] annotations eliminating all automatically chose triggers notes across vs-core), and DOG-06 (add Verus-verified NormalRelativePath rejecting dot segments with Implies->RelativePath, Schema, and proptest support).'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FAB-06
