@@ -23,8 +23,8 @@ use vs_core::{
     DecimalScale, DurationAtLeast, DurationAtMost, DurationInRange, Finite, Float, FloatError,
     HostPort, InClosedRange, IndexBelow, LenBytes, LenChars, NAIVE_DATE_MAX_DAYS,
     NAIVE_DATE_MIN_DAYS, NetError, NonEmpty, NonLoopback, NonMulticast, NonUnspecified,
-    NotInfinite, NotNan, PathError, PrintableChar, Refined, RelativePath, Rule as _, Trim,
-    VerifiedClone as _, VerifiedEq as _, VerifiedOrd as _, char_pred, char_succ,
+    NormalRelativePath, NotInfinite, NotNan, PathError, PrintableChar, Refined, RelativePath,
+    Rule as _, Trim, VerifiedClone as _, VerifiedEq as _, VerifiedOrd as _, char_pred, char_succ,
     checked_duration_from_nanos, nanos_to_secs_subsec, significant_digits,
 };
 
@@ -950,6 +950,42 @@ fn verify_utf8_multi_segment_relative_path_mir() {
         Err(PathError::EmptySegment { index }) => {
             assert!(matches!(idx, 10 | 11));
             assert_eq!(index, 1);
+        }
+        Err(PathError::CurrentDir { .. }) => {
+            unreachable!("RelativePath admits `.` segments and never returns CurrentDir");
+        }
+    }
+
+    match NormalRelativePath::refine(s) {
+        Ok(out) => {
+            assert_eq!(out, s);
+            assert!(matches!(idx, 14 | 15));
+        }
+        Err(PathError::Empty) => {
+            assert_eq!(idx, 0);
+        }
+        Err(PathError::ControlChar { offset }) => {
+            assert!(matches!(idx, 6 | 7));
+            assert_eq!(offset, 1);
+        }
+        Err(PathError::Backslash { offset }) => {
+            assert!(matches!(idx, 4 | 5));
+            assert_eq!(offset, if idx == 4 { 2 } else { 1 });
+        }
+        Err(PathError::Absolute) => {
+            assert!(matches!(idx, 3 | 8 | 9));
+        }
+        Err(PathError::ParentTraversal { index }) => {
+            assert!(matches!(idx, 2 | 12));
+            assert_eq!(index, if idx == 2 { 0 } else { 1 });
+        }
+        Err(PathError::EmptySegment { index }) => {
+            assert!(matches!(idx, 10 | 11));
+            assert_eq!(index, 1);
+        }
+        Err(PathError::CurrentDir { index }) => {
+            assert!(matches!(idx, 1 | 13));
+            assert_eq!(index, 0);
         }
     }
 }
