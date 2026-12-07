@@ -208,7 +208,7 @@ assert!(desc.contains("0..=100"));
 
 ### Compile-Time Literal and Pattern Macros
 
-With `literals` (and `chrono` / `decimal`) or `regex` enabled, compile-time
+With `literals` (plus `chrono` / `decimal`) or `regex` enabled, compile-time
 validated macros expand on 100% stable Rust:
 
 ```rust
@@ -231,26 +231,31 @@ assert!(vs::Refined::<&str, FlightPattern>::try_new("BA2490").is_ok());
 ## Feature Flags
 
 All optional features are off by default (`default = []`) and strictly
-additive:
+additive. Built-in numeric, `IndexBelow`, string (`LenChars`, `LenBytes`,
+`Trim`, `AsciiLowercase`, `AsciiUppercase`, `PrintableLine`, `BoundedLine`,
+`BoundedText`), `Vec`, `BTreeMap`, `Duration`, `IpAddr`/`SocketAddr`,
+`RelativePath`, `NormalRelativePath`, `ClosedSet`, `TotalMap`, `Schema`,
+`refinement!`, and `record!` require **zero** optional features.
 
-| Feature | Dependency | Layer | Surface |
-| --- | --- | --- | --- |
-| `serde` | `serde` (`alloc`) | L4 | Gated codecs, streaming bounds |
-| `proptest` | `proptest` (`std`) | L4 | `ArbitraryRule`, `testing` |
-| `literals` | `vs-macros` | L3 | `duration!`, `date!`, `decimal!` |
-| `hex` | (none) | L1 | `HexChar`, `HexFixed*` |
-| `url` | `url` | L4 | `HttpUrl` (`<= 2_048` byte cap) |
-| `regex` | `regex`, `vs-macros` | L4 | `Pattern<P>`, `define_pattern!` |
-| `chrono` | `chrono` | L4 | `Date*`, `DateTime*` (`Utc`) |
-| `decimal` | `rust_decimal` | L4 | `Decimal{Positive,Scale,...}` |
-| `unicode` | `unicode-general-category` | L4 | `PrintableChar` allowlist |
+| Feature | Dependencies | Surface |
+| --- | --- | --- |
+| `serde` | `serde` (`alloc`) | Gated codecs, streaming/pre-alloc DoS caps |
+| `proptest` | `proptest` (`std`) | `ArbitraryRule`, `testing` oracles |
+| `literals` | `vs-macros` | `duration!`, `float_range!`, `date!`, `decimal!` |
+| `hex` | (none) | `HexChar`, `HexFixed{Lower,Any,Normalized}` |
+| `url` | `url` | `HttpUrl` (`<= 2_048` byte cap) |
+| `url-serde` | `url`, `serde` | `HttpUrl` serde (`StrBytes(2048)` cap) |
+| `regex` | `regex`, `vs-macros` | `Pattern<P>`, `define_pattern!`, `try_regex` |
+| `chrono` | `chrono` | `Date*`, `DateTime*` (`Utc`, leap-second aware) |
+| `chrono-serde` | `chrono`, `serde` | `NaiveDate` / `DateTime<Utc>` serde |
+| `decimal` | `rust_decimal` | `Decimal{Positive,Scale,Precision,InRange}` |
+| `decimal-serde` | `rust_decimal`, `serde` | `DeserializeRule` for `Decimal` |
+| `unicode` | `unicode-general-category` | `PrintableChar` allowlist |
 
-(`literals` also enables `float_range!`; `date!` additionally requires `chrono`
-and `decimal!` additionally requires `decimal`.)
-
-`PrintableLine`, `PrintableMultiline`, `BoundedLine`, and `BoundedText` live in
-unconditional Layer 1 (zero external dependencies) and are also re-exported
-under `unicode`.
+`url-serde`, `chrono-serde`, and `decimal-serde` are split from `url`,
+`chrono`, and `decimal` so enabling `serde` alongside a foreign carrier does
+not pull in unnecessary serialization glue unless opted into. (`date!` requires
+`literals` + `chrono`; `decimal!` requires `literals` + `decimal`.)
 
 ## `AllItems<R>` vs `Vec<Refined<T, R>>`
 
