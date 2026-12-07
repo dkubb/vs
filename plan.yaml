@@ -1203,10 +1203,14 @@ tasks:
 - id: FAB-06
   title: 'Run final integrated gates, Fable Pass 2 verification, and push verified main to Draft PR #1'
   description: 'Verify all integrated offline gates (including mechanically enforced 4-axis branch coverage), request Fable Pass 2 review in claude_vs_review_0c120fe to confirm closure of H1, M1..M6, L1..L6, and push verified main to origin/dkubb/feat/vs-verus-redesign (Draft PR #1).'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - FAB-05
+  git_branch: dkubb/feat/vs-verus-redesign
+  git_worktree_path: /Users/dkubb/workspace/dkubb/vs
+  git_base_revision: 25a26600a1759daaed6dd896463b70e4bba9dba3
+  git_head_revision: 25a26600a1759daaed6dd896463b70e4bba9dba3
 - id: FM-06
   title: Test Rust Test Isolator (RTI aacd9ae8) on vs and report findings to RTI owner
   description: Verify RTI candidate aacd9ae8 and pinned RTI_MUTANTS SHA-256s, read RTI SKILL.md/README.md, exercise RTI in --function and diff modes across vs (both Verus and non-Verus functions, vs-core and vs-macros), inspect isolated per-method coverage/mutation attribution gaps, and send structured feedback + return address to RTI owner conversation f8561f7a-1f89-425c-a582-ff920009d396 via agy.
