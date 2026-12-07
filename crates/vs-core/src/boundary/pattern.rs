@@ -582,6 +582,8 @@ where
     S: StrCarrier + serde::Deserialize<'de>,
     P: RegexPattern,
 {
+    const PRESERVES_STREAMING_BOUND: bool = true;
+
     #[inline]
     fn deserialize_refined<D>(deserializer: D) -> Result<Refined<S, Self>, D::Error>
     where
@@ -983,6 +985,15 @@ mod tests {
     #[cfg(feature = "serde")]
     #[test]
     fn serde_round_trips_and_gates_valid_invalid_and_borrowed_carriers() {
+        const {
+            assert!(
+                <Name as crate::boundary::serde::DeserializeRule<'_, String>>::PRESERVES_STREAMING_BOUND
+            );
+            assert!(
+                !<Name as crate::boundary::serde::DeserializeRule<'_, String>>::HAS_STREAMING_CAP
+            );
+        }
+
         let ok: Refined<String, Name> =
             serde_json::from_str(r#""A-Bc-De""#).expect("valid pattern deserializes");
         assert_eq!(ok.as_inner(), "A-Bc-De");
