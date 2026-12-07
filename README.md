@@ -10,6 +10,23 @@ ordinary `cargo`, Verus ghosts erase to zero runtime overhead; under Verus,
 every refined value carries a machine-checked `#[verifier::type_invariant]`
 exposing the exact carried set `carried(R)` to verified callers.
 
+What sets `vs` apart from plain validation libraries:
+
+- **Single audited construction boundary:** private fields, zero `unsafe`, and
+  sealed `Implies` / `PureFilter` / `Gate` traits enforce invariants at
+  construction in both ordinary Rust and Verus.
+- **Zero-cost proof-preserving weakening:** widen types such as
+  `Within<10, 20>` → `Within<0, 100>` or `NormalRelativePath` → `RelativePath`
+  with `.weaken()` over compile-time-gated, Verus-proved edges.
+- **DoS-capped wire deserialization:** `LenItems`, `LenEntries`, `LenBytes`,
+  `LenChars`, `HexFixed*`, and `HttpUrl` enforce pre-allocation / pre-parse
+  bounds across combinators (`And`, `Or`, `All`, `Any`, `MapErr`, `LiftErr`).
+- **Self-hosted schema algebra:** sealed canonical `Schema` intersections,
+  unions, runtime reflection (`admitted_set!`), and constructive `proptest`
+  generation.
+- **`#![no_std]` + `alloc` core:** zero default dependencies; only `regex` and
+  `proptest` pull in `std`.
+
 ## Why
 
 Primitive types remember nothing. Every callee either re-validates "just in
@@ -75,8 +92,7 @@ vs = { git = "https://github.com/dkubb/vs" }
 # vs = { git = "https://github.com/dkubb/vs", features = ["serde", "literals"] }
 ```
 
-Default features are empty (`default = []`). `vs` is `#![no_std]` with
-`extern crate alloc`; only `regex` and `proptest` pull in `std`.
+Default features are empty (`default = []`).
 
 ## Quick Start
 
