@@ -1315,7 +1315,7 @@ tasks:
 - id: ABL2-01
   title: Add pre-allocation StreamingCap::StrBytes guards to LenBytes, LenChars, and HexFixed serde rules (F2)
   description: Wire StreamingCap::StrBytes(MAX) on LenBytes, StrBytes(MAX.saturating_mul(4)) on LenChars, and StrBytes(N) on HexFixedLower/HexFixedAny with pre-allocation visit_str byte guards across deserialize_refined, deserialize_refined_with_err, deserialize_capped_raw, and deserialize_capped_with_witness, plus independent sibling sweep across all DeserializeRule impls.
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - ABL-04
@@ -1336,7 +1336,7 @@ tasks:
 - id: ABL2-04
   title: 'Run full integrated offline gates after ABL2-01..ABL2-03 and push verified main to Draft PR #1'
   description: Sync docs/verification.md counts, run all integrated offline gates (scripts/verify 13/13 with 0 trigger notes, just ci, just coverage 100.00% 4-axis, just verify-gate, just kani, fuzz check, cargo deny, just docs, zero latest tags), and push verified main to origin/dkubb/feat/vs-verus-redesign.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - ABL2-01
