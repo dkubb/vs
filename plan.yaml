@@ -1322,7 +1322,7 @@ tasks:
 - id: ABL2-02
   title: 'Ledger all #[verifier::opaque] spec functions in scripts/verify and fix SchemaProbe Decimal ordering in boundary/testing.rs (L1, F3)'
   description: 'Add exact 1:1 OPAQUE_SPEC_MANIFEST ledger for all #[verifier::opaque] spec functions in scripts/verify + docs/verification.md and harden constant-stub detection with hostile-rewrite corpus (L1); replace derived PartialOrd/Ord comparison on SchemaProbe in boundary/testing.rs with verified cross-scale rational Decimal order matching spec_schema_val_lt (F3); run independent sibling sweep.'
-  status: active
+  status: completed
   assignee: https://github.com/dkubb
   depends_on:
   - ABL-04
