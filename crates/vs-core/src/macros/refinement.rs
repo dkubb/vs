@@ -953,6 +953,36 @@
 /// }
 /// ```
 ///
+/// ```compile_fail
+/// use vs_core::kernel::{Check, Filter};
+///
+/// struct SepCheck;
+/// impl Check<u32> for SepCheck {
+///     type Error = ::vs_core::NotStrictlySeparatedError;
+///     fn check(v: &u32) -> Result<(), ::vs_core::NotStrictlySeparatedError> {
+///         if *v == 0 {
+///             Err(::vs_core::NotStrictlySeparatedError { index: 1 })
+///         } else {
+///             Ok(())
+///         }
+///     }
+/// }
+///
+/// vs_core::refinement! {
+///     /// Rejected `::vs_core::NotStrictlySeparatedError { .. }` external-crate root struct residual.
+///     #[derive(Debug)]
+///     pub WildExternCrateStruct: u32, Filter<SepCheck>;
+///     no_proptest;
+///
+///     /// Error enum.
+///     error ::vs_core::NotStrictlySeparatedError => pub WildExternCrateStructError {
+///         /// Index 1.
+///         ::vs_core::NotStrictlySeparatedError { index: 1 } => IndexOne: "index 1",
+///         unreachable ::vs_core::NotStrictlySeparatedError { .. },
+///     }
+/// }
+/// ```
+///
 /// Generic single-segment structs (`Body::<u8> { .. }`), module-root struct
 /// catch-alls nested in arrays (`[crate::Body { .. }, _]`), range patterns
 /// (`0..=255`), and empty unit/array patterns (`()`) also fail closed:
@@ -1107,7 +1137,7 @@
 /// }
 ///
 /// vs_core::refinement! {
-///     /// Non-empty string with qualified `crate::...` and payload wildcards.
+///     /// Non-empty string with qualified `crate::...`, `::vs_core::...`, and payload wildcards.
 ///     #[derive(Debug, Clone, PartialEq, Eq)]
 ///     pub NonEmptyLabel: String, NonEmpty;
 ///
@@ -1119,7 +1149,7 @@
 ///         unreachable (StringError::CharCountOutOfRange { .. }
 ///             | StringError::ByteLenOutOfRange { .. })
 ///             | crate::primitive::StringError::BadChar { offset: _ }
-///             | StringError::BadFirstChar
+///             | ::vs_core::StringError::BadFirstChar
 ///             | StringError::BadHexLength { actual: _ },
 ///     }
 /// }
@@ -4263,18 +4293,20 @@ macro_rules! refinement {
     //   prefixes are stripped iteratively.
     // - ONLY explicitly allowlisted refutable forms are accepted (`val = false`):
     //   - `true`, `false`, and scalar literals (`$lit:literal`, `- $lit:literal`);
-    //   - qualified enum-variant paths with optional leading `::` and zero or
-    //     more leading module-root segments (`crate::`, `self::`, `super::`,
-    //     which do NOT count toward the segment minimum), followed by AT LEAST
-    //     TWO `::`-separated identifier segments (with optional turbofish
-    //     `::<...>` on non-terminal segments), optionally followed by a single
-    //     `{ ... }` or `( ... )` payload group and nothing else.
+    //   - qualified enum-variant paths with optional external-crate root
+    //     `::krate::` and zero or more leading module-root segments (`crate::`,
+    //     `self::`, `super::`) — none of which count toward the segment
+    //     minimum — followed by AT LEAST TWO `::`-separated identifier segments
+    //     (with optional turbofish `::<...>` on non-terminal segments),
+    //     optionally followed by a single `{ ... }` or `( ... )` payload group
+    //     and nothing else.
     // - Macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at any
-    //   segment position emit an immediate `compile_error!`.
+    //   evaluated segment position emit an immediate `compile_error!`.
     // - Every other token sequence (including `_`, `..`, bare bindings,
     //   single-segment structs `Body { .. }` / `Body(..)` / `Body(_)`,
-    //   module-root single-segment paths `crate::Body { .. }` / `self::Body(..)`
-    //   / `super::Body { .. }` / `::Body { .. }`, and range patterns) fails
+    //   module-root or external-crate-root single-segment paths
+    //   `crate::Body { .. }` / `self::Body(..)` / `super::Body { .. }` /
+    //   `::Body { .. }` / `::krate::Body { .. }`, and range patterns) fails
     //   closed (`val = true`).
     (@check_residual_no_wildcard toks = [$($toks:tt)+],) => {
         $crate::refinement! {
@@ -4317,7 +4349,11 @@ macro_rules! refinement {
         $crate::refinement! { @res_branch toks = [$($cur)+], cont = [(done)], }
         $crate::refinement! { @res_top_or cur = [], rest = [$($rest)*], }
     };
-    (@res_top_or cur = [], rest = [$(,)?],) => {};
+    (@res_top_or cur = [], rest = [$(,)?],) => {
+        ::core::compile_error!(
+            "refinement!: `unreachable` requires an explicit list of qualified residual source variants; empty or trailing-`|` residual patterns are forbidden"
+        );
+    };
     (@res_top_or cur = [$($cur:tt)+], rest = [$(,)?],) => {
         $crate::refinement! { @res_branch toks = [$($cur)+], cont = [(done)], }
     };
@@ -4550,15 +4586,19 @@ macro_rules! refinement {
     // Fail-closed allowlist grammar for qualified enum-variant paths.
     //
     // Accepts ONLY:
-    //   `[::]? (crate:: | self:: | super::)* Seg0 (::<...>)? :: Seg1 (::<...> :: SegN)* ({...} | (...))?`
-    // where `Seg0` and `Seg1` are non-module-root identifiers (at least two
-    // `::`-separated identifier segments after stripping optional leading `::`
-    // and any leading `crate::`/`self::`/`super::` module-root prefixes).
+    //   `[::krate::]? (crate:: | self:: | super::)* Seg0 (::<...>)? :: Seg1 (::<...> :: SegN)* ({...} | (...))?`
+    // where `Seg0` and `Seg1` are non-root identifiers (at least two
+    // `::`-separated identifier segments after stripping optional external-crate
+    // root `::krate::` and any leading `crate::`/`self::`/`super::` module-root
+    // prefixes).
     // Macro invocations (`path!(...)`, `path![...]`, `path!{...}`) at any
-    // segment position produce an immediate `compile_error!`.
+    // evaluated segment position produce an immediate `compile_error!`.
     // Every other token sequence fails closed (`val = true`).
-    (@res_path_start toks = [:: $($rest:tt)+], cont = $cont:tt,) => {
+    (@res_path_start toks = [:: $krate:ident :: $($rest:tt)+], cont = $cont:tt,) => {
         $crate::refinement! { @res_path_roots toks = [$($rest)+], cont = $cont, }
+    };
+    (@res_path_start toks = [:: $($rest:tt)*], cont = $cont:tt,) => {
+        $crate::refinement! { @res_bool val = true, cont = $cont, }
     };
     (@res_path_start toks = [$($rest:tt)+], cont = $cont:tt,) => {
         $crate::refinement! { @res_path_roots toks = [$($rest)+], cont = $cont, }
