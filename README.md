@@ -59,7 +59,7 @@ fn apply_discount(percent: Percent, price: u64) -> u64 {
     price - discount
 }
 
-let p: Percent = Refined::try_new(15_u8).unwrap();
+let p = Percent::try_new(15).unwrap();
 assert_eq!(apply_discount(p, 100), 85);
 assert_eq!(apply_discount(p, u64::MAX), 15_679_732_462_653_118_873);
 ```
