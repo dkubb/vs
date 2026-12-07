@@ -1015,9 +1015,30 @@ fn check_crate_verus_opt_in(manifest_path: &Path, label: &str) -> Result<(), Scr
     Ok(())
 }
 
+/// Strip ANSI CSI escape sequences (`ESC [ ... <final-byte>`) so Verus
+/// diagnostic parsers behave identically regardless of `CARGO_TERM_COLOR`.
+fn strip_ansi_csi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for seq_ch in chars.by_ref() {
+                if ('@'..='~').contains(&seq_ch) {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Parse the final `verification results:: <N> verified, 0 errors` count from Verus stdout.
 fn parse_verified_project_body_count(output: &[u8]) -> Option<usize> {
-    let output = std::str::from_utf8(output).ok()?;
+    let raw = std::str::from_utf8(output).ok()?;
+    let output = strip_ansi_csi(raw);
     let (count, errors) = output
         .lines()
         .filter_map(|line| {
@@ -1058,7 +1079,8 @@ const AUTO_TRIGGER_NOTE_NEEDLE: &str = "automatically chose triggers";
 fn check_no_auto_triggers(stdout: &[u8], stderr: &[u8], subject: &str) -> Result<(), String> {
     let mut offending = Vec::new();
     for (stream_name, bytes) in [("stdout", stdout), ("stderr", stderr)] {
-        let text = String::from_utf8_lossy(bytes);
+        let raw = String::from_utf8_lossy(bytes);
+        let text = strip_ansi_csi(&raw);
         let lines: Vec<&str> = text.lines().collect();
         for (idx, line) in lines.iter().enumerate() {
             if line.contains(AUTO_TRIGGER_NOTE_NEEDLE) {
@@ -6992,6 +7014,22 @@ verus! {
             .expect_err("non-UTF-8 bytes must not bypass trigger ratchet");
         assert!(err_non_utf8.contains("verus_downstream profile `default`"), "got: {err_non_utf8}");
         assert!(err_non_utf8.contains("automatically chose triggers"), "got: {err_non_utf8}");
+
+        // ANSI CSI color escapes (e.g. `CARGO_TERM_COLOR=always` in CI) must be
+        // stripped from both verified-body counts and trigger diagnostics + locations.
+        let colored_stdout = b"\x1b[1mverification results:: 14 verified, 0 errors\x1b[0m\n";
+        assert_eq!(super::parse_verified_project_body_count(colored_stdout), Some(14));
+        let colored_stderr = b"\x1b[1m\x1b[92mnote\x1b[0m\x1b[1m: automatically chose triggers for this expression:\x1b[0m\n  \x1b[1m\x1b[94m--> \x1b[0mcrates/vs-core/src/lib.rs:29:9\n";
+        let err_colored = check_no_auto_triggers(colored_stdout, colored_stderr, "vs-core profile `default`")
+            .expect_err("ANSI-colored trigger note must fail");
+        assert!(
+            err_colored.contains("[stderr] note: automatically chose triggers for this expression:"),
+            "got: {err_colored}"
+        );
+        assert!(
+            err_colored.contains("(--> crates/vs-core/src/lib.rs:29:9)"),
+            "got: {err_colored}"
+        );
     }
 
     #[test]
