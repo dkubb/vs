@@ -30,9 +30,11 @@ use crate::kernel::carrier::Refined;
 use crate::kernel::traits::{Rule, StableModel};
 use crate::primitive::float_bits::NonNanCanonicalF64;
 use crate::primitive::numeric::Numeric;
+use crate::primitive::pure_engines::ScaledDecimal;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 use core::fmt;
 use proptest::arbitrary::any;
 use proptest::strategy::Strategy;
@@ -47,7 +49,13 @@ const MATRIX_COLL_LEN_CAP: usize = 64;
 
 /// Runtime value probe evaluated against a canonical Layer 2 [`Schema`]
 /// (`ARC-TEST-01`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// `PartialEq` and `Eq` compare structural representation (matching Layer 2
+/// `SpecSchemaValue` equality used by `Collection { unique: true }`), whereas
+/// `PartialOrd` and `Ord` are deliberately omitted because
+/// [`SchemaProbe::Decimal`] follows cross-scale rational ordering (`1.00` and
+/// `1.0` are equivalent in order despite being structurally distinct).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaProbe {
     /// Integer-regime scalar tagged by its [`IntScalarKind`].
     Int {
@@ -100,6 +108,85 @@ impl SchemaProbe {
     }
 }
 
+/// Discriminant rank for [`SchemaProbe`] matching Layer 2 `spec_schema_val_rank`.
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "explicit field wildcards satisfy clippy::rest_pattern_accessible_field"
+)]
+const fn schema_probe_rank(probe: &SchemaProbe) -> u8 {
+    match probe {
+        SchemaProbe::Int {
+            kind: IntScalarKind::Integer,
+            value: _,
+        } => 0,
+        SchemaProbe::Int {
+            kind: IntScalarKind::Duration,
+            value: _,
+        } => 1,
+        SchemaProbe::Int {
+            kind: IntScalarKind::Date,
+            value: _,
+        } => 2,
+        SchemaProbe::Int {
+            kind: IntScalarKind::DateTime,
+            value: _,
+        } => 3,
+        SchemaProbe::Decimal {
+            mantissa: _,
+            scale: _,
+        } => 4,
+        SchemaProbe::Float(_) => 5,
+        SchemaProbe::Str(_) => 6,
+        SchemaProbe::Collection(_) => 7,
+    }
+}
+
+/// Strict lexicographical ordering on probe slices mirroring Layer 2
+/// `spec_schema_val_seq_lt`.
+fn schema_probe_seq_lt(a: &[SchemaProbe], b: &[SchemaProbe]) -> bool {
+    for (x, y) in a.iter().zip(b.iter()) {
+        if x != y {
+            return schema_probe_lt(x, y);
+        }
+    }
+    a.len() < b.len()
+}
+
+/// Strict mathematical ordering on [`SchemaProbe`] mirroring Layer 2
+/// `spec_schema_val_lt`: cross-variant rank order, signed scalar order per
+/// [`IntScalarKind`], overflow-free cross-scale rational order on
+/// [`SchemaProbe::Decimal`] via verified [`ScaledDecimal::cmp_value`],
+/// canonical total order on [`SchemaProbe::Float`], UTF-8 lexicographical order
+/// on [`SchemaProbe::Str`], and recursive elementwise order on
+/// [`SchemaProbe::Collection`].
+fn schema_probe_lt(a: &SchemaProbe, b: &SchemaProbe) -> bool {
+    match (a, b) {
+        (SchemaProbe::Int { kind: k1, value: x }, SchemaProbe::Int { kind: k2, value: y })
+            if k1 == k2 =>
+        {
+            x < y
+        }
+        (
+            SchemaProbe::Decimal {
+                mantissa: m1,
+                scale: s1,
+            },
+            SchemaProbe::Decimal {
+                mantissa: m2,
+                scale: s2,
+            },
+        ) => {
+            ScaledDecimal::new(*m1, u32::from(*s1))
+                .cmp_value(ScaledDecimal::new(*m2, u32::from(*s2)))
+                == Ordering::Less
+        }
+        (SchemaProbe::Float(x), SchemaProbe::Float(y)) => x < y,
+        (SchemaProbe::Str(x), SchemaProbe::Str(y)) => x < y,
+        (SchemaProbe::Collection(xs), SchemaProbe::Collection(ys)) => schema_probe_seq_lt(xs, ys),
+        _ => schema_probe_rank(a).cmp(&schema_probe_rank(b)) == Ordering::Less,
+    }
+}
+
 fn is_morphism_fixed_point(morphism: Morphism, s: &str) -> bool {
     match morphism {
         Morphism::Trim => s.trim() == s,
@@ -136,6 +223,55 @@ fn schema_denotes_regex(pattern: &'static str, probe: &SchemaProbe) -> bool {
         }
         | SchemaProbe::Float(_)
         | SchemaProbe::Collection(_) => false,
+    }
+}
+
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "explicit field wildcards satisfy clippy::rest_pattern_accessible_field"
+)]
+fn schema_denotes_collection(
+    len: LenBound,
+    element: Option<&Schema>,
+    sorted: bool,
+    unique: bool,
+    probe: &SchemaProbe,
+) -> bool {
+    match probe {
+        SchemaProbe::Collection(items) => {
+            if !len.contains(items.len()) {
+                return false;
+            }
+            if let Some(el_schema) = element
+                && !items.iter().all(|item| schema_denotes(el_schema, item))
+            {
+                return false;
+            }
+            if sorted
+                && items
+                    .iter()
+                    .zip(items.iter().skip(1))
+                    .any(|(a, b)| schema_probe_lt(b, a))
+            {
+                return false;
+            }
+            if unique {
+                for (idx, a) in items.iter().enumerate() {
+                    let next_idx = idx.checked_add(1).unwrap_or(items.len());
+                    if items.iter().skip(next_idx).any(|b| a == b) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+        SchemaProbe::Int { kind: _, value: _ }
+        | SchemaProbe::Decimal {
+            mantissa: _,
+            scale: _,
+        }
+        | SchemaProbe::Float(_)
+        | SchemaProbe::Str(_) => false,
     }
 }
 
@@ -199,37 +335,7 @@ pub fn schema_denotes(schema: &Schema, probe: &SchemaProbe) -> bool {
             element,
             sorted,
             unique,
-        } => match probe {
-            SchemaProbe::Collection(items) => {
-                if !len.contains(items.len()) {
-                    return false;
-                }
-                if let Some(el_schema) = element
-                    && !items.iter().all(|item| schema_denotes(el_schema, item))
-                {
-                    return false;
-                }
-                if sorted && !items.iter().zip(items.iter().skip(1)).all(|(a, b)| a <= b) {
-                    return false;
-                }
-                if unique {
-                    for (idx, a) in items.iter().enumerate() {
-                        let next_idx = idx.checked_add(1).unwrap_or(items.len());
-                        if items.iter().skip(next_idx).any(|b| a == b) {
-                            return false;
-                        }
-                    }
-                }
-                true
-            }
-            SchemaProbe::Int { kind: _, value: _ }
-            | SchemaProbe::Decimal {
-                mantissa: _,
-                scale: _,
-            }
-            | SchemaProbe::Float(_)
-            | SchemaProbe::Str(_) => false,
-        },
+        } => schema_denotes_collection(len, element, sorted, unique, probe),
         SchemaView::Union(branches) => branches
             .as_slice()
             .iter()

@@ -56,10 +56,19 @@ fn prop_image_refines_catches_invalid_image() {
 }
 
 #[test]
-fn schema_probe_derived_traits_cover_all_variants() {
+fn schema_probe_derived_traits_and_rank_order_cover_all_variants() {
     let all_probes = [
         SchemaProbe::int(5),
         SchemaProbe::duration_nanos(5),
+        SchemaProbe::Int {
+            kind: IntScalarKind::Date,
+            value: 5,
+        },
+        SchemaProbe::Int {
+            kind: IntScalarKind::DateTime,
+            value: 5,
+        },
+        SchemaProbe::decimal(5, 0),
         SchemaProbe::Float(NonNanCanonicalF64::try_new(1.5).expect("finite")),
         SchemaProbe::Str(String::from("ab")),
         SchemaProbe::Collection(vec![SchemaProbe::int(1), SchemaProbe::int(2)]),
@@ -67,24 +76,52 @@ fn schema_probe_derived_traits_cover_all_variants() {
     for (i, a) in all_probes.iter().enumerate() {
         assert_ne!(format!("{a:?}"), "");
         assert_eq!(a, &a.clone());
-        assert_eq!(a.cmp(a), core::cmp::Ordering::Equal);
-        assert_eq!(a.partial_cmp(a), Some(core::cmp::Ordering::Equal));
+        assert!(!schema_probe_lt(a, a));
         for (j, b) in all_probes.iter().enumerate() {
             assert_eq!(a == b, i == j);
-            assert_eq!(a.cmp(b), i.cmp(&j));
-            assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)));
+            assert_eq!(schema_probe_lt(a, b), i < j);
         }
     }
-    assert!(SchemaProbe::int(1) < SchemaProbe::int(2));
-    assert!(
-        SchemaProbe::Float(NonNanCanonicalF64::try_new(1.0).expect("finite"))
-            < SchemaProbe::Float(NonNanCanonicalF64::try_new(2.0).expect("finite"))
-    );
-    assert!(SchemaProbe::Str(String::from("a")) < SchemaProbe::Str(String::from("b")));
-    assert!(
-        SchemaProbe::Collection(vec![SchemaProbe::int(1)])
-            < SchemaProbe::Collection(vec![SchemaProbe::int(2)])
-    );
+}
+
+#[test]
+fn schema_probe_lt_covers_same_variant_and_nested_collections() {
+    assert!(schema_probe_lt(&SchemaProbe::int(1), &SchemaProbe::int(2)));
+    assert!(!schema_probe_lt(&SchemaProbe::int(2), &SchemaProbe::int(2)));
+    assert!(!schema_probe_lt(&SchemaProbe::int(2), &SchemaProbe::int(1)));
+
+    let f_neg_zero = SchemaProbe::Float(NonNanCanonicalF64::try_new(-0.0).expect("finite"));
+    let f_pos_zero = SchemaProbe::Float(NonNanCanonicalF64::try_new(0.0).expect("finite"));
+    let f_one = SchemaProbe::Float(NonNanCanonicalF64::try_new(1.0).expect("finite"));
+    let f_two = SchemaProbe::Float(NonNanCanonicalF64::try_new(2.0).expect("finite"));
+    assert_eq!(f_neg_zero, f_pos_zero);
+    assert!(!schema_probe_lt(&f_neg_zero, &f_pos_zero));
+    assert!(!schema_probe_lt(&f_pos_zero, &f_neg_zero));
+    assert!(schema_probe_lt(&f_one, &f_two));
+    assert!(!schema_probe_lt(&f_two, &f_two));
+    assert!(!schema_probe_lt(&f_two, &f_one));
+
+    let s_a = SchemaProbe::Str(String::from("a"));
+    let s_b = SchemaProbe::Str(String::from("b"));
+    assert!(schema_probe_lt(&s_a, &s_b));
+    assert!(!schema_probe_lt(&s_a, &s_a));
+    assert!(!schema_probe_lt(&s_b, &s_a));
+
+    let c_empty = SchemaProbe::Collection(vec![]);
+    let c_one = SchemaProbe::Collection(vec![SchemaProbe::int(1)]);
+    let c_one_two = SchemaProbe::Collection(vec![SchemaProbe::int(1), SchemaProbe::int(2)]);
+    let c_one_three = SchemaProbe::Collection(vec![SchemaProbe::int(1), SchemaProbe::int(3)]);
+    let c_two = SchemaProbe::Collection(vec![SchemaProbe::int(2)]);
+    assert!(schema_probe_lt(&c_empty, &c_one));
+    assert!(!schema_probe_lt(&c_one, &c_empty));
+    assert!(!schema_probe_lt(&c_empty, &c_empty));
+    assert!(schema_probe_lt(&c_one, &c_one_two));
+    assert!(!schema_probe_lt(&c_one_two, &c_one));
+    assert!(schema_probe_lt(&c_one_two, &c_one_three));
+    assert!(!schema_probe_lt(&c_one_three, &c_one_two));
+    assert!(!schema_probe_lt(&c_one_two, &c_one_two));
+    assert!(schema_probe_lt(&c_one, &c_two));
+    assert!(!schema_probe_lt(&c_two, &c_one));
 }
 
 #[test]
@@ -181,6 +218,88 @@ fn schema_denotes_covers_cross_scale_decimal_intervals() {
     assert!(!schema_denotes(
         &dec_upper_only,
         &SchemaProbe::decimal(251, 2)
+    ));
+}
+
+#[test]
+fn schema_denotes_sorted_collection_uses_decimal_rational_order() {
+    let sorted_coll =
+        Schema::collection(LenBound::try_new(0, 8).expect("valid"), None, true, false);
+    let sorted_unique_coll =
+        Schema::collection(LenBound::try_new(0, 8).expect("valid"), None, true, true);
+
+    // Equal rational value across scales (`1.00` vs `1.0`) is non-decreasing in either order
+    // while remaining structurally distinct under `unique: true` (matching `SpecSchema::denotes`).
+    let dec_1_00 = SchemaProbe::decimal(100, 2);
+    let dec_1_0 = SchemaProbe::decimal(10, 1);
+    let dec_1_1 = SchemaProbe::decimal(11, 1);
+    assert_ne!(dec_1_00, dec_1_0);
+    assert!(!schema_probe_lt(&dec_1_00, &dec_1_0));
+    assert!(!schema_probe_lt(&dec_1_0, &dec_1_00));
+    assert!(schema_probe_lt(&dec_1_00, &dec_1_1));
+    assert!(!schema_probe_lt(&dec_1_1, &dec_1_00));
+
+    assert!(schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![dec_1_00.clone(), dec_1_0.clone()]),
+    ));
+    assert!(schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![dec_1_0.clone(), dec_1_00.clone()]),
+    ));
+    assert!(schema_denotes(
+        &sorted_unique_coll,
+        &SchemaProbe::Collection(vec![dec_1_00.clone(), dec_1_0.clone()]),
+    ));
+    assert!(!schema_denotes(
+        &sorted_unique_coll,
+        &SchemaProbe::Collection(vec![dec_1_0.clone(), dec_1_0]),
+    ));
+    assert!(!schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![dec_1_1.clone(), dec_1_00.clone()]),
+    ));
+    assert!(schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![dec_1_00, dec_1_1]),
+    ));
+
+    // Overflow-free cross-scale extremes (scale 0 vs scale 200, negative decimals, zeros).
+    let neg_two = SchemaProbe::decimal(-20, 1);
+    let neg_one_s2 = SchemaProbe::decimal(-100, 2);
+    let neg_one_s0 = SchemaProbe::decimal(-1, 0);
+    let zero_s2 = SchemaProbe::decimal(0, 2);
+    let zero_s0 = SchemaProbe::decimal(0, 0);
+    let tiny_s200 = SchemaProbe::decimal(1, 200);
+    let one_s0 = SchemaProbe::decimal(1, 0);
+    assert!(schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![
+            neg_two,
+            neg_one_s2,
+            neg_one_s0,
+            zero_s2,
+            zero_s0,
+            tiny_s200.clone(),
+            one_s0.clone(),
+        ]),
+    ));
+    assert!(!schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![one_s0, tiny_s200]),
+    ));
+
+    // Nested collections compare elements recursively with rational decimal order.
+    let nested_a = SchemaProbe::Collection(vec![SchemaProbe::decimal(100, 2)]);
+    let nested_b = SchemaProbe::Collection(vec![SchemaProbe::decimal(10, 1)]);
+    let nested_c = SchemaProbe::Collection(vec![SchemaProbe::decimal(11, 1)]);
+    assert!(schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![nested_a.clone(), nested_b, nested_c.clone()]),
+    ));
+    assert!(!schema_denotes(
+        &sorted_coll,
+        &SchemaProbe::Collection(vec![nested_c, nested_a]),
     ));
 }
 

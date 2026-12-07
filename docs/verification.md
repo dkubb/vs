@@ -1355,9 +1355,10 @@ proofs in Verus above Layer 1 `pure_engines`:
   whereas `Decimal::M = (mantissa, scale)` distinguishes representation scale
   and precision (`(10, 1) != (100, 2)`). Zero `Refined::from_proven` calls and
   zero `#[coverage(off)]` annotations exist in `boundary/decimal.rs`;
-  `boundary/testing.rs` evaluates `ScalarInterval::Decimal` intervals
-  cross-scale via Layer 1 `ScaledDecimal::cmp_value` to match Layer 2
-  `SpecSchema::denotes`.
+  `boundary/testing.rs` evaluates both `ScalarInterval::Decimal` intervals and
+  `Collection { sorted: true }` ordering (`schema_probe_lt`, omitting derived
+  `PartialOrd`/`Ord` on `SchemaProbe`) cross-scale via Layer 1
+  `ScaledDecimal::cmp_value` to match Layer 2 `SpecSchema::denotes`.
 
 ### Unicode TCB
 
