@@ -8,8 +8,7 @@
 use rust_decimal::Decimal;
 use vs::{
     And, DECIMAL_MAX_SCALE, DecimalError, DecimalInRange, DecimalPositive, DecimalPrecision,
-    DecimalScale, IntScalarKind, Or, Refined, Rule as _, Schema, SchemaRule, admitted_set,
-    refinement,
+    DecimalScale, Or, Refined, Rule as _, Schema, SchemaRule, admitted_set, refinement,
 };
 #[cfg(any(feature = "literals", feature = "proptest"))]
 use vs::{DECIMAL_MAX_MANTISSA, DECIMAL_MIN_MANTISSA};
@@ -162,8 +161,7 @@ fn schema_reflection_and_admitted_set_match_facade_contract() {
     );
     assert_eq!(
         <DecimalPositive as SchemaRule<Decimal>>::schema(),
-        Schema::try_interval(IntScalarKind::Decimal { scale: 28 }, Some(1), None)
-            .expect("valid positive interval"),
+        Schema::try_decimal_interval_scaled(28, Some(1), None).expect("valid positive interval"),
     );
     assert_eq!(
         admitted_set!(Decimal, DecimalInRange<1, 99_999, 2>),
@@ -212,8 +210,8 @@ fn decimal_macro_expands_through_vs_facade_end_to_end() {
     assert!(Extreme::accepts(Decimal::MAX));
     assert_eq!(
         <Extreme as SchemaRule<Decimal>>::schema(),
-        Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
+        Schema::try_decimal_interval_scaled(
+            0,
             Some(DECIMAL_MIN_MANTISSA),
             Some(DECIMAL_MAX_MANTISSA),
         )
@@ -280,10 +278,9 @@ mod proptest_checks {
     )]
     fn extract_decimal(probe: &SchemaProbe) -> Option<Decimal> {
         match *probe {
-            SchemaProbe::Int {
-                kind: IntScalarKind::Decimal { scale },
-                value,
-            } => Decimal::try_from_i128_with_scale(value, u32::from(scale)).ok(),
+            SchemaProbe::Decimal { mantissa, scale } => {
+                Decimal::try_from_i128_with_scale(mantissa, u32::from(scale)).ok()
+            }
             SchemaProbe::Int { kind: _, value: _ }
             | SchemaProbe::Float(_)
             | SchemaProbe::Str(_)

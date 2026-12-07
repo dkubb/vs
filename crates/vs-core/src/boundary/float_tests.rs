@@ -884,6 +884,10 @@ mod proptest_tests {
         match probe {
             SchemaProbe::Float(v) => Some(v.as_f64()),
             SchemaProbe::Int { kind: _, value: _ }
+            | SchemaProbe::Decimal {
+                mantissa: _,
+                scale: _,
+            }
             | SchemaProbe::Str(_)
             | SchemaProbe::Collection(_) => None,
         }
@@ -907,6 +911,10 @@ mod proptest_tests {
         match probe {
             SchemaProbe::Float(v) => f32::try_narrow_f64(v.as_f64()),
             SchemaProbe::Int { kind: _, value: _ }
+            | SchemaProbe::Decimal {
+                mantissa: _,
+                scale: _,
+            }
             | SchemaProbe::Str(_)
             | SchemaProbe::Collection(_) => None,
         }

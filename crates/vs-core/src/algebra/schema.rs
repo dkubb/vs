@@ -6,11 +6,12 @@
 //! structurally (`I_repr = ∅`):
 //!
 //! - **Sealed regime-typed intervals**: [`IntInterval`] (private `kind`, `lo`,
-//!   `hi` with `lo <= hi` and canonical minimal decimal scale) and
-//!   [`FloatInterval`] (private `lo`, `hi` over Layer 1 [`NonNanCanonicalF64`]
-//!   with `lo <= hi`) are wrapped inside [`ScalarInterval`]. Cross-regime
-//!   float/integer mixing, `NaN` endpoints, `-0.0` non-canonical endpoints, and
-//!   inverted bounds are structurally unrepresentable.
+//!   `hi` with `lo <= hi`), [`FloatInterval`] (private `lo`, `hi` over Layer 1
+//!   [`NonNanCanonicalF64`] with `lo <= hi`), and [`DecimalInterval`] (private
+//!   per-endpoint canonically reduced [`DecimalBound`] endpoints with
+//!   `lo <= hi`) are wrapped inside [`ScalarInterval`]. Cross-regime mixing,
+//!   `NaN` endpoints, `-0.0` non-canonical endpoints, non-reduced decimal
+//!   endpoints, and inverted bounds are structurally unrepresentable.
 //! - **Explicit [`Schema::empty`] (`∅`)**: total, panic-free algebraic
 //!   operations ([`Schema::union`], [`Schema::intersect`],
 //!   [`Schema::intersect_nonempty`]) represent empty intersections explicitly
@@ -37,7 +38,6 @@ use crate::algebra::char_set::{
 };
 use crate::algebra::len_bound::LenBound;
 use crate::kernel::carrier::Refined;
-use crate::kernel::laws::unwrap_proved_some;
 use crate::kernel::traits::{Model, SpecRule, StableModel, VerifiedClone, VerifiedEq, VerifiedOrd};
 use crate::primitive::float_bits::{FloatBitsError, NonNanCanonicalF64, total_order_key};
 #[cfg(verus_only)]
@@ -45,7 +45,12 @@ use crate::primitive::float_bits::{
     lemma_total_order_key_injective, spec_canonicalize_bits, spec_is_canonical_non_nan_bits,
     spec_is_non_nan_bits, spec_total_order_key,
 };
-use crate::primitive::pure_engines::TICKS_PER_SECOND;
+use crate::primitive::pure_engines::{ScaledDecimal, TICKS_PER_SECOND};
+#[cfg(verus_only)]
+use crate::primitive::pure_engines::{
+    spec_decimal_eq as engine_decimal_eq, spec_decimal_lt as engine_decimal_lt,
+    spec_pow10 as engine_pow10,
+};
 use crate::primitive::string::{CharPredicate, str_cmp};
 #[cfg(verus_only)]
 use crate::primitive::string::{
@@ -67,7 +72,7 @@ use core::num::NonZeroUsize;
 use core::time::Duration;
 use vstd::prelude::*;
 #[cfg(verus_only)]
-use vstd::utf8::{char_is_scalar, encode_utf8, is_scalar};
+use vstd::utf8::{char_is_scalar, encode_scalar, encode_utf8, encode_utf8_push, is_scalar};
 
 /// Ticks per second in [`IntScalarKind::DateTime`] (`2_000_000_000`),
 /// preserving full sub-second and leap-second instant order (`ARC-MIG-01`).
@@ -151,8 +156,9 @@ impl VerifiedEq for SchemaError {
 
 /// Integer-regime carrier domain carried by [`IntInterval`] (`ARC-L2-02`).
 ///
-/// Separating integer-regime kinds from IEEE-754 [`FloatInterval`] eliminates
-/// cross-regime float/integer mixing structurally (`I_repr = ∅`).
+/// Separating uniform-unit integer-regime kinds from IEEE-754 [`FloatInterval`]
+/// and per-endpoint scaled [`DecimalInterval`] eliminates cross-regime mixing
+/// structurally (`I_repr = ∅`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IntScalarKind {
     /// Plain signed/unsigned integers widened into `i128`.
@@ -163,15 +169,6 @@ pub enum IntScalarKind {
     Date,
     /// UTC datetimes encoded at `2_000_000_000` ticks per second.
     DateTime,
-    /// Fixed-point decimals encoded as `mantissa / 10^scale`.
-    ///
-    /// Canonical [`IntInterval`] values carry the smallest scale representing
-    /// both finite endpoints exactly (shared trailing zeros stripped; unbounded
-    /// intervals carry `scale: 0`).
-    Decimal {
-        /// Digits after the decimal point shared by both endpoints.
-        scale: u8,
-    },
 }
 
 /// Discriminant rank for [`IntScalarKind`] ordering.
@@ -181,27 +178,15 @@ pub open spec fn spec_int_scalar_kind_rank(kind: IntScalarKind) -> nat {
         IntScalarKind::Duration => 1,
         IntScalarKind::Date => 2,
         IntScalarKind::DateTime => 3,
-        IntScalarKind::Decimal { .. } => 4,
     }
 }
 
 /// Strict canonical ordering on [`IntScalarKind`].
 pub open spec fn spec_int_scalar_kind_lt(a: IntScalarKind, b: IntScalarKind) -> bool {
-    if spec_int_scalar_kind_rank(a) != spec_int_scalar_kind_rank(b) {
-        spec_int_scalar_kind_rank(a) < spec_int_scalar_kind_rank(b)
-    } else {
-        match (a, b) {
-            (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => s1 < s2,
-            _ => false,
-        }
-    }
+    spec_int_scalar_kind_rank(a) < spec_int_scalar_kind_rank(b)
 }
 
 /// Compare two [`IntScalarKind`] values with zero dead arms.
-#[expect(
-    clippy::unneeded_field_pattern,
-    reason = "explicit field wildcards satisfy clippy::rest_pat_in_fully_bound_structs"
-)]
 const fn cmp_int_scalar_kind(a: IntScalarKind, b: IntScalarKind) -> (ord: Ordering)
     ensures
         (ord == Ordering::Less) <==> spec_int_scalar_kind_lt(a, b),
@@ -211,44 +196,25 @@ const fn cmp_int_scalar_kind(a: IntScalarKind, b: IntScalarKind) -> (ord: Orderi
     match a {
         IntScalarKind::Integer => match b {
             IntScalarKind::Integer => Ordering::Equal,
-            IntScalarKind::Duration
-            | IntScalarKind::Date
-            | IntScalarKind::DateTime
-            | IntScalarKind::Decimal { scale: _ } => Ordering::Less,
+            IntScalarKind::Duration | IntScalarKind::Date | IntScalarKind::DateTime => {
+                Ordering::Less
+            },
         },
         IntScalarKind::Duration => match b {
             IntScalarKind::Integer => Ordering::Greater,
             IntScalarKind::Duration => Ordering::Equal,
-            IntScalarKind::Date | IntScalarKind::DateTime | IntScalarKind::Decimal { scale: _ } => {
-                Ordering::Less
-            },
+            IntScalarKind::Date | IntScalarKind::DateTime => Ordering::Less,
         },
         IntScalarKind::Date => match b {
             IntScalarKind::Integer | IntScalarKind::Duration => Ordering::Greater,
             IntScalarKind::Date => Ordering::Equal,
-            IntScalarKind::DateTime | IntScalarKind::Decimal { scale: _ } => Ordering::Less,
+            IntScalarKind::DateTime => Ordering::Less,
         },
         IntScalarKind::DateTime => match b {
             IntScalarKind::Integer | IntScalarKind::Duration | IntScalarKind::Date => {
                 Ordering::Greater
             },
             IntScalarKind::DateTime => Ordering::Equal,
-            IntScalarKind::Decimal { scale: _ } => Ordering::Less,
-        },
-        IntScalarKind::Decimal { scale: s1 } => match b {
-            IntScalarKind::Integer
-            | IntScalarKind::Duration
-            | IntScalarKind::Date
-            | IntScalarKind::DateTime => Ordering::Greater,
-            IntScalarKind::Decimal { scale: s2 } => {
-                if s1 < s2 {
-                    Ordering::Less
-                } else if s1 > s2 {
-                    Ordering::Greater
-                } else {
-                    Ordering::Equal
-                }
-            },
         },
     }
 }
@@ -368,7 +334,7 @@ const fn cmp_branch_kind(a: BranchKind, b: BranchKind) -> (ord: Ordering)
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 2. Sealed Regime-Typed Intervals (`IntInterval`, `FloatInterval`,
-//    `ScalarInterval`) — `I_repr = ∅` (`VS-SELF-02`, `ARC-L2-02`)
+//    `DecimalInterval`, `ScalarInterval`) — `I_repr = ∅` (`VS-SELF-02`, `ARC-L2-02`)
 // ═════════════════════════════════════════════════════════════════════════════
 /// Mathematical power of 10 (`10^n`) for exact cross-scale decimal denotation.
 pub open spec fn spec_pow10(n: nat) -> int
@@ -409,92 +375,66 @@ pub proof fn lemma_pow10_add(a: nat, b: nat)
     }
 }
 
-/// Specification of canonical decimal-scale reduction: strips shared factors of
-/// 10 from finite endpoints, and normalises fully unbounded decimal intervals
-/// to `scale = 0`.
-pub open spec fn spec_reduce_decimal(scale: u8, lo: Option<int>, hi: Option<int>) -> (
-    u8,
-    Option<int>,
-    Option<int>,
-)
-    decreases scale,
+/// Proves that `schema::spec_pow10` and `pure_engines::spec_pow10` agree for all `n`.
+proof fn lemma_schema_engine_pow10_eq(n: nat)
+    ensures
+        spec_pow10(n) == engine_pow10(n),
+    decreases n,
 {
-    if scale == 0 {
-        (0u8, lo, hi)
-    } else {
-        match (lo, hi) {
-            (None, None) => (0u8, None, None),
-            (Some(l), Some(h)) => if l % 10 == 0 && h % 10 == 0 {
-                spec_reduce_decimal((scale - 1) as u8, Some(l / 10), Some(h / 10))
-            } else {
-                (scale, Some(l), Some(h))
-            },
-            (Some(l), None) => if l % 10 == 0 {
-                spec_reduce_decimal((scale - 1) as u8, Some(l / 10), None)
-            } else {
-                (scale, Some(l), None)
-            },
-            (None, Some(h)) => if h % 10 == 0 {
-                spec_reduce_decimal((scale - 1) as u8, None, Some(h / 10))
-            } else {
-                (scale, None, Some(h))
-            },
-        }
+    if n > 0 {
+        lemma_schema_engine_pow10_eq((n - 1) as nat);
     }
 }
 
-/// Canonical decimal-scale invariant for `(kind, lo, hi)`.
-pub open spec fn spec_decimal_scale_canonical(
-    kind: IntScalarKind,
-    lo: Option<int>,
-    hi: Option<int>,
-) -> bool {
-    match kind {
-        IntScalarKind::Decimal { scale } => scale == 0 || match (lo, hi) {
-            (None, None) => false,
-            (Some(l), Some(h)) => l % 10 != 0 || h % 10 != 0,
-            (Some(l), None) => l % 10 != 0,
-            (None, Some(h)) => h % 10 != 0,
-        },
-        _ => true,
-    }
-}
-
-/// Valid canonical [`IntInterval`] model predicate (`lo <= hi` + canonical
-/// decimal scale).
-pub open spec fn spec_int_interval_valid(
-    kind: IntScalarKind,
-    lo: Option<int>,
-    hi: Option<int>,
-) -> bool {
-    (match (lo, hi) {
-        (Some(l), Some(h)) => l <= h,
-        _ => true,
-    }) && spec_decimal_scale_canonical(kind, lo, hi)
-}
-
-/// Canonicalise `(kind, lo, hi)` by reducing decimal scale when applicable.
-pub open spec fn spec_canon_int_interval(kind: IntScalarKind, lo: Option<int>, hi: Option<int>) -> (
-    IntScalarKind,
-    Option<int>,
-    Option<int>,
-) {
-    match kind {
-        IntScalarKind::Decimal { scale } => {
-            let (s, l, h) = spec_reduce_decimal(scale, lo, hi);
-            (IntScalarKind::Decimal { scale: s }, l, h)
-        },
-        _ => (kind, lo, hi),
-    }
-}
-
-/// Exact decimal endpoint comparison: `bound / 10^bound_scale <= val / 10^val_scale`.
+/// Exact decimal endpoint comparison: `lhs_m / 10^lhs_s <= rhs_m / 10^rhs_s`.
 pub open spec fn spec_decimal_le(lhs_m: int, lhs_s: nat, rhs_m: int, rhs_s: nat) -> bool {
     lhs_m * spec_pow10(rhs_s) <= rhs_m * spec_pow10(lhs_s)
 }
 
-/// Single step of decimal reduction preserves order and exact cross-scale
-/// rational comparison.
+/// Transitivity of exact cross-scale decimal `<=`.
+proof fn lemma_decimal_le_trans(a_m: int, a_s: nat, b_m: int, b_s: nat, c_m: int, c_s: nat)
+    requires
+        spec_decimal_le(a_m, a_s, b_m, b_s),
+        spec_decimal_le(b_m, b_s, c_m, c_s),
+    ensures
+        spec_decimal_le(a_m, a_s, c_m, c_s),
+{
+    lemma_pow10_pos(a_s);
+    lemma_pow10_pos(b_s);
+    lemma_pow10_pos(c_s);
+    let pa = spec_pow10(a_s);
+    let pb = spec_pow10(b_s);
+    let pc = spec_pow10(c_s);
+    assert(a_m * pc <= c_m * pa) by (nonlinear_arith)
+        requires
+            pa >= 1,
+            pb >= 1,
+            pc >= 1,
+            a_m * pb <= b_m * pa,
+            b_m * pc <= c_m * pb,
+    ;
+}
+
+/// Contradiction helper: if `b < a` rationally, no decimal value `v` can satisfy `a <= v <= b`.
+proof fn lemma_decimal_lt_le_contradict(
+    lo_m: int,
+    lo_s: nat,
+    hi_m: int,
+    hi_s: nat,
+    v_m: int,
+    v_s: nat,
+)
+    requires
+        hi_m * spec_pow10(lo_s) < lo_m * spec_pow10(hi_s),
+        spec_decimal_le(lo_m, lo_s, v_m, v_s),
+        spec_decimal_le(v_m, v_s, hi_m, hi_s),
+    ensures
+        false,
+{
+    lemma_decimal_le_trans(lo_m, lo_s, v_m, v_s, hi_m, hi_s);
+}
+
+/// Single step of decimal reduction preserves exact cross-scale rational comparison.
 proof fn lemma_div10_step_preserves(scale: u8, m: int, val_m: int, val_s: nat)
     requires
         scale > 0,
@@ -525,122 +465,6 @@ proof fn lemma_div10_step_preserves(scale: u8, m: int, val_m: int, val_s: nat)
     assert(val_m * (10 * p_prev) == 10 * (val_m * p_prev)) by (nonlinear_arith);
 }
 
-/// Proves that [`spec_reduce_decimal`] preserves `lo <= hi`, produces a
-/// canonical decimal scale, and preserves exact rational membership for every
-/// [`SpecSchemaValue`].
-pub(crate) proof fn lemma_reduce_decimal_props(scale: u8, lo: Option<int>, hi: Option<int>)
-    requires
-        match (lo, hi) {
-            (Some(l), Some(h)) => l <= h,
-            _ => true,
-        },
-    ensures
-        ({
-            let (s, l, h) = spec_reduce_decimal(scale, lo, hi);
-            &&& spec_int_interval_valid(IntScalarKind::Decimal { scale: s }, l, h)
-            &&& forall|v: SpecSchemaValue| #[trigger]
-                spec_int_interval_denotes(
-                    SpecIntInterval { kind: IntScalarKind::Decimal { scale: s }, lo: l, hi: h },
-                    v,
-                ) <==> spec_int_interval_denotes(
-                    SpecIntInterval { kind: IntScalarKind::Decimal { scale }, lo, hi },
-                    v,
-                )
-        }),
-    decreases scale,
-{
-    if scale > 0 {
-        match (lo, hi) {
-            (None, None) => {},
-            (Some(l), Some(h)) => {
-                if l % 10 == 0 && h % 10 == 0 {
-                    assert(l / 10 <= h / 10);
-                    lemma_reduce_decimal_props((scale - 1) as u8, Some(l / 10), Some(h / 10));
-                    assert forall|v: SpecSchemaValue|
-                        spec_int_interval_denotes(
-                            SpecIntInterval {
-                                kind: IntScalarKind::Decimal { scale: (scale - 1) as u8 },
-                                lo: Some(l / 10),
-                                hi: Some(h / 10),
-                            },
-                            v,
-                        ) <==> spec_int_interval_denotes(
-                            SpecIntInterval {
-                                kind: IntScalarKind::Decimal { scale },
-                                lo: Some(l),
-                                hi: Some(h),
-                            },
-                            v,
-                        ) by {
-                        if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                            lemma_div10_step_preserves(scale, l, mantissa, val_scale);
-                            lemma_div10_step_preserves(scale, h, mantissa, val_scale);
-                        }
-                    };
-                }
-            },
-            (Some(l), None) => {
-                if l % 10 == 0 {
-                    lemma_reduce_decimal_props((scale - 1) as u8, Some(l / 10), None);
-                    assert forall|v: SpecSchemaValue|
-                        spec_int_interval_denotes(
-                            SpecIntInterval {
-                                kind: IntScalarKind::Decimal { scale: (scale - 1) as u8 },
-                                lo: Some(l / 10),
-                                hi: None,
-                            },
-                            v,
-                        ) <==> spec_int_interval_denotes(
-                            SpecIntInterval {
-                                kind: IntScalarKind::Decimal { scale },
-                                lo: Some(l),
-                                hi: None,
-                            },
-                            v,
-                        ) by {
-                        if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                            lemma_div10_step_preserves(scale, l, mantissa, val_scale);
-                        }
-                    };
-                }
-            },
-            (None, Some(h)) => {
-                if h % 10 == 0 {
-                    lemma_reduce_decimal_props((scale - 1) as u8, None, Some(h / 10));
-                    assert forall|v: SpecSchemaValue|
-                        spec_int_interval_denotes(
-                            SpecIntInterval {
-                                kind: IntScalarKind::Decimal { scale: (scale - 1) as u8 },
-                                lo: None,
-                                hi: Some(h / 10),
-                            },
-                            v,
-                        ) <==> spec_int_interval_denotes(
-                            SpecIntInterval {
-                                kind: IntScalarKind::Decimal { scale },
-                                lo: None,
-                                hi: Some(h),
-                            },
-                            v,
-                        ) by {
-                        if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                            lemma_div10_step_preserves(scale, h, mantissa, val_scale);
-                        }
-                    };
-                }
-            },
-        }
-    }
-}
-
-/// Abstract model of an integer-regime interval endpoint (`Option<i128>` -> `Option<int>`).
-pub open spec fn spec_opt_i128_model(opt: Option<i128>) -> Option<int> {
-    match opt {
-        Some(v) => Some(v as int),
-        None => None,
-    }
-}
-
 /// Exact Rust `i128` division by `10` equals mathematical `/` whenever `x % 10 == 0`.
 proof fn lemma_i128_exact_div10(x: i128)
     requires
@@ -666,85 +490,20 @@ proof fn lemma_i128_rem10_zero(x: i128)
     assert((x % 10i128 == 0i128) <==> ((x as int) % 10 == 0)) by (nonlinear_arith);
 }
 
-#[expect(
-    clippy::arithmetic_side_effects,
-    clippy::integer_division,
-    clippy::integer_division_remainder_used,
-    reason = "Verus proves cur_scale > 0 before decrement and divisor is nonzero constant 10"
-)]
-const fn reduce_decimal_exec(scale: u8, lo: Option<i128>, hi: Option<i128>) -> (out: (
-    u8,
-    Option<i128>,
-    Option<i128>,
-))
-    ensures
-        (out.0, spec_opt_i128_model(out.1), spec_opt_i128_model(out.2)) == spec_reduce_decimal(
-            scale,
-            spec_opt_i128_model(lo),
-            spec_opt_i128_model(hi),
-        ),
-{
-    let mut cur_scale = scale;
-    let mut cur_lo = lo;
-    let mut cur_hi = hi;
-    while cur_scale > 0
-        invariant
-            spec_reduce_decimal(cur_scale, spec_opt_i128_model(cur_lo), spec_opt_i128_model(cur_hi))
-                == spec_reduce_decimal(scale, spec_opt_i128_model(lo), spec_opt_i128_model(hi)),
-        decreases cur_scale,
-    {
-        match (cur_lo, cur_hi) {
-            (None, None) => {
-                return (0, None, None);
-            },
-            (Some(l), Some(h)) => {
-                proof {
-                    lemma_i128_rem10_zero(l);
-                    lemma_i128_rem10_zero(h);
-                }
-                if l % 10 == 0 && h % 10 == 0 {
-                    proof {
-                        lemma_i128_exact_div10(l);
-                        lemma_i128_exact_div10(h);
-                    }
-                    cur_lo = Some(l / 10);
-                    cur_hi = Some(h / 10);
-                    cur_scale -= 1;
-                } else {
-                    return (cur_scale, Some(l), Some(h));
-                }
-            },
-            (Some(l), None) => {
-                proof {
-                    lemma_i128_rem10_zero(l);
-                }
-                if l % 10 == 0 {
-                    proof {
-                        lemma_i128_exact_div10(l);
-                    }
-                    cur_lo = Some(l / 10);
-                    cur_scale -= 1;
-                } else {
-                    return (cur_scale, Some(l), None);
-                }
-            },
-            (None, Some(h)) => {
-                proof {
-                    lemma_i128_rem10_zero(h);
-                }
-                if h % 10 == 0 {
-                    proof {
-                        lemma_i128_exact_div10(h);
-                    }
-                    cur_hi = Some(h / 10);
-                    cur_scale -= 1;
-                } else {
-                    return (cur_scale, None, Some(h));
-                }
-            },
-        }
+/// Abstract model of an integer-regime interval endpoint (`Option<i128>` -> `Option<int>`).
+pub open spec fn spec_opt_i128_model(opt: Option<i128>) -> Option<int> {
+    match opt {
+        Some(v) => Some(v as int),
+        None => None,
     }
-    (0, cur_lo, cur_hi)
+}
+
+/// Valid canonical [`IntInterval`] model predicate (`lo <= hi`).
+pub open spec fn spec_int_interval_valid(lo: Option<int>, hi: Option<int>) -> bool {
+    match (lo, hi) {
+        (Some(l), Some(h)) => l <= h,
+        _ => true,
+    }
 }
 
 /// Abstract model for [`IntInterval`].
@@ -805,8 +564,8 @@ pub open spec fn spec_int_interval_lt(a: SpecIntInterval, b: SpecIntInterval) ->
     }
 }
 
-/// Sealed integer-regime interval carrying `lo <= hi` and canonical decimal
-/// scale (`I_repr = ∅`, `VS-SELF-02`, `ARC-L2-02`).
+/// Sealed integer-regime interval carrying `lo <= hi` (`I_repr = ∅`,
+/// `VS-SELF-02`, `ARC-L2-02`).
 ///
 /// External callers cannot bypass [`IntInterval::try_new`] via struct literals:
 ///
@@ -880,95 +639,6 @@ impl VerifiedOrd for IntInterval {
     }
 }
 
-/// Specification of checked `i128` multiplication `val * 10^steps`.
-pub open spec fn spec_checked_mul_pow10(val: int, steps: u8) -> Option<int>
-    decreases steps,
-{
-    if steps == 0 {
-        Some(val)
-    } else {
-        let next = val * 10;
-        if (i128::MIN as int) <= next && next <= (i128::MAX as int) {
-            spec_checked_mul_pow10(next, (steps - 1) as u8)
-        } else {
-            None
-        }
-    }
-}
-
-proof fn lemma_spec_checked_mul_pow10_val(val: int, steps: u8)
-    ensures
-        match spec_checked_mul_pow10(val, steps) {
-            Some(scaled) => scaled == val * spec_pow10(steps as nat),
-            None => (val > 0 && val * spec_pow10(steps as nat) > (i128::MAX as int)) || (val < 0
-                && val * spec_pow10(steps as nat) < (i128::MIN as int)),
-        },
-    decreases steps,
-{
-    if steps > 0 {
-        let next = val * 10;
-        let prev = spec_pow10((steps - 1) as nat);
-        lemma_pow10_pos((steps - 1) as nat);
-        assert(spec_pow10(steps as nat) == 10 * prev);
-        assert((val * 10) * prev == val * (10 * prev)) by (nonlinear_arith);
-        if (i128::MIN as int) <= next && next <= (i128::MAX as int) {
-            lemma_spec_checked_mul_pow10_val(next, (steps - 1) as u8);
-        } else if next > (i128::MAX as int) {
-            assert(val > 0);
-            assert(next * prev >= next) by (nonlinear_arith)
-                requires
-                    next > 0,
-                    prev >= 1,
-            ;
-        } else {
-            assert(next < (i128::MIN as int));
-            assert(val < 0);
-            assert(next * prev <= next) by (nonlinear_arith)
-                requires
-                    next < 0,
-                    prev >= 1,
-            ;
-        }
-    }
-}
-
-/// Checked multiplication `val * 10^steps` in `i128`, returning `None` on overflow.
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "Verus loop invariant proves cur_steps > 0 before decrement"
-)]
-const fn checked_mul_pow10(val: i128, steps: u8) -> (out: Option<i128>)
-    ensures
-        spec_opt_i128_model(out) == spec_checked_mul_pow10(val as int, steps),
-        match out {
-            Some(scaled) => scaled as int == (val as int) * spec_pow10(steps as nat),
-            None => true,
-        },
-{
-    let mut acc = val;
-    let mut cur_steps = steps;
-    while cur_steps > 0
-        invariant
-            spec_checked_mul_pow10(acc as int, cur_steps) == spec_checked_mul_pow10(
-                val as int,
-                steps,
-            ),
-        decreases cur_steps,
-    {
-        match acc.checked_mul(10) {
-            Some(next) => {
-                acc = next;
-                cur_steps -= 1;
-            },
-            None => return None,
-        }
-    }
-    proof {
-        lemma_spec_checked_mul_pow10_val(val as int, steps);
-    }
-    Some(acc)
-}
-
 /// Spec helper: exact membership of a `SpecSchemaValue` in a [`SpecIntInterval`].
 pub open spec fn spec_int_interval_denotes(iv: SpecIntInterval, val: SpecSchemaValue) -> bool {
     match (iv.kind, val) {
@@ -984,24 +654,12 @@ pub open spec fn spec_int_interval_denotes(iv: SpecIntInterval, val: SpecSchemaV
                 None => true,
             })
         },
-        (
-            IntScalarKind::Decimal { scale },
-            SpecSchemaValue::Decimal { mantissa, scale: val_scale },
-        ) => {
-            (match iv.lo {
-                Some(l) => spec_decimal_le(l, scale as nat, mantissa, val_scale),
-                None => true,
-            }) && (match iv.hi {
-                Some(h) => spec_decimal_le(mantissa, val_scale, h, scale as nat),
-                None => true,
-            })
-        },
         _ => false,
     }
 }
 
-/// Spec helper: exact intersection of two [`SpecIntInterval`]s when they belong
-/// to the same domain family and (for differing decimal scales) scaling fits.
+/// Spec helper: exact intersection of two [`SpecIntInterval`]s of the same
+/// [`IntScalarKind`].
 pub open spec fn spec_int_interval_intersect_same_kind(
     a: SpecIntInterval,
     b: SpecIntInterval,
@@ -1032,10 +690,19 @@ pub open spec fn spec_int_interval_intersect_same_kind(
     };
     match (lo, hi) {
         (Some(l), Some(h)) if l > h => None,
-        _ => {
-            let (kind, c_lo, c_hi) = spec_canon_int_interval(a.kind, lo, hi);
-            Some(SpecIntInterval { kind, lo: c_lo, hi: c_hi })
-        },
+        _ => Some(SpecIntInterval { kind: a.kind, lo, hi }),
+    }
+}
+
+/// Spec helper: total intersection of two [`SpecIntInterval`]s (returning `None`
+/// when their kinds differ or their bounds are disjoint).
+pub open spec fn spec_int_interval_intersect(a: SpecIntInterval, b: SpecIntInterval) -> Option<
+    SpecIntInterval,
+> {
+    if a.kind == b.kind {
+        spec_int_interval_intersect_same_kind(a, b)
+    } else {
+        None
     }
 }
 
@@ -1099,599 +766,22 @@ const fn min_opt_i128(a: Option<i128>, b: Option<i128>) -> (out: Option<i128>)
     }
 }
 
-/// Scaling an endpoint `(m, s)` up by `diff` decimal places preserves exact
-/// rational comparison.
-proof fn lemma_mul_pow10_preserves_decimal_le(m: int, s: nat, diff: nat, val_m: int, val_s: nat)
-    ensures
-        spec_decimal_le(m, s, val_m, val_s) <==> spec_decimal_le(
-            m * spec_pow10(diff),
-            s + diff,
-            val_m,
-            val_s,
-        ),
-        spec_decimal_le(val_m, val_s, m, s) <==> spec_decimal_le(
-            val_m,
-            val_s,
-            m * spec_pow10(diff),
-            s + diff,
-        ),
-{
-    lemma_pow10_pos(diff);
-    lemma_pow10_add(s, diff);
-    let pd = spec_pow10(diff);
-    let ps = spec_pow10(s);
-    let pv = spec_pow10(val_s);
-    assert(spec_pow10(s + diff) == ps * pd);
-    assert((m * pd) * pv == (m * pv) * pd) by (nonlinear_arith);
-    assert(val_m * (ps * pd) == (val_m * ps) * pd) by (nonlinear_arith);
-    assert((m * pv) * pd <= (val_m * ps) * pd <==> m * pv <= val_m * ps) by (nonlinear_arith)
-        requires
-            pd >= 1,
-    ;
-    assert((val_m * ps) * pd <= (m * pv) * pd <==> val_m * ps <= m * pv) by (nonlinear_arith)
-        requires
-            pd >= 1,
-    ;
-}
-
-/// Abstract outcome of `spec_fuse_int_intervals`.
-pub enum SpecIntFuseOutcome {
-    /// Cross-scale decimal alignment overflow (`checked_mul_pow10` returned `None`).
-    Incompatible,
-    /// Disjoint intervals or distinct integer-regime carrier families (`∅`).
-    Disjoint,
-    /// Fused canonical integer interval.
-    Fused(SpecIntInterval),
-}
-
-/// Spec helper: optional mathematical integer within `i128` representable bounds.
-pub open spec fn spec_opt_in_i128(opt: Option<int>) -> bool {
-    match opt {
-        None => true,
-        Some(x) => (i128::MIN as int) <= x && x <= (i128::MAX as int),
-    }
-}
-
-/// Abstract outcome of scaling an optional decimal endpoint by `10^diff`.
-pub enum SpecScaledDecimalBound {
-    /// Unbounded endpoint (`None`).
-    Unbounded,
-    /// Negative endpoint whose scaled value falls strictly below `i128::MIN`.
-    BelowMin,
-    /// Scaled endpoint fits exactly in `i128`.
-    Exact(int),
-    /// Positive endpoint whose scaled value falls strictly above `i128::MAX`.
-    AboveMax,
-}
-
-/// Specification of scaling an optional decimal endpoint `bound` by `10^diff`.
-#[verifier::opaque]
-pub open spec fn spec_scale_decimal_bound(bound: Option<int>, diff: u8) -> SpecScaledDecimalBound {
-    match bound {
-        None => SpecScaledDecimalBound::Unbounded,
-        Some(x) => match spec_checked_mul_pow10(x, diff) {
-            Some(scaled) => SpecScaledDecimalBound::Exact(scaled),
-            None => if x > 0 {
-                SpecScaledDecimalBound::AboveMax
-            } else {
-                SpecScaledDecimalBound::BelowMin
-            },
-        },
-    }
-}
-
-/// Abstract outcome of resolving a cross-scale decimal lower bound against `wide.lo`.
-pub enum SpecResolvedDecimalLo {
-    /// Narrow lower bound exceeds `i128::MAX` at `wide`'s scale.
-    AboveMax,
-    /// Narrow lower bound falls below `i128::MIN` at `wide`'s scale while `wide.lo` is `None`.
-    BelowMinUnboundedWide,
-    /// Effective lower bound at `wide`'s scale fits in `Option<i128>`.
-    Bounded(Option<int>),
-}
-
-/// Specification of resolving `n_lo` against `w_lo` at `wide`'s scale.
-#[verifier::opaque]
-pub open spec fn spec_resolve_decimal_lo(
-    n_lo: SpecScaledDecimalBound,
-    w_lo: Option<int>,
-) -> SpecResolvedDecimalLo {
-    match n_lo {
-        SpecScaledDecimalBound::Unbounded => SpecResolvedDecimalLo::Bounded(w_lo),
-        SpecScaledDecimalBound::Exact(nl) => SpecResolvedDecimalLo::Bounded(
-            match w_lo {
-                Some(wl) => Some(
-                    if nl >= wl {
-                        nl
-                    } else {
-                        wl
-                    },
-                ),
-                None => Some(nl),
-            },
-        ),
-        SpecScaledDecimalBound::AboveMax => SpecResolvedDecimalLo::AboveMax,
-        SpecScaledDecimalBound::BelowMin => match w_lo {
-            Some(wl) => SpecResolvedDecimalLo::Bounded(Some(wl)),
-            None => SpecResolvedDecimalLo::BelowMinUnboundedWide,
-        },
-    }
-}
-
-/// Abstract outcome of resolving a cross-scale decimal upper bound against `wide.hi`.
-pub enum SpecResolvedDecimalHi {
-    /// Narrow upper bound falls below `i128::MIN` at `wide`'s scale.
-    BelowMin,
-    /// Narrow upper bound exceeds `i128::MAX` at `wide`'s scale while `wide.hi` is `None`.
-    AboveMaxUnboundedWide,
-    /// Effective upper bound at `wide`'s scale fits in `Option<i128>`.
-    Bounded(Option<int>),
-}
-
-/// Specification of resolving `n_hi` against `w_hi` at `wide`'s scale.
-#[verifier::opaque]
-pub open spec fn spec_resolve_decimal_hi(
-    n_hi: SpecScaledDecimalBound,
-    w_hi: Option<int>,
-) -> SpecResolvedDecimalHi {
-    match n_hi {
-        SpecScaledDecimalBound::Unbounded => SpecResolvedDecimalHi::Bounded(w_hi),
-        SpecScaledDecimalBound::Exact(nh) => SpecResolvedDecimalHi::Bounded(
-            match w_hi {
-                Some(wh) => Some(
-                    if nh <= wh {
-                        nh
-                    } else {
-                        wh
-                    },
-                ),
-                None => Some(nh),
-            },
-        ),
-        SpecScaledDecimalBound::BelowMin => SpecResolvedDecimalHi::BelowMin,
-        SpecScaledDecimalBound::AboveMax => match w_hi {
-            Some(wh) => SpecResolvedDecimalHi::Bounded(Some(wh)),
-            None => SpecResolvedDecimalHi::AboveMaxUnboundedWide,
-        },
-    }
-}
-
-/// Spec helper: construct a canonical decimal interval from resolved `hi_scale` bounds.
-#[verifier::opaque]
-pub open spec fn spec_decimal_interval_from_bounds(
-    hi_scale: u8,
-    lo: Option<int>,
-    hi: Option<int>,
-) -> SpecIntFuseOutcome {
-    match (lo, hi) {
-        (Some(l), Some(h)) if l > h => SpecIntFuseOutcome::Disjoint,
-        _ => {
-            let (kind, c_lo, c_hi) = spec_canon_int_interval(
-                IntScalarKind::Decimal { scale: hi_scale },
-                lo,
-                hi,
-            );
-            SpecIntFuseOutcome::Fused(SpecIntInterval { kind, lo: c_lo, hi: c_hi })
-        },
-    }
-}
-
-/// Specification of [`fuse_int_intervals`] matching the executable algorithm.
-#[verifier::opaque]
-pub open spec fn spec_fuse_int_intervals(
-    a: SpecIntInterval,
-    b: SpecIntInterval,
-) -> SpecIntFuseOutcome {
-    match (a.kind, b.kind) {
-        (IntScalarKind::Integer, IntScalarKind::Integer)
-        | (IntScalarKind::Duration, IntScalarKind::Duration)
-        | (IntScalarKind::Date, IntScalarKind::Date)
-        | (IntScalarKind::DateTime, IntScalarKind::DateTime) => {
-            match spec_int_interval_intersect_same_kind(a, b) {
-                Some(iv) => SpecIntFuseOutcome::Fused(iv),
-                None => SpecIntFuseOutcome::Disjoint,
-            }
-        },
-        (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => {
-            if s1 == s2 {
-                match spec_int_interval_intersect_same_kind(a, b) {
-                    Some(iv) => SpecIntFuseOutcome::Fused(iv),
-                    None => SpecIntFuseOutcome::Disjoint,
-                }
-            } else {
-                let (hi_scale, diff, narrow, wide) = if s1 < s2 {
-                    (s2, (s2 - s1) as u8, a, b)
-                } else {
-                    (s1, (s1 - s2) as u8, b, a)
-                };
-                if !(spec_opt_in_i128(wide.lo) && spec_opt_in_i128(wide.hi)) {
-                    SpecIntFuseOutcome::Incompatible
-                } else {
-                    let n_lo = spec_scale_decimal_bound(narrow.lo, diff);
-                    let n_hi = spec_scale_decimal_bound(narrow.hi, diff);
-                    match (
-                        spec_resolve_decimal_lo(n_lo, wide.lo),
-                        spec_resolve_decimal_hi(n_hi, wide.hi),
-                    ) {
-                        (SpecResolvedDecimalLo::AboveMax, _) => {
-                            if wide.hi.is_some() {
-                                SpecIntFuseOutcome::Disjoint
-                            } else {
-                                SpecIntFuseOutcome::Fused(narrow)
-                            }
-                        },
-                        (_, SpecResolvedDecimalHi::BelowMin) => {
-                            if wide.lo.is_some() {
-                                SpecIntFuseOutcome::Disjoint
-                            } else {
-                                SpecIntFuseOutcome::Fused(narrow)
-                            }
-                        },
-                        (
-                            SpecResolvedDecimalLo::Bounded(lo),
-                            SpecResolvedDecimalHi::Bounded(hi),
-                        ) => spec_decimal_interval_from_bounds(hi_scale, lo, hi),
-                        (SpecResolvedDecimalLo::BelowMinUnboundedWide, _) => match (n_hi, wide.hi) {
-                            (SpecScaledDecimalBound::Exact(nh), Some(wh)) if nh <= wh => {
-                                SpecIntFuseOutcome::Fused(narrow)
-                            },
-                            _ => SpecIntFuseOutcome::Incompatible,
-                        },
-                        (_, SpecResolvedDecimalHi::AboveMaxUnboundedWide) => match (n_lo, wide.lo) {
-                            (SpecScaledDecimalBound::Exact(nl), Some(wl)) if nl >= wl => {
-                                SpecIntFuseOutcome::Fused(narrow)
-                            },
-                            _ => SpecIntFuseOutcome::Incompatible,
-                        },
-                    }
-                }
-            }
-        },
-        _ => SpecIntFuseOutcome::Disjoint,
-    }
-}
-
-proof fn lemma_decimal_same_scale_intersect_denotes(
-    s: u8,
-    a_lo: Option<int>,
-    a_hi: Option<int>,
-    b_lo: Option<int>,
-    b_hi: Option<int>,
-    mantissa: int,
-    val_scale: nat,
-)
-    ensures
-        ({
-            let a = SpecIntInterval {
-                kind: IntScalarKind::Decimal { scale: s },
-                lo: a_lo,
-                hi: a_hi,
-            };
-            let b = SpecIntInterval {
-                kind: IntScalarKind::Decimal { scale: s },
-                lo: b_lo,
-                hi: b_hi,
-            };
-            let v = SpecSchemaValue::Decimal { mantissa, scale: val_scale };
-            match spec_int_interval_intersect_same_kind(a, b) {
-                None => !(spec_int_interval_denotes(a, v) && spec_int_interval_denotes(b, v)),
-                Some(iv) => spec_int_interval_denotes(iv, v) <==> (spec_int_interval_denotes(a, v)
-                    && spec_int_interval_denotes(b, v)),
-            }
-        }),
-{
-    lemma_pow10_pos(val_scale);
-    let p_val = spec_pow10(val_scale);
-    let lo = match (a_lo, b_lo) {
-        (Some(x), Some(y)) => Some(
-            if x >= y {
-                x
-            } else {
-                y
-            },
-        ),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y),
-        (None, None) => None,
-    };
-    let hi = match (a_hi, b_hi) {
-        (Some(x), Some(y)) => Some(
-            if x <= y {
-                x
-            } else {
-                y
-            },
-        ),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y),
-        (None, None) => None,
-    };
-    if let (Some(x), Some(y)) = (a_lo, b_lo) {
-        assert(x >= y ==> x * p_val >= y * p_val) by (nonlinear_arith)
-            requires
-                p_val >= 1,
-        ;
-        assert(y >= x ==> y * p_val >= x * p_val) by (nonlinear_arith)
-            requires
-                p_val >= 1,
-        ;
-    }
-    if let (Some(x), Some(y)) = (a_hi, b_hi) {
-        assert(x <= y ==> x * p_val <= y * p_val) by (nonlinear_arith)
-            requires
-                p_val >= 1,
-        ;
-        assert(y <= x ==> y * p_val <= x * p_val) by (nonlinear_arith)
-            requires
-                p_val >= 1,
-        ;
-    }
-    match (lo, hi) {
-        (Some(l), Some(h)) if l > h => {
-            assert(l * p_val > h * p_val) by (nonlinear_arith)
-                requires
-                    l > h,
-                    p_val >= 1,
-            ;
-        },
-        _ => {
-            lemma_reduce_decimal_props(s, lo, hi);
-        },
-    }
-}
-
-/// Denotational soundness of [`spec_fuse_int_intervals`].
-pub proof fn lemma_spec_fuse_int_intervals_denotes(
-    a: SpecIntInterval,
-    b: SpecIntInterval,
-    v: SpecSchemaValue,
-)
-    ensures
-        match spec_fuse_int_intervals(a, b) {
-            SpecIntFuseOutcome::Incompatible => true,
-            SpecIntFuseOutcome::Disjoint => !(spec_int_interval_denotes(a, v)
-                && spec_int_interval_denotes(b, v)),
-            SpecIntFuseOutcome::Fused(iv) => spec_int_interval_denotes(iv, v) <==> (
-            spec_int_interval_denotes(a, v) && spec_int_interval_denotes(b, v)),
-        },
-{
-    reveal(spec_fuse_int_intervals);
-    reveal(spec_scale_decimal_bound);
-    reveal(spec_resolve_decimal_lo);
-    reveal(spec_resolve_decimal_hi);
-    reveal(spec_decimal_interval_from_bounds);
-    match (a.kind, b.kind) {
-        (IntScalarKind::Integer, IntScalarKind::Integer)
-        | (IntScalarKind::Duration, IntScalarKind::Duration)
-        | (IntScalarKind::Date, IntScalarKind::Date)
-        | (IntScalarKind::DateTime, IntScalarKind::DateTime) => {},
-        (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => {
-            if let SpecSchemaValue::Decimal { mantissa, scale: val_scale } = v {
-                if s1 == s2 {
-                    lemma_decimal_same_scale_intersect_denotes(
-                        s1,
-                        a.lo,
-                        a.hi,
-                        b.lo,
-                        b.hi,
-                        mantissa,
-                        val_scale,
-                    );
-                } else {
-                    let (hi_scale, narrow_scale, diff, narrow, wide) = if s1 < s2 {
-                        (s2, s1, (s2 - s1) as u8, a, b)
-                    } else {
-                        (s1, s2, (s1 - s2) as u8, b, a)
-                    };
-                    if let Some(x) = narrow.lo {
-                        lemma_spec_checked_mul_pow10_val(x, diff);
-                        lemma_mul_pow10_preserves_decimal_le(
-                            x,
-                            narrow_scale as nat,
-                            diff as nat,
-                            mantissa,
-                            val_scale,
-                        );
-                    }
-                    if let Some(x) = narrow.hi {
-                        lemma_spec_checked_mul_pow10_val(x, diff);
-                        lemma_mul_pow10_preserves_decimal_le(
-                            x,
-                            narrow_scale as nat,
-                            diff as nat,
-                            mantissa,
-                            val_scale,
-                        );
-                    }
-                    if spec_opt_in_i128(wide.lo) && spec_opt_in_i128(wide.hi) {
-                        lemma_pow10_pos(val_scale);
-                        let p_val = spec_pow10(val_scale);
-                        let n_lo = spec_scale_decimal_bound(narrow.lo, diff);
-                        let n_hi = spec_scale_decimal_bound(narrow.hi, diff);
-                        match (
-                            spec_resolve_decimal_lo(n_lo, wide.lo),
-                            spec_resolve_decimal_hi(n_hi, wide.hi),
-                        ) {
-                            (SpecResolvedDecimalLo::AboveMax, _) => {
-                                let nl_s = narrow.lo.unwrap() * spec_pow10(diff as nat);
-                                if let Some(wh) = wide.hi {
-                                    assert(nl_s * p_val > wh * p_val) by (nonlinear_arith)
-                                        requires
-                                            nl_s > wh,
-                                            p_val >= 1,
-                                    ;
-                                } else if let Some(wl) = wide.lo {
-                                    assert(nl_s * p_val > wl * p_val) by (nonlinear_arith)
-                                        requires
-                                            nl_s > wl,
-                                            p_val >= 1,
-                                    ;
-                                }
-                            },
-                            (_, SpecResolvedDecimalHi::BelowMin) => {
-                                let nh_s = narrow.hi.unwrap() * spec_pow10(diff as nat);
-                                if let Some(wl) = wide.lo {
-                                    assert(nh_s * p_val < wl * p_val) by (nonlinear_arith)
-                                        requires
-                                            nh_s < wl,
-                                            p_val >= 1,
-                                    ;
-                                } else if let Some(wh) = wide.hi {
-                                    assert(nh_s * p_val < wh * p_val) by (nonlinear_arith)
-                                        requires
-                                            nh_s < wh,
-                                            p_val >= 1,
-                                    ;
-                                }
-                            },
-                            (
-                                SpecResolvedDecimalLo::Bounded(lo),
-                                SpecResolvedDecimalHi::Bounded(hi),
-                            ) => {
-                                if let (SpecScaledDecimalBound::Exact(nl), Some(wl)) = (
-                                    n_lo,
-                                    wide.lo,
-                                ) {
-                                    assert(nl >= wl ==> nl * p_val >= wl * p_val)
-                                        by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                    assert(wl >= nl ==> wl * p_val >= nl * p_val)
-                                        by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                } else if let (SpecScaledDecimalBound::BelowMin, Some(wl)) = (
-                                    n_lo,
-                                    wide.lo,
-                                ) {
-                                    let nl_s = narrow.lo.unwrap() * spec_pow10(diff as nat);
-                                    assert(nl_s * p_val < wl * p_val) by (nonlinear_arith)
-                                        requires
-                                            nl_s < wl,
-                                            p_val >= 1,
-                                    ;
-                                }
-                                if let (SpecScaledDecimalBound::Exact(nh), Some(wh)) = (
-                                    n_hi,
-                                    wide.hi,
-                                ) {
-                                    assert(nh <= wh ==> nh * p_val <= wh * p_val)
-                                        by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                    assert(wh <= nh ==> wh * p_val <= nh * p_val)
-                                        by (nonlinear_arith)
-                                        requires
-                                            p_val >= 1,
-                                    ;
-                                } else if let (SpecScaledDecimalBound::AboveMax, Some(wh)) = (
-                                    n_hi,
-                                    wide.hi,
-                                ) {
-                                    let nh_s = narrow.hi.unwrap() * spec_pow10(diff as nat);
-                                    assert(wh * p_val < nh_s * p_val) by (nonlinear_arith)
-                                        requires
-                                            wh < nh_s,
-                                            p_val >= 1,
-                                    ;
-                                }
-                                match (lo, hi) {
-                                    (Some(l), Some(h)) if l > h => {
-                                        assert(l * p_val > h * p_val) by (nonlinear_arith)
-                                            requires
-                                                l > h,
-                                                p_val >= 1,
-                                        ;
-                                    },
-                                    _ => {
-                                        lemma_reduce_decimal_props(hi_scale, lo, hi);
-                                    },
-                                }
-                            },
-                            (SpecResolvedDecimalLo::BelowMinUnboundedWide, _) => {
-                                if let (SpecScaledDecimalBound::Exact(nh), Some(wh)) = (
-                                    n_hi,
-                                    wide.hi,
-                                ) {
-                                    if nh <= wh {
-                                        assert(nh * p_val <= wh * p_val) by (nonlinear_arith)
-                                            requires
-                                                nh <= wh,
-                                                p_val >= 1,
-                                        ;
-                                    }
-                                }
-                            },
-                            (_, SpecResolvedDecimalHi::AboveMaxUnboundedWide) => {
-                                if let (SpecScaledDecimalBound::Exact(nl), Some(wl)) = (
-                                    n_lo,
-                                    wide.lo,
-                                ) {
-                                    if nl >= wl {
-                                        assert(nl * p_val >= wl * p_val) by (nonlinear_arith)
-                                            requires
-                                                nl >= wl,
-                                                p_val >= 1,
-                                        ;
-                                    }
-                                }
-                            },
-                        }
-                    }
-                }
-            }
-        },
-        _ => {},
-    }
-}
-
-/// Outcome of attempting to fuse two [`IntInterval`]s in an intersection.
-pub enum IntFuseOutcome {
-    /// Intervals belong to incompatible domains (or cross-scale decimal scaling
-    /// overflowed `i128`); keep both intervals separately in the intersection.
-    Incompatible,
-    /// Intervals belong to the same domain and are disjoint (intersection is `∅`).
-    Disjoint,
-    /// Intervals fused cleanly into one canonical [`IntInterval`].
-    Fused(IntInterval),
-}
-
-impl IntFuseOutcome {
-    /// Abstract model of [`IntFuseOutcome`].
-    pub open spec fn spec_model(self) -> SpecIntFuseOutcome {
-        match self {
-            Self::Incompatible => SpecIntFuseOutcome::Incompatible,
-            Self::Disjoint => SpecIntFuseOutcome::Disjoint,
-            Self::Fused(iv) => SpecIntFuseOutcome::Fused(iv.model()),
-        }
-    }
-}
-
 impl IntInterval {
-    /// Type invariant: non-inverted bounds (`lo <= hi`) and canonical minimal
-    /// decimal scale.
+    /// Type invariant: non-inverted bounds (`lo <= hi`).
     #[verifier::type_invariant]
     closed spec fn wf(self) -> bool {
-        spec_int_interval_valid(
-            self.kind,
-            spec_opt_i128_model(self.lo),
-            spec_opt_i128_model(self.hi),
-        )
+        spec_int_interval_valid(spec_opt_i128_model(self.lo), spec_opt_i128_model(self.hi))
     }
 
     /// Expose the carried validity invariant in Verus proof mode.
     pub proof fn lemma_wf(tracked &self)
         ensures
-            spec_int_interval_valid(self.model().kind, self.model().lo, self.model().hi),
+            spec_int_interval_valid(self.model().lo, self.model().hi),
     {
         use_type_invariant(self);
     }
 
-    /// Checked constructor enforcing `lo <= hi` and canonical decimal scale
-    /// reduction (`VS-SELF-02`, `ARC-L2-02`).
+    /// Checked constructor enforcing `lo <= hi` (`VS-SELF-02`, `ARC-L2-02`).
     ///
     /// # Errors
     ///
@@ -1711,24 +801,11 @@ impl IntInterval {
                 _ => true,
             },
             match res {
-                Ok(iv) => {
-                    let (ck, cl, ch) = spec_canon_int_interval(
-                        kind,
-                        spec_opt_i128_model(lo),
-                        spec_opt_i128_model(hi),
-                    );
-                    iv.model() == (SpecIntInterval { kind: ck, lo: cl, hi: ch }) && forall|
-                        v: SpecSchemaValue,
-                    | #[trigger]
-                        spec_int_interval_denotes(iv.model(), v) <==> spec_int_interval_denotes(
-                            SpecIntInterval {
-                                kind,
-                                lo: spec_opt_i128_model(lo),
-                                hi: spec_opt_i128_model(hi),
-                            },
-                            v,
-                        )
-                },
+                Ok(iv) => iv.model() == (SpecIntInterval {
+                    kind,
+                    lo: spec_opt_i128_model(lo),
+                    hi: spec_opt_i128_model(hi),
+                }),
                 Err(e) => e == SchemaError::InvertedInterval,
             },
     {
@@ -1737,23 +814,7 @@ impl IntInterval {
                 return Err(SchemaError::InvertedInterval);
             }
         }
-        match kind {
-            IntScalarKind::Decimal { scale } => {
-                let (c_scale, c_lo, c_hi) = reduce_decimal_exec(scale, lo, hi);
-                proof {
-                    lemma_reduce_decimal_props(
-                        scale,
-                        spec_opt_i128_model(lo),
-                        spec_opt_i128_model(hi),
-                    );
-                }
-                Ok(Self { kind: IntScalarKind::Decimal { scale: c_scale }, lo: c_lo, hi: c_hi })
-            },
-            IntScalarKind::Integer
-            | IntScalarKind::Duration
-            | IntScalarKind::Date
-            | IntScalarKind::DateTime => Ok(Self { kind, lo, hi }),
-        }
+        Ok(Self { kind, lo, hi })
     }
 
     /// Return the integer-regime scalar kind.
@@ -1804,7 +865,7 @@ impl IntInterval {
         (self.lo, self.hi)
     }
 
-    /// Exact integer-domain membership test at `self`'s stored scale/unit.
+    /// Exact integer-domain membership test at `self`'s stored unit.
     #[inline]
     #[must_use]
     pub const fn contains_raw(&self, value: i128) -> (ok: bool)
@@ -1830,10 +891,6 @@ impl IntInterval {
 
     /// Exact intersection of two [`IntInterval`]s of the exact same
     /// [`IntScalarKind`], returning `None` when disjoint.
-    #[expect(
-        clippy::single_match_else,
-        reason = "Verus proof block requires explicit Ok/Err match arms"
-    )]
     #[must_use]
     pub const fn intersect_same_kind(&self, other: &Self) -> (out: Option<Self>)
         requires
@@ -1859,305 +916,36 @@ impl IntInterval {
         let lo = max_opt_i128(self.lo, other.lo);
         let hi = min_opt_i128(self.hi, other.hi);
         match Self::try_new(self.kind, lo, hi) {
-            Ok(iv) => {
-                proof {
-                    if let IntScalarKind::Decimal { scale } = self.kind {
-                        lemma_pow10_pos(scale as nat);
-                    }
-                    assert forall|v: SpecSchemaValue|
-                        spec_int_interval_denotes(iv.model(), v) <==> (spec_int_interval_denotes(
-                            self.model(),
-                            v,
-                        ) && spec_int_interval_denotes(other.model(), v)) by {
-                        if let (
-                            IntScalarKind::Decimal { scale },
-                            SpecSchemaValue::Decimal { mantissa, scale: val_scale },
-                        ) = (self.kind, v) {
-                            lemma_pow10_pos(val_scale);
-                            if let (Some(a), Some(b)) = (self.lo, other.lo) {
-                                let p_val = spec_pow10(val_scale);
-                                assert(a >= b ==> (a as int) * p_val >= (b as int) * p_val)
-                                    by (nonlinear_arith)
-                                    requires
-                                        p_val >= 1,
-                                ;
-                                assert(b >= a ==> (b as int) * p_val >= (a as int) * p_val)
-                                    by (nonlinear_arith)
-                                    requires
-                                        p_val >= 1,
-                                ;
-                            }
-                            if let (Some(a), Some(b)) = (self.hi, other.hi) {
-                                let p_val = spec_pow10(val_scale);
-                                assert(a <= b ==> (a as int) * p_val <= (b as int) * p_val)
-                                    by (nonlinear_arith)
-                                    requires
-                                        p_val >= 1,
-                                ;
-                                assert(b <= a ==> (b as int) * p_val <= (a as int) * p_val)
-                                    by (nonlinear_arith)
-                                    requires
-                                        p_val >= 1,
-                                ;
-                            }
-                        }
-                    };
-                }
-                Some(iv)
-            },
-            Err(_) => {
-                proof {
-                    assert forall|v: SpecSchemaValue|
-                        !(spec_int_interval_denotes(self.model(), v) && spec_int_interval_denotes(
-                            other.model(),
-                            v,
-                        )) by {
-                        if let (
-                            IntScalarKind::Decimal { scale },
-                            SpecSchemaValue::Decimal { mantissa, scale: val_scale },
-                        ) = (self.kind, v) {
-                            lemma_pow10_pos(val_scale);
-                            let l = lo.unwrap();
-                            let h = hi.unwrap();
-                            let p_val = spec_pow10(val_scale);
-                            assert((l as int) * p_val > (h as int) * p_val) by (nonlinear_arith)
-                                requires
-                                    l > h,
-                                    p_val >= 1,
-                            ;
-                        }
-                    };
-                }
-                None
-            },
+            Ok(iv) => Some(iv),
+            Err(_) => None,
         }
     }
-}
 
-/// Runtime outcome of scaling an optional decimal endpoint by `10^diff`.
-#[derive(Clone, Copy)]
-enum ScaledDecimalBound {
-    Unbounded,
-    BelowMin,
-    Exact(i128),
-    AboveMax,
-}
-
-impl ScaledDecimalBound {
-    closed spec fn spec_model(self) -> SpecScaledDecimalBound {
-        match self {
-            Self::Unbounded => SpecScaledDecimalBound::Unbounded,
-            Self::BelowMin => SpecScaledDecimalBound::BelowMin,
-            Self::Exact(x) => SpecScaledDecimalBound::Exact(x as int),
-            Self::AboveMax => SpecScaledDecimalBound::AboveMax,
-        }
-    }
-}
-
-/// Runtime outcome of resolving a cross-scale decimal lower bound against `wide.lo`.
-#[derive(Clone, Copy)]
-enum ResolvedDecimalLo {
-    AboveMax,
-    BelowMinUnboundedWide,
-    Bounded(Option<i128>),
-}
-
-impl ResolvedDecimalLo {
-    closed spec fn spec_model(self) -> SpecResolvedDecimalLo {
-        match self {
-            Self::AboveMax => SpecResolvedDecimalLo::AboveMax,
-            Self::BelowMinUnboundedWide => SpecResolvedDecimalLo::BelowMinUnboundedWide,
-            Self::Bounded(opt) => SpecResolvedDecimalLo::Bounded(spec_opt_i128_model(opt)),
-        }
-    }
-}
-
-/// Runtime outcome of resolving a cross-scale decimal upper bound against `wide.hi`.
-#[derive(Clone, Copy)]
-enum ResolvedDecimalHi {
-    BelowMin,
-    AboveMaxUnboundedWide,
-    Bounded(Option<i128>),
-}
-
-impl ResolvedDecimalHi {
-    closed spec fn spec_model(self) -> SpecResolvedDecimalHi {
-        match self {
-            Self::BelowMin => SpecResolvedDecimalHi::BelowMin,
-            Self::AboveMaxUnboundedWide => SpecResolvedDecimalHi::AboveMaxUnboundedWide,
-            Self::Bounded(opt) => SpecResolvedDecimalHi::Bounded(spec_opt_i128_model(opt)),
-        }
-    }
-}
-
-const fn scale_decimal_bound(bound: Option<i128>, diff: u8) -> (out: ScaledDecimalBound)
-    ensures
-        out.spec_model() == spec_scale_decimal_bound(spec_opt_i128_model(bound), diff),
-{
-    proof {
-        reveal(spec_scale_decimal_bound);
-    }
-    match bound {
-        None => ScaledDecimalBound::Unbounded,
-        Some(x) => match checked_mul_pow10(x, diff) {
-            Some(scaled) => ScaledDecimalBound::Exact(scaled),
-            None => if x > 0 {
-                ScaledDecimalBound::AboveMax
-            } else {
-                ScaledDecimalBound::BelowMin
-            },
-        },
-    }
-}
-
-const fn resolve_decimal_lo(n_lo: ScaledDecimalBound, w_lo: Option<i128>) -> (out:
-    ResolvedDecimalLo)
-    ensures
-        out.spec_model() == spec_resolve_decimal_lo(n_lo.spec_model(), spec_opt_i128_model(w_lo)),
-{
-    proof {
-        reveal(spec_resolve_decimal_lo);
-    }
-    match n_lo {
-        ScaledDecimalBound::Unbounded => ResolvedDecimalLo::Bounded(w_lo),
-        ScaledDecimalBound::Exact(nl) => ResolvedDecimalLo::Bounded(max_opt_i128(Some(nl), w_lo)),
-        ScaledDecimalBound::AboveMax => ResolvedDecimalLo::AboveMax,
-        ScaledDecimalBound::BelowMin => match w_lo {
-            Some(wl) => ResolvedDecimalLo::Bounded(Some(wl)),
-            None => ResolvedDecimalLo::BelowMinUnboundedWide,
-        },
-    }
-}
-
-const fn resolve_decimal_hi(n_hi: ScaledDecimalBound, w_hi: Option<i128>) -> (out:
-    ResolvedDecimalHi)
-    ensures
-        out.spec_model() == spec_resolve_decimal_hi(n_hi.spec_model(), spec_opt_i128_model(w_hi)),
-{
-    proof {
-        reveal(spec_resolve_decimal_hi);
-    }
-    match n_hi {
-        ScaledDecimalBound::Unbounded => ResolvedDecimalHi::Bounded(w_hi),
-        ScaledDecimalBound::Exact(nh) => ResolvedDecimalHi::Bounded(min_opt_i128(Some(nh), w_hi)),
-        ScaledDecimalBound::BelowMin => ResolvedDecimalHi::BelowMin,
-        ScaledDecimalBound::AboveMax => match w_hi {
-            Some(wh) => ResolvedDecimalHi::Bounded(Some(wh)),
-            None => ResolvedDecimalHi::AboveMaxUnboundedWide,
-        },
-    }
-}
-
-/// Fuse two [`IntInterval`]s when they belong to the same domain family
-/// (aligning differing decimal scales via overflow-checked multiplication by
-/// `10^diff`, resolving disjointness and subsumption even on `i128` overflow).
-#[expect(
-    clippy::arithmetic_side_effects,
-    clippy::option_if_let_else,
-    reason = "Verus proves s1 < s2 or s2 <= s1 before u8 subtraction and cannot use Option::map_or"
-)]
-fn fuse_int_intervals(a: &IntInterval, b: &IntInterval) -> (res: IntFuseOutcome)
-    ensures
-        res.spec_model() == spec_fuse_int_intervals(a.model(), b.model()),
-        match res {
-            IntFuseOutcome::Incompatible => true,
-            IntFuseOutcome::Disjoint => forall|v: SpecSchemaValue|
-                !(spec_int_interval_denotes(a.model(), v) && spec_int_interval_denotes(
-                    b.model(),
-                    v,
-                )),
-            IntFuseOutcome::Fused(iv) => forall|v: SpecSchemaValue| #[trigger]
-                spec_int_interval_denotes(iv.model(), v) <==> (spec_int_interval_denotes(
-                    a.model(),
-                    v,
-                ) && spec_int_interval_denotes(b.model(), v)),
-        },
-{
-    proof {
-        reveal(spec_fuse_int_intervals);
-        reveal(spec_scale_decimal_bound);
-        reveal(spec_resolve_decimal_lo);
-        reveal(spec_resolve_decimal_hi);
-        reveal(spec_decimal_interval_from_bounds);
-    }
-    let out = match (a.kind(), b.kind()) {
-        (IntScalarKind::Integer, IntScalarKind::Integer)
-        | (IntScalarKind::Duration, IntScalarKind::Duration)
-        | (IntScalarKind::Date, IntScalarKind::Date)
-        | (IntScalarKind::DateTime, IntScalarKind::DateTime) => match a.intersect_same_kind(b) {
-            Some(iv) => IntFuseOutcome::Fused(iv),
-            None => IntFuseOutcome::Disjoint,
-        },
-        (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => {
-            let (hi_scale, diff, narrow, wide) = if s1 < s2 {
-                (s2, s2 - s1, a, b)
-            } else {
-                (s1, s1 - s2, b, a)
-            };
-            proof {
-                wide.lemma_wf();
-            }
-            let n_lo = scale_decimal_bound(narrow.lo(), diff);
-            let n_hi = scale_decimal_bound(narrow.hi(), diff);
-            match (resolve_decimal_lo(n_lo, wide.lo()), resolve_decimal_hi(n_hi, wide.hi())) {
-                (ResolvedDecimalLo::AboveMax, _) => if wide.hi().is_some() {
-                    IntFuseOutcome::Disjoint
-                } else {
-                    IntFuseOutcome::Fused(*narrow)
-                },
-                (_, ResolvedDecimalHi::BelowMin) => if wide.lo().is_some() {
-                    IntFuseOutcome::Disjoint
-                } else {
-                    IntFuseOutcome::Fused(*narrow)
-                },
-                (ResolvedDecimalLo::Bounded(lo), ResolvedDecimalHi::Bounded(hi)) => {
-                    let target_kind = IntScalarKind::Decimal { scale: hi_scale };
-                    match IntInterval::try_new(target_kind, lo, hi) {
-                        Ok(iv) => IntFuseOutcome::Fused(iv),
-                        Err(_) => IntFuseOutcome::Disjoint,
-                    }
-                },
-                (ResolvedDecimalLo::BelowMinUnboundedWide, _) => {
-                    let wh = unwrap_proved_some(wide.hi());
-                    if let ScaledDecimalBound::Exact(nh) = n_hi {
-                        if nh <= wh {
-                            IntFuseOutcome::Fused(*narrow)
-                        } else {
-                            IntFuseOutcome::Incompatible
-                        }
-                    } else {
-                        IntFuseOutcome::Incompatible
-                    }
-                },
-                (_, ResolvedDecimalHi::AboveMaxUnboundedWide) => {
-                    let wl = unwrap_proved_some(wide.lo());
-                    if let ScaledDecimalBound::Exact(nl) = n_lo {
-                        if nl >= wl {
-                            IntFuseOutcome::Fused(*narrow)
-                        } else {
-                            IntFuseOutcome::Incompatible
-                        }
-                    } else {
-                        IntFuseOutcome::Incompatible
-                    }
-                },
-            }
-        },
-        _ => IntFuseOutcome::Disjoint,
-    };
-    proof {
-        assert forall|v: SpecSchemaValue|
+    /// Total, exact intersection of two [`IntInterval`]s, returning `None`
+    /// when their kinds differ or their bounds are disjoint.
+    #[must_use]
+    pub const fn intersect(&self, other: &Self) -> (out: Option<Self>)
+        ensures
+            out.model() == spec_int_interval_intersect(self.model(), other.model()),
             match out {
-                IntFuseOutcome::Incompatible => true,
-                IntFuseOutcome::Disjoint => !(spec_int_interval_denotes(a.model(), v)
-                    && spec_int_interval_denotes(b.model(), v)),
-                IntFuseOutcome::Fused(iv) => spec_int_interval_denotes(iv.model(), v) <==> (
-                spec_int_interval_denotes(a.model(), v) && spec_int_interval_denotes(b.model(), v)),
-            } by {
-            lemma_spec_fuse_int_intervals_denotes(a.model(), b.model(), v);
-        };
+                Some(iv) => forall|v: SpecSchemaValue| #[trigger]
+                    spec_int_interval_denotes(iv.model(), v) <==> (spec_int_interval_denotes(
+                        self.model(),
+                        v,
+                    ) && spec_int_interval_denotes(other.model(), v)),
+                None => forall|v: SpecSchemaValue|
+                    !(spec_int_interval_denotes(self.model(), v) && spec_int_interval_denotes(
+                        other.model(),
+                        v,
+                    )),
+            },
+    {
+        if matches!(cmp_int_scalar_kind(self.kind, other.kind), Ordering::Equal) {
+            self.intersect_same_kind(other)
+        } else {
+            None
+        }
     }
-    out
 }
 
 /// Abstract model for [`FloatInterval`].
@@ -2644,23 +1432,1374 @@ impl FloatInterval {
     }
 }
 
+/// Abstract model for a canonically reduced decimal endpoint [`DecimalBound`].
+pub struct SpecDecimalBound {
+    /// Signed unscaled decimal mantissa.
+    pub mantissa: int,
+    /// Non-negative fractional scale (digits after the decimal point).
+    pub scale: u8,
+}
+
+/// Canonical decimal-endpoint invariant: `scale == 0 || mantissa % 10 != 0`.
+///
+/// Notice `mantissa == 0` forces `scale == 0` (since `0 % 10 == 0`), giving a
+/// unique canonical zero `(0, 0)` and stripping all trailing fractional zeros.
+pub open spec fn spec_decimal_bound_canonical(b: SpecDecimalBound) -> bool {
+    b.scale == 0 || b.mantissa % 10 != 0
+}
+
+/// Canonical per-endpoint decimal reduction: strips trailing decimal zeros
+/// from `mantissa` while `scale > 0`.
+pub open spec fn spec_reduce_decimal_bound(mantissa: int, scale: u8) -> SpecDecimalBound
+    decreases scale,
+{
+    if scale > 0 && mantissa % 10 == 0 {
+        spec_reduce_decimal_bound(mantissa / 10, (scale - 1) as u8)
+    } else {
+        SpecDecimalBound { mantissa, scale }
+    }
+}
+
+/// Exact rational `<` on [`SpecDecimalBound`] (`a.mantissa / 10^a.scale < b.mantissa / 10^b.scale`).
+pub open spec fn spec_decimal_val_lt(a: SpecDecimalBound, b: SpecDecimalBound) -> bool {
+    a.mantissa * spec_pow10(b.scale as nat) < b.mantissa * spec_pow10(a.scale as nat)
+}
+
+/// Exact rational `==` on [`SpecDecimalBound`].
+pub open spec fn spec_decimal_val_eq(a: SpecDecimalBound, b: SpecDecimalBound) -> bool {
+    a.mantissa * spec_pow10(b.scale as nat) == b.mantissa * spec_pow10(a.scale as nat)
+}
+
+/// Exact rational `<=` on [`SpecDecimalBound`].
+pub open spec fn spec_decimal_val_le(a: SpecDecimalBound, b: SpecDecimalBound) -> bool {
+    a.mantissa * spec_pow10(b.scale as nat) <= b.mantissa * spec_pow10(a.scale as nat)
+}
+
+/// Strict total canonical ordering on [`SpecDecimalBound`]: orders by exact
+/// rational value first, breaking ties on non-canonical models by `scale`.
+///
+/// On canonical [`DecimalBound`] values, [`lemma_canonical_decimal_bound_unique`]
+/// guarantees rational equality implies structural equality, so this coincides
+/// identically with [`spec_decimal_val_lt`].
+pub open spec fn spec_decimal_bound_lt(a: SpecDecimalBound, b: SpecDecimalBound) -> bool {
+    spec_decimal_val_lt(a, b) || (spec_decimal_val_eq(a, b) && a.scale < b.scale)
+}
+
+/// Proves [`spec_reduce_decimal_bound`] produces a canonical bound preserving
+/// exact rational value and all cross-scale comparisons.
+pub proof fn lemma_reduce_decimal_bound_props(mantissa: int, scale: u8)
+    ensures
+        ({
+            let r = spec_reduce_decimal_bound(mantissa, scale);
+            &&& spec_decimal_bound_canonical(r)
+            &&& spec_decimal_val_eq(r, SpecDecimalBound { mantissa, scale })
+            &&& forall|val_m: int, val_s: nat| #[trigger]
+                spec_decimal_le(r.mantissa, r.scale as nat, val_m, val_s) <==> spec_decimal_le(
+                    mantissa,
+                    scale as nat,
+                    val_m,
+                    val_s,
+                )
+            &&& forall|val_m: int, val_s: nat| #[trigger]
+                spec_decimal_le(val_m, val_s, r.mantissa, r.scale as nat) <==> spec_decimal_le(
+                    val_m,
+                    val_s,
+                    mantissa,
+                    scale as nat,
+                )
+        }),
+    decreases scale,
+{
+    if scale > 0 && mantissa % 10 == 0 {
+        let q = mantissa / 10;
+        let prev_s = (scale - 1) as u8;
+        lemma_reduce_decimal_bound_props(q, prev_s);
+        let r = spec_reduce_decimal_bound(q, prev_s);
+        let p_prev = spec_pow10(prev_s as nat);
+        let p_r = spec_pow10(r.scale as nat);
+        assert(mantissa == 10 * q);
+        assert(spec_pow10(scale as nat) == 10 * p_prev);
+        assert(r.mantissa * (10 * p_prev) == mantissa * p_r) by (nonlinear_arith)
+            requires
+                r.mantissa * p_prev == q * p_r,
+                mantissa == 10 * q,
+        ;
+        assert forall|val_m: int, val_s: nat| #[trigger]
+            spec_decimal_le(r.mantissa, r.scale as nat, val_m, val_s) <==> spec_decimal_le(
+                mantissa,
+                scale as nat,
+                val_m,
+                val_s,
+            ) by {
+            lemma_div10_step_preserves(scale, mantissa, val_m, val_s);
+        };
+        assert forall|val_m: int, val_s: nat| #[trigger]
+            spec_decimal_le(val_m, val_s, r.mantissa, r.scale as nat) <==> spec_decimal_le(
+                val_m,
+                val_s,
+                mantissa,
+                scale as nat,
+            ) by {
+            lemma_div10_step_preserves(scale, mantissa, val_m, val_s);
+        };
+    }
+}
+
+/// Proves [`spec_reduce_decimal_bound`] is idempotent on canonical bounds.
+pub proof fn lemma_reduce_decimal_bound_canonical_idempotent(b: SpecDecimalBound)
+    requires
+        spec_decimal_bound_canonical(b),
+    ensures
+        spec_reduce_decimal_bound(b.mantissa, b.scale) == b,
+{
+}
+
+/// Uniqueness theorem: two canonical [`SpecDecimalBound`] values with equal
+/// rational values are structurally identical (`a == b`).
+pub proof fn lemma_canonical_decimal_bound_unique(a: SpecDecimalBound, b: SpecDecimalBound)
+    requires
+        spec_decimal_bound_canonical(a),
+        spec_decimal_bound_canonical(b),
+        spec_decimal_val_eq(a, b),
+    ensures
+        a == b,
+{
+    if a.scale == b.scale {
+        lemma_pow10_pos(a.scale as nat);
+        let p = spec_pow10(a.scale as nat);
+        assert(a.mantissa == b.mantissa) by (nonlinear_arith)
+            requires
+                p >= 1,
+                a.mantissa * p == b.mantissa * p,
+        ;
+    } else if a.scale < b.scale {
+        let d = (b.scale - a.scale) as nat;
+        lemma_pow10_pos(a.scale as nat);
+        lemma_pow10_add(a.scale as nat, d);
+        let pa = spec_pow10(a.scale as nat);
+        let pd = spec_pow10(d);
+        let pd_prev = spec_pow10((d - 1) as nat);
+        assert(pd == 10 * pd_prev);
+        assert(spec_pow10(b.scale as nat) == pa * pd);
+        assert(b.mantissa == a.mantissa * pd) by (nonlinear_arith)
+            requires
+                pa >= 1,
+                a.mantissa * (pa * pd) == b.mantissa * pa,
+        ;
+        assert(b.mantissa == 10 * (a.mantissa * pd_prev)) by (nonlinear_arith)
+            requires
+                b.mantissa == a.mantissa * pd,
+                pd == 10 * pd_prev,
+        ;
+        assert(b.mantissa % 10 == 0);
+    } else {
+        let d = (a.scale - b.scale) as nat;
+        lemma_pow10_pos(b.scale as nat);
+        lemma_pow10_add(b.scale as nat, d);
+        let pb = spec_pow10(b.scale as nat);
+        let pd = spec_pow10(d);
+        let pd_prev = spec_pow10((d - 1) as nat);
+        assert(pd == 10 * pd_prev);
+        assert(spec_pow10(a.scale as nat) == pb * pd);
+        assert(a.mantissa == b.mantissa * pd) by (nonlinear_arith)
+            requires
+                pb >= 1,
+                a.mantissa * pb == b.mantissa * (pb * pd),
+        ;
+        assert(a.mantissa == 10 * (b.mantissa * pd_prev)) by (nonlinear_arith)
+            requires
+                a.mantissa == b.mantissa * pd,
+                pd == 10 * pd_prev,
+        ;
+        assert(a.mantissa % 10 == 0);
+    }
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division_remainder_used,
+    reason = "Verus proves cur_s > 0 before decrement and divisor is nonzero constant 10"
+)]
+const fn reduce_decimal_bound_exec(mantissa: i128, scale: u8) -> (out: (i128, u8))
+    ensures
+        (SpecDecimalBound { mantissa: out.0 as int, scale: out.1 }) == spec_reduce_decimal_bound(
+            mantissa as int,
+            scale,
+        ),
+{
+    let mut cur_m = mantissa;
+    let mut cur_s = scale;
+    while cur_s > 0
+        invariant
+            spec_reduce_decimal_bound(cur_m as int, cur_s) == spec_reduce_decimal_bound(
+                mantissa as int,
+                scale,
+            ),
+        decreases cur_s,
+    {
+        proof {
+            lemma_i128_rem10_zero(cur_m);
+        }
+        if cur_m % 10 == 0 {
+            proof {
+                lemma_i128_exact_div10(cur_m);
+            }
+            cur_m /= 10;
+            cur_s -= 1;
+        } else {
+            return (cur_m, cur_s);
+        }
+    }
+    (cur_m, 0)
+}
+
+/// Sealed canonically reduced decimal endpoint `mantissa / 10^scale`
+/// (`I_repr = ∅`, `VS-SELF-02`, `ARC-L2-02`).
+///
+/// Enforces `scale == 0 || mantissa % 10 != 0`, guaranteeing a unique canonical
+/// zero `(0, 0)` and stripping all trailing fractional zeros so rationally equal
+/// endpoints are structurally identical (`1.0 == 1.00 == 1`).
+///
+/// External callers cannot bypass [`DecimalBound::new`] via struct literals:
+///
+/// ```compile_fail
+/// use vs_core::DecimalBound;
+///
+/// let _bypass = DecimalBound { mantissa: 10, scale: 1 };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[verifier::allow(autoderive_clone_without_spec)]
+pub struct DecimalBound {
+    mantissa: i128,
+    scale: u8,
+}
+
+impl Model for DecimalBound {
+    type M = SpecDecimalBound;
+
+    closed spec fn model(&self) -> SpecDecimalBound {
+        SpecDecimalBound { mantissa: self.mantissa as int, scale: self.scale }
+    }
+}
+
+impl StableModel for DecimalBound {
+
+}
+
+impl VerifiedClone for DecimalBound {
+    #[inline]
+    fn verified_clone(&self) -> (out: Self) {
+        *self
+    }
+}
+
+impl VerifiedEq for DecimalBound {
+    #[inline]
+    fn verified_eq(&self, other: &Self) -> (eq: bool) {
+        matches!(self.verified_cmp(other), Ordering::Equal)
+    }
+}
+
+impl VerifiedOrd for DecimalBound {
+    open spec fn spec_lt(a: SpecDecimalBound, b: SpecDecimalBound) -> bool {
+        spec_decimal_bound_lt(a, b)
+    }
+
+    proof fn lemma_ord_irreflexive(a: SpecDecimalBound) {
+    }
+
+    proof fn lemma_ord_transitive(a: SpecDecimalBound, b: SpecDecimalBound, c: SpecDecimalBound) {
+        lemma_pow10_pos(a.scale as nat);
+        lemma_pow10_pos(b.scale as nat);
+        lemma_pow10_pos(c.scale as nat);
+        let pa = spec_pow10(a.scale as nat);
+        let pb = spec_pow10(b.scale as nat);
+        let pc = spec_pow10(c.scale as nat);
+        if spec_decimal_val_lt(a, b) && spec_decimal_val_lt(b, c) {
+            assert(a.mantissa * pc < c.mantissa * pa) by (nonlinear_arith)
+                requires
+                    pa >= 1,
+                    pb >= 1,
+                    pc >= 1,
+                    a.mantissa * pb < b.mantissa * pa,
+                    b.mantissa * pc < c.mantissa * pb,
+            ;
+        } else if spec_decimal_val_lt(a, b) && spec_decimal_val_eq(b, c) {
+            assert(a.mantissa * pc < c.mantissa * pa) by (nonlinear_arith)
+                requires
+                    pa >= 1,
+                    pb >= 1,
+                    pc >= 1,
+                    a.mantissa * pb < b.mantissa * pa,
+                    b.mantissa * pc == c.mantissa * pb,
+            ;
+        } else if spec_decimal_val_eq(a, b) && spec_decimal_val_lt(b, c) {
+            assert(a.mantissa * pc < c.mantissa * pa) by (nonlinear_arith)
+                requires
+                    pa >= 1,
+                    pb >= 1,
+                    pc >= 1,
+                    a.mantissa * pb == b.mantissa * pa,
+                    b.mantissa * pc < c.mantissa * pb,
+            ;
+        } else {
+            assert(a.mantissa * pc == c.mantissa * pa) by (nonlinear_arith)
+                requires
+                    pa >= 1,
+                    pb >= 1,
+                    pc >= 1,
+                    a.mantissa * pb == b.mantissa * pa,
+                    b.mantissa * pc == c.mantissa * pb,
+            ;
+        }
+    }
+
+    proof fn lemma_ord_total(a: SpecDecimalBound, b: SpecDecimalBound) {
+        if spec_decimal_val_eq(a, b) && a.scale == b.scale {
+            lemma_pow10_pos(a.scale as nat);
+            let p = spec_pow10(a.scale as nat);
+            assert(a.mantissa == b.mantissa) by (nonlinear_arith)
+                requires
+                    p >= 1,
+                    a.mantissa * p == b.mantissa * p,
+            ;
+        }
+    }
+
+    #[inline]
+    fn verified_cmp(&self, other: &Self) -> (ord: Ordering) {
+        proof {
+            use_type_invariant(self);
+            use_type_invariant(other);
+        }
+        let ord = self.cmp_value(*other);
+        proof {
+            if matches!(ord, Ordering::Equal) {
+                lemma_canonical_decimal_bound_unique(self.model(), other.model());
+            } else if matches!(ord, Ordering::Greater) {
+                assert(!spec_decimal_bound_lt(self.model(), other.model()));
+            }
+        }
+        ord
+    }
+}
+
+impl DecimalBound {
+    /// Type invariant: canonical reduced form (`scale == 0 || mantissa % 10 != 0`).
+    #[verifier::type_invariant]
+    closed spec fn wf(self) -> bool {
+        spec_decimal_bound_canonical(self.model())
+    }
+
+    /// Expose canonicality of this decimal endpoint in Verus proof mode.
+    pub proof fn lemma_wf(tracked &self)
+        ensures
+            spec_decimal_bound_canonical(self.model()),
+    {
+        use_type_invariant(self);
+    }
+
+    /// Total constructor reducing `(mantissa, scale)` to its unique canonical form.
+    #[inline]
+    #[must_use]
+    pub const fn new(mantissa: i128, scale: u8) -> (out: Self)
+        ensures
+            out.model() == spec_reduce_decimal_bound(mantissa as int, scale),
+            spec_decimal_bound_canonical(out.model()),
+            spec_decimal_val_eq(out.model(), SpecDecimalBound { mantissa: mantissa as int, scale }),
+    {
+        let (m, s) = reduce_decimal_bound_exec(mantissa, scale);
+        proof {
+            lemma_reduce_decimal_bound_props(mantissa as int, scale);
+        }
+        Self { mantissa: m, scale: s }
+    }
+
+    /// Return the canonically reduced signed mantissa.
+    #[inline]
+    #[must_use]
+    pub const fn mantissa(self) -> (m: i128)
+        ensures
+            m as int == self.model().mantissa,
+    {
+        self.mantissa
+    }
+
+    /// Return the canonically reduced fractional scale.
+    #[inline]
+    #[must_use]
+    pub const fn scale(self) -> (s: u8)
+        ensures
+            s == self.model().scale,
+    {
+        self.scale
+    }
+
+    /// Total, exact, overflow-free rational comparison between two
+    /// [`DecimalBound`] endpoints across arbitrary `(i128, u8)` pairs.
+    #[expect(
+        clippy::as_conversions,
+        reason = "u8 -> u32 widening is lossless and required inside const fn"
+    )]
+    #[inline]
+    #[must_use]
+    pub const fn cmp_value(self, other: Self) -> (ord: Ordering)
+        ensures
+            (ord == Ordering::Less) <==> spec_decimal_val_lt(self.model(), other.model()),
+            (ord == Ordering::Equal) <==> spec_decimal_val_eq(self.model(), other.model()),
+            (ord == Ordering::Greater) <==> spec_decimal_val_lt(other.model(), self.model()),
+    {
+        let lhs = ScaledDecimal::new(self.mantissa, self.scale as u32);
+        let rhs = ScaledDecimal::new(other.mantissa, other.scale as u32);
+        let ord = lhs.cmp_value(rhs);
+        proof {
+            lemma_schema_engine_pow10_eq(self.scale as nat);
+            lemma_schema_engine_pow10_eq(other.scale as nat);
+            assert(engine_decimal_lt(lhs.model(), rhs.model()) <==> spec_decimal_val_lt(
+                self.model(),
+                other.model(),
+            ));
+            assert(engine_decimal_eq(lhs.model(), rhs.model()) <==> spec_decimal_val_eq(
+                self.model(),
+                other.model(),
+            ));
+            assert(engine_decimal_lt(rhs.model(), lhs.model()) <==> spec_decimal_val_lt(
+                other.model(),
+                self.model(),
+            ));
+        }
+        ord
+    }
+}
+
+/// Abstract model for [`DecimalInterval`].
+pub struct SpecDecimalInterval {
+    /// Optional inclusive canonically reduced lower bound.
+    pub lo: Option<SpecDecimalBound>,
+    /// Optional inclusive canonically reduced upper bound.
+    pub hi: Option<SpecDecimalBound>,
+}
+
+/// Map `Option<DecimalBound>` to its abstract `Option<SpecDecimalBound>` model.
+pub open spec fn spec_opt_decimal_bound_model(opt: Option<DecimalBound>) -> Option<
+    SpecDecimalBound,
+> {
+    match opt {
+        Some(b) => Some(b.model()),
+        None => None,
+    }
+}
+
+/// Valid canonical [`DecimalInterval`] model predicate: endpoints are canonical
+/// reduced decimal bounds and non-inverted (`lo <= hi` rationally).
+pub open spec fn spec_decimal_interval_valid(
+    lo: Option<SpecDecimalBound>,
+    hi: Option<SpecDecimalBound>,
+) -> bool {
+    (match lo {
+        Some(l) => spec_decimal_bound_canonical(l),
+        None => true,
+    }) && (match hi {
+        Some(h) => spec_decimal_bound_canonical(h),
+        None => true,
+    }) && (match (lo, hi) {
+        (Some(l), Some(h)) => spec_decimal_val_le(l, h),
+        _ => true,
+    })
+}
+
+/// Strict canonical ordering on `Option<SpecDecimalBound>` (`None < Some(_)`).
+pub open spec fn spec_opt_decimal_bound_lt(
+    a: Option<SpecDecimalBound>,
+    b: Option<SpecDecimalBound>,
+) -> bool {
+    match (a, b) {
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => spec_decimal_bound_lt(x, y),
+        _ => false,
+    }
+}
+
+fn cmp_opt_decimal_bound(a: Option<DecimalBound>, b: Option<DecimalBound>) -> (ord: Ordering)
+    ensures
+        (ord == Ordering::Less) <==> spec_opt_decimal_bound_lt(
+            spec_opt_decimal_bound_model(a),
+            spec_opt_decimal_bound_model(b),
+        ),
+        (ord == Ordering::Equal) <==> (spec_opt_decimal_bound_model(a)
+            == spec_opt_decimal_bound_model(b)),
+        (ord == Ordering::Greater) <==> spec_opt_decimal_bound_lt(
+            spec_opt_decimal_bound_model(b),
+            spec_opt_decimal_bound_model(a),
+        ),
+{
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => x.verified_cmp(&y),
+    }
+}
+
+/// Concrete strict canonical ordering on [`SpecDecimalInterval`].
+pub open spec fn spec_decimal_interval_lt(a: SpecDecimalInterval, b: SpecDecimalInterval) -> bool {
+    if a.lo != b.lo {
+        spec_opt_decimal_bound_lt(a.lo, b.lo)
+    } else {
+        spec_opt_decimal_bound_lt(a.hi, b.hi)
+    }
+}
+
+/// Exact membership of a `SpecSchemaValue` in a [`SpecDecimalInterval`].
+pub open spec fn spec_decimal_interval_denotes(
+    iv: SpecDecimalInterval,
+    val: SpecSchemaValue,
+) -> bool {
+    match val {
+        SpecSchemaValue::Decimal { mantissa, scale } => {
+            (match iv.lo {
+                Some(l) => spec_decimal_le(l.mantissa, l.scale as nat, mantissa, scale),
+                None => true,
+            }) && (match iv.hi {
+                Some(h) => spec_decimal_le(mantissa, scale, h.mantissa, h.scale as nat),
+                None => true,
+            })
+        },
+        _ => false,
+    }
+}
+
+/// Tightest (greatest) optional lower bound on [`SpecDecimalBound`].
+pub open spec fn spec_max_opt_decimal_bound(
+    a: Option<SpecDecimalBound>,
+    b: Option<SpecDecimalBound>,
+) -> Option<SpecDecimalBound> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(
+            if spec_decimal_val_lt(x, y) {
+                y
+            } else {
+                x
+            },
+        ),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// Tightest (least) optional upper bound on [`SpecDecimalBound`].
+pub open spec fn spec_min_opt_decimal_bound(
+    a: Option<SpecDecimalBound>,
+    b: Option<SpecDecimalBound>,
+) -> Option<SpecDecimalBound> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(
+            if spec_decimal_val_lt(y, x) {
+                y
+            } else {
+                x
+            },
+        ),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// Total, exact, overflow-free intersection of two [`SpecDecimalInterval`]s.
+#[verifier::opaque]
+pub open spec fn spec_decimal_interval_intersect(
+    a: SpecDecimalInterval,
+    b: SpecDecimalInterval,
+) -> Option<SpecDecimalInterval> {
+    let lo = spec_max_opt_decimal_bound(a.lo, b.lo);
+    let hi = spec_min_opt_decimal_bound(a.hi, b.hi);
+    match (lo, hi) {
+        (Some(l), Some(h)) if spec_decimal_val_lt(h, l) => None,
+        _ => Some(SpecDecimalInterval { lo, hi }),
+    }
+}
+
+/// Canonical validity preservation of [`spec_decimal_interval_intersect`].
+pub proof fn lemma_spec_decimal_interval_intersect_valid(
+    a: SpecDecimalInterval,
+    b: SpecDecimalInterval,
+)
+    requires
+        spec_decimal_interval_valid(a.lo, a.hi),
+        spec_decimal_interval_valid(b.lo, b.hi),
+    ensures
+        match spec_decimal_interval_intersect(a, b) {
+            Some(iv) => spec_decimal_interval_valid(iv.lo, iv.hi),
+            None => true,
+        },
+{
+    reveal(spec_decimal_interval_intersect);
+}
+
+/// Denotational soundness of [`spec_decimal_interval_intersect`].
+pub proof fn lemma_spec_decimal_interval_intersect_denotes(
+    a: SpecDecimalInterval,
+    b: SpecDecimalInterval,
+    v: SpecSchemaValue,
+)
+    ensures
+        match spec_decimal_interval_intersect(a, b) {
+            Some(iv) => spec_decimal_interval_denotes(iv, v) <==> (spec_decimal_interval_denotes(
+                a,
+                v,
+            ) && spec_decimal_interval_denotes(b, v)),
+            None => !(spec_decimal_interval_denotes(a, v) && spec_decimal_interval_denotes(b, v)),
+        },
+{
+    reveal(spec_decimal_interval_intersect);
+    if let SpecSchemaValue::Decimal { mantissa, scale } = v {
+        let lo = spec_max_opt_decimal_bound(a.lo, b.lo);
+        let hi = spec_min_opt_decimal_bound(a.hi, b.hi);
+        if let (Some(x), Some(y)) = (a.lo, b.lo) {
+            if spec_decimal_val_lt(x, y) {
+                if spec_decimal_le(y.mantissa, y.scale as nat, mantissa, scale) {
+                    lemma_decimal_le_trans(
+                        x.mantissa,
+                        x.scale as nat,
+                        y.mantissa,
+                        y.scale as nat,
+                        mantissa,
+                        scale,
+                    );
+                }
+            } else {
+                if spec_decimal_le(x.mantissa, x.scale as nat, mantissa, scale) {
+                    lemma_decimal_le_trans(
+                        y.mantissa,
+                        y.scale as nat,
+                        x.mantissa,
+                        x.scale as nat,
+                        mantissa,
+                        scale,
+                    );
+                }
+            }
+        }
+        if let (Some(x), Some(y)) = (a.hi, b.hi) {
+            if spec_decimal_val_lt(y, x) {
+                if spec_decimal_le(mantissa, scale, y.mantissa, y.scale as nat) {
+                    lemma_decimal_le_trans(
+                        mantissa,
+                        scale,
+                        y.mantissa,
+                        y.scale as nat,
+                        x.mantissa,
+                        x.scale as nat,
+                    );
+                }
+            } else {
+                if spec_decimal_le(mantissa, scale, x.mantissa, x.scale as nat) {
+                    lemma_decimal_le_trans(
+                        mantissa,
+                        scale,
+                        x.mantissa,
+                        x.scale as nat,
+                        y.mantissa,
+                        y.scale as nat,
+                    );
+                }
+            }
+        }
+        if let (Some(l), Some(h)) = (lo, hi) {
+            if spec_decimal_val_lt(h, l) {
+                if spec_decimal_interval_denotes(a, v) && spec_decimal_interval_denotes(b, v) {
+                    lemma_decimal_lt_le_contradict(
+                        l.mantissa,
+                        l.scale as nat,
+                        h.mantissa,
+                        h.scale as nat,
+                        mantissa,
+                        scale,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Idempotence of [`spec_decimal_interval_intersect`] on canonical intervals.
+pub proof fn lemma_decimal_interval_intersect_self(a: SpecDecimalInterval)
+    requires
+        spec_decimal_interval_valid(a.lo, a.hi),
+    ensures
+        spec_decimal_interval_intersect(a, a) == Some(a),
+{
+    reveal(spec_decimal_interval_intersect);
+}
+
+/// Commutativity of [`spec_decimal_interval_intersect`] on canonical intervals.
+pub proof fn lemma_decimal_interval_intersect_comm(a: SpecDecimalInterval, b: SpecDecimalInterval)
+    requires
+        spec_decimal_interval_valid(a.lo, a.hi),
+        spec_decimal_interval_valid(b.lo, b.hi),
+    ensures
+        spec_decimal_interval_intersect(a, b) == spec_decimal_interval_intersect(b, a),
+{
+    reveal(spec_decimal_interval_intersect);
+    if let (Some(x), Some(y)) = (a.lo, b.lo) {
+        if spec_decimal_val_eq(x, y) {
+            lemma_canonical_decimal_bound_unique(x, y);
+        }
+    }
+    if let (Some(x), Some(y)) = (a.hi, b.hi) {
+        if spec_decimal_val_eq(x, y) {
+            lemma_canonical_decimal_bound_unique(x, y);
+        }
+    }
+}
+
+proof fn lemma_decimal_val_lt_trans(x: SpecDecimalBound, y: SpecDecimalBound, z: SpecDecimalBound)
+    requires
+        spec_decimal_val_lt(x, y),
+        spec_decimal_val_lt(y, z),
+    ensures
+        spec_decimal_val_lt(x, z),
+{
+    lemma_pow10_pos(x.scale as nat);
+    lemma_pow10_pos(y.scale as nat);
+    lemma_pow10_pos(z.scale as nat);
+    let px = spec_pow10(x.scale as nat);
+    let py = spec_pow10(y.scale as nat);
+    let pz = spec_pow10(z.scale as nat);
+    assert(x.mantissa * pz < z.mantissa * px) by (nonlinear_arith)
+        requires
+            px >= 1,
+            py >= 1,
+            pz >= 1,
+            x.mantissa * py < y.mantissa * px,
+            y.mantissa * pz < z.mantissa * py,
+    ;
+}
+
+proof fn lemma_max_opt_decimal_bound_assoc(
+    a: Option<SpecDecimalBound>,
+    b: Option<SpecDecimalBound>,
+    c: Option<SpecDecimalBound>,
+)
+    requires
+        match a {
+            Some(x) => spec_decimal_bound_canonical(x),
+            None => true,
+        },
+        match b {
+            Some(x) => spec_decimal_bound_canonical(x),
+            None => true,
+        },
+        match c {
+            Some(x) => spec_decimal_bound_canonical(x),
+            None => true,
+        },
+    ensures
+        spec_max_opt_decimal_bound(spec_max_opt_decimal_bound(a, b), c)
+            == spec_max_opt_decimal_bound(a, spec_max_opt_decimal_bound(b, c)),
+{
+    if let (Some(x), Some(y), Some(z)) = (a, b, c) {
+        if spec_decimal_val_lt(x, y) && spec_decimal_val_lt(y, z) {
+            lemma_decimal_val_lt_trans(x, y, z);
+        }
+        if spec_decimal_val_lt(x, z) && spec_decimal_val_lt(z, y) {
+            lemma_decimal_val_lt_trans(x, z, y);
+        }
+        if spec_decimal_val_lt(y, x) && spec_decimal_val_lt(x, z) {
+            lemma_decimal_val_lt_trans(y, x, z);
+        }
+        if spec_decimal_val_lt(y, z) && spec_decimal_val_lt(z, x) {
+            lemma_decimal_val_lt_trans(y, z, x);
+        }
+        if spec_decimal_val_lt(z, x) && spec_decimal_val_lt(x, y) {
+            lemma_decimal_val_lt_trans(z, x, y);
+        }
+        if spec_decimal_val_lt(z, y) && spec_decimal_val_lt(y, x) {
+            lemma_decimal_val_lt_trans(z, y, x);
+        }
+        if spec_decimal_val_eq(x, y) {
+            lemma_canonical_decimal_bound_unique(x, y);
+        }
+        if spec_decimal_val_eq(y, z) {
+            lemma_canonical_decimal_bound_unique(y, z);
+        }
+        if spec_decimal_val_eq(x, z) {
+            lemma_canonical_decimal_bound_unique(x, z);
+        }
+    }
+}
+
+proof fn lemma_min_opt_decimal_bound_assoc(
+    a: Option<SpecDecimalBound>,
+    b: Option<SpecDecimalBound>,
+    c: Option<SpecDecimalBound>,
+)
+    requires
+        match a {
+            Some(x) => spec_decimal_bound_canonical(x),
+            None => true,
+        },
+        match b {
+            Some(x) => spec_decimal_bound_canonical(x),
+            None => true,
+        },
+        match c {
+            Some(x) => spec_decimal_bound_canonical(x),
+            None => true,
+        },
+    ensures
+        spec_min_opt_decimal_bound(spec_min_opt_decimal_bound(a, b), c)
+            == spec_min_opt_decimal_bound(a, spec_min_opt_decimal_bound(b, c)),
+{
+    if let (Some(x), Some(y), Some(z)) = (a, b, c) {
+        if spec_decimal_val_lt(x, y) && spec_decimal_val_lt(y, z) {
+            lemma_decimal_val_lt_trans(x, y, z);
+        }
+        if spec_decimal_val_lt(x, z) && spec_decimal_val_lt(z, y) {
+            lemma_decimal_val_lt_trans(x, z, y);
+        }
+        if spec_decimal_val_lt(y, x) && spec_decimal_val_lt(x, z) {
+            lemma_decimal_val_lt_trans(y, x, z);
+        }
+        if spec_decimal_val_lt(y, z) && spec_decimal_val_lt(z, x) {
+            lemma_decimal_val_lt_trans(y, z, x);
+        }
+        if spec_decimal_val_lt(z, x) && spec_decimal_val_lt(x, y) {
+            lemma_decimal_val_lt_trans(z, x, y);
+        }
+        if spec_decimal_val_lt(z, y) && spec_decimal_val_lt(y, x) {
+            lemma_decimal_val_lt_trans(z, y, x);
+        }
+        if spec_decimal_val_eq(x, y) {
+            lemma_canonical_decimal_bound_unique(x, y);
+        }
+        if spec_decimal_val_eq(y, z) {
+            lemma_canonical_decimal_bound_unique(y, z);
+        }
+        if spec_decimal_val_eq(x, z) {
+            lemma_canonical_decimal_bound_unique(x, z);
+        }
+    }
+}
+
+/// Structural associativity of [`spec_decimal_interval_intersect`] across ALL
+/// valid per-endpoint reduced decimal intervals (zero overflow, zero exceptions).
+pub proof fn lemma_decimal_interval_intersect_assoc(
+    a: SpecDecimalInterval,
+    b: SpecDecimalInterval,
+    c: SpecDecimalInterval,
+)
+    requires
+        spec_decimal_interval_valid(a.lo, a.hi),
+        spec_decimal_interval_valid(b.lo, b.hi),
+        spec_decimal_interval_valid(c.lo, c.hi),
+    ensures
+        ({
+            let lhs = match spec_decimal_interval_intersect(a, b) {
+                Some(ab) => spec_decimal_interval_intersect(ab, c),
+                None => None,
+            };
+            let rhs = match spec_decimal_interval_intersect(b, c) {
+                Some(bc) => spec_decimal_interval_intersect(a, bc),
+                None => None,
+            };
+            lhs == rhs
+        }),
+{
+    reveal(spec_decimal_interval_intersect);
+    lemma_max_opt_decimal_bound_assoc(a.lo, b.lo, c.lo);
+    lemma_min_opt_decimal_bound_assoc(a.hi, b.hi, c.hi);
+    let lo_ab = spec_max_opt_decimal_bound(a.lo, b.lo);
+    let lo_bc = spec_max_opt_decimal_bound(b.lo, c.lo);
+    let lo_l = spec_max_opt_decimal_bound(lo_ab, c.lo);
+    let lo_r = spec_max_opt_decimal_bound(a.lo, lo_bc);
+    let hi_ab = spec_min_opt_decimal_bound(a.hi, b.hi);
+    let hi_bc = spec_min_opt_decimal_bound(b.hi, c.hi);
+    let hi_l = spec_min_opt_decimal_bound(hi_ab, c.hi);
+    let hi_r = spec_min_opt_decimal_bound(a.hi, hi_bc);
+    if let (Some(l_ab), Some(h_ab)) = (lo_ab, hi_ab) {
+        if spec_decimal_val_lt(h_ab, l_ab) {
+            if let (Some(l), Some(h)) = (lo_r, hi_r) {
+                if spec_decimal_val_le(l, h) {
+                    lemma_decimal_le_trans(
+                        l_ab.mantissa,
+                        l_ab.scale as nat,
+                        l.mantissa,
+                        l.scale as nat,
+                        h.mantissa,
+                        h.scale as nat,
+                    );
+                    lemma_decimal_le_trans(
+                        l_ab.mantissa,
+                        l_ab.scale as nat,
+                        h.mantissa,
+                        h.scale as nat,
+                        h_ab.mantissa,
+                        h_ab.scale as nat,
+                    );
+                    assert(false);
+                }
+            }
+        }
+    }
+    if let (Some(l_bc), Some(h_bc)) = (lo_bc, hi_bc) {
+        if spec_decimal_val_lt(h_bc, l_bc) {
+            if let (Some(l), Some(h)) = (lo_l, hi_l) {
+                if spec_decimal_val_le(l, h) {
+                    lemma_decimal_le_trans(
+                        l_bc.mantissa,
+                        l_bc.scale as nat,
+                        l.mantissa,
+                        l.scale as nat,
+                        h.mantissa,
+                        h.scale as nat,
+                    );
+                    lemma_decimal_le_trans(
+                        l_bc.mantissa,
+                        l_bc.scale as nat,
+                        h.mantissa,
+                        h.scale as nat,
+                        h_bc.mantissa,
+                        h_bc.scale as nat,
+                    );
+                    assert(false);
+                }
+            }
+        }
+    }
+}
+
+const fn max_opt_decimal_bound(a: Option<DecimalBound>, b: Option<DecimalBound>) -> (out: Option<
+    DecimalBound,
+>)
+    ensures
+        spec_opt_decimal_bound_model(out) == spec_max_opt_decimal_bound(
+            spec_opt_decimal_bound_model(a),
+            spec_opt_decimal_bound_model(b),
+        ),
+{
+    match (a, b) {
+        (Some(x), Some(y)) => match x.cmp_value(y) {
+            Ordering::Less => Some(y),
+            Ordering::Equal | Ordering::Greater => Some(x),
+        },
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+const fn min_opt_decimal_bound(a: Option<DecimalBound>, b: Option<DecimalBound>) -> (out: Option<
+    DecimalBound,
+>)
+    ensures
+        spec_opt_decimal_bound_model(out) == spec_min_opt_decimal_bound(
+            spec_opt_decimal_bound_model(a),
+            spec_opt_decimal_bound_model(b),
+        ),
+{
+    match (a, b) {
+        (Some(x), Some(y)) => match x.cmp_value(y) {
+            Ordering::Greater => Some(y),
+            Ordering::Less | Ordering::Equal => Some(x),
+        },
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+/// Sealed fixed-point decimal interval with independent canonically reduced
+/// per-endpoint scales (`I_repr = ∅`, `VS-SELF-02`, `ARC-L2-02`).
+///
+/// Storing each endpoint as a canonically reduced [`DecimalBound`] makes
+/// intersection total, overflow-free, commutative, idempotent, and structurally
+/// associative across arbitrary `i128` mantissas and `u8` scales (`0..=255`).
+///
+/// External callers cannot bypass [`DecimalInterval::try_new`] via struct literals:
+///
+/// ```compile_fail
+/// use vs_core::DecimalInterval;
+///
+/// let _bypass = DecimalInterval { lo: None, hi: None };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[verifier::allow(autoderive_clone_without_spec)]
+pub struct DecimalInterval {
+    lo: Option<DecimalBound>,
+    hi: Option<DecimalBound>,
+}
+
+impl Model for DecimalInterval {
+    type M = SpecDecimalInterval;
+
+    closed spec fn model(&self) -> SpecDecimalInterval {
+        SpecDecimalInterval {
+            lo: spec_opt_decimal_bound_model(self.lo),
+            hi: spec_opt_decimal_bound_model(self.hi),
+        }
+    }
+}
+
+impl StableModel for DecimalInterval {
+
+}
+
+impl VerifiedClone for DecimalInterval {
+    #[inline]
+    fn verified_clone(&self) -> (out: Self) {
+        *self
+    }
+}
+
+impl VerifiedEq for DecimalInterval {
+    #[inline]
+    fn verified_eq(&self, other: &Self) -> (eq: bool) {
+        matches!(self.verified_cmp(other), Ordering::Equal)
+    }
+}
+
+impl VerifiedOrd for DecimalInterval {
+    open spec fn spec_lt(a: SpecDecimalInterval, b: SpecDecimalInterval) -> bool {
+        spec_decimal_interval_lt(a, b)
+    }
+
+    proof fn lemma_ord_irreflexive(a: SpecDecimalInterval) {
+        if let Some(x) = a.lo {
+            <DecimalBound as VerifiedOrd>::lemma_ord_irreflexive(x);
+        }
+        if let Some(x) = a.hi {
+            <DecimalBound as VerifiedOrd>::lemma_ord_irreflexive(x);
+        }
+    }
+
+    proof fn lemma_ord_transitive(
+        a: SpecDecimalInterval,
+        b: SpecDecimalInterval,
+        c: SpecDecimalInterval,
+    ) {
+        if a.lo != b.lo && b.lo != c.lo {
+            if let (Some(x), Some(y), Some(z)) = (a.lo, b.lo, c.lo) {
+                <DecimalBound as VerifiedOrd>::lemma_ord_transitive(x, y, z);
+            }
+        } else if a.lo == b.lo && b.lo == c.lo {
+            if let (Some(x), Some(y), Some(z)) = (a.hi, b.hi, c.hi) {
+                <DecimalBound as VerifiedOrd>::lemma_ord_transitive(x, y, z);
+            }
+        }
+    }
+
+    proof fn lemma_ord_total(a: SpecDecimalInterval, b: SpecDecimalInterval) {
+        if a.lo != b.lo {
+            if let (Some(x), Some(y)) = (a.lo, b.lo) {
+                <DecimalBound as VerifiedOrd>::lemma_ord_total(x, y);
+            }
+        } else if a.hi != b.hi {
+            if let (Some(x), Some(y)) = (a.hi, b.hi) {
+                <DecimalBound as VerifiedOrd>::lemma_ord_total(x, y);
+            }
+        }
+    }
+
+    fn verified_cmp(&self, other: &Self) -> (ord: Ordering) {
+        let lo_ord = cmp_opt_decimal_bound(self.lo, other.lo);
+        if !matches!(lo_ord, Ordering::Equal) {
+            return lo_ord;
+        }
+        cmp_opt_decimal_bound(self.hi, other.hi)
+    }
+}
+
+impl DecimalInterval {
+    /// Type invariant: canonical reduced endpoints and `lo <= hi`.
+    #[verifier::type_invariant]
+    closed spec fn wf(self) -> bool {
+        spec_decimal_interval_valid(
+            spec_opt_decimal_bound_model(self.lo),
+            spec_opt_decimal_bound_model(self.hi),
+        )
+    }
+
+    /// Expose the carried validity invariant in Verus proof mode.
+    pub proof fn lemma_wf(tracked &self)
+        ensures
+            spec_decimal_interval_valid(self.model().lo, self.model().hi),
+    {
+        use_type_invariant(self);
+    }
+
+    /// Checked constructor over canonically reduced [`DecimalBound`] endpoints
+    /// rejecting inverted bounds (`lo > hi`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaError::InvertedInterval`] when both bounds are `Some`
+    /// and `lo > hi` rationally.
+    #[expect(
+        clippy::collapsible_if,
+        reason = "Verus does not support Rust 2024 let-chains in if conditions"
+    )]
+    pub const fn try_new(lo: Option<DecimalBound>, hi: Option<DecimalBound>) -> (res: Result<
+        Self,
+        SchemaError,
+    >)
+        ensures
+            res.is_ok() <==> match (
+                spec_opt_decimal_bound_model(lo),
+                spec_opt_decimal_bound_model(hi),
+            ) {
+                (Some(l), Some(h)) => spec_decimal_val_le(l, h),
+                _ => true,
+            },
+            match res {
+                Ok(iv) => iv.model() == (SpecDecimalInterval {
+                    lo: spec_opt_decimal_bound_model(lo),
+                    hi: spec_opt_decimal_bound_model(hi),
+                }),
+                Err(e) => e == SchemaError::InvertedInterval,
+            },
+    {
+        proof {
+            if let Some(ref l) = lo {
+                l.lemma_wf();
+            }
+            if let Some(ref h) = hi {
+                h.lemma_wf();
+            }
+        }
+        if let (Some(l), Some(h)) = (lo, hi) {
+            if matches!(l.cmp_value(h), Ordering::Greater) {
+                return Err(SchemaError::InvertedInterval);
+            }
+        }
+        Ok(Self { lo, hi })
+    }
+
+    /// Convenience constructor from shared-scale optional `(lo, hi)` mantissas,
+    /// reducing each endpoint independently to its canonical [`DecimalBound`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaError::InvertedInterval`] when both bounds are `Some`
+    /// and `lo > hi`.
+    pub const fn try_from_scaled(scale: u8, lo: Option<i128>, hi: Option<i128>) -> (res: Result<
+        Self,
+        SchemaError,
+    >)
+        ensures
+            res.is_ok() <==> match (lo, hi) {
+                (Some(l), Some(h)) => l <= h,
+                _ => true,
+            },
+            match res {
+                Ok(iv) => iv.model() == (SpecDecimalInterval {
+                    lo: match lo {
+                        Some(l) => Some(spec_reduce_decimal_bound(l as int, scale)),
+                        None => None,
+                    },
+                    hi: match hi {
+                        Some(h) => Some(spec_reduce_decimal_bound(h as int, scale)),
+                        None => None,
+                    },
+                }),
+                Err(e) => e == SchemaError::InvertedInterval,
+            },
+    {
+        let c_lo = match lo {
+            Some(l) => Some(DecimalBound::new(l, scale)),
+            None => None,
+        };
+        let c_hi = match hi {
+            Some(h) => Some(DecimalBound::new(h, scale)),
+            None => None,
+        };
+        proof {
+            if let (Some(l), Some(h)) = (lo, hi) {
+                let rl = spec_reduce_decimal_bound(l as int, scale);
+                let rh = spec_reduce_decimal_bound(h as int, scale);
+                lemma_reduce_decimal_bound_props(l as int, scale);
+                lemma_reduce_decimal_bound_props(h as int, scale);
+                lemma_pow10_pos(scale as nat);
+                lemma_pow10_pos(rl.scale as nat);
+                lemma_pow10_pos(rh.scale as nat);
+                let ps = spec_pow10(scale as nat);
+                let pl = spec_pow10(rl.scale as nat);
+                let ph = spec_pow10(rh.scale as nat);
+                assert((rl.mantissa * ph <= rh.mantissa * pl) <==> (l <= h)) by (nonlinear_arith)
+                    requires
+                        ps >= 1,
+                        pl >= 1,
+                        ph >= 1,
+                        rl.mantissa * ps == (l as int) * pl,
+                        rh.mantissa * ps == (h as int) * ph,
+                ;
+            }
+        }
+        Self::try_new(c_lo, c_hi)
+    }
+
+    /// Return the optional inclusive canonically reduced lower endpoint.
+    #[inline]
+    #[must_use]
+    pub const fn lo(&self) -> (lo: Option<DecimalBound>)
+        ensures
+            spec_opt_decimal_bound_model(lo) == self.model().lo,
+    {
+        self.lo
+    }
+
+    /// Return the optional inclusive canonically reduced upper endpoint.
+    #[inline]
+    #[must_use]
+    pub const fn hi(&self) -> (hi: Option<DecimalBound>)
+        ensures
+            spec_opt_decimal_bound_model(hi) == self.model().hi,
+    {
+        self.hi
+    }
+
+    /// Return `(lo, hi)` while proving non-inversion (`lo <= hi` rationally).
+    #[inline]
+    #[must_use]
+    pub const fn bounds(&self) -> (b: (Option<DecimalBound>, Option<DecimalBound>))
+        ensures
+            spec_opt_decimal_bound_model(b.0) == self.model().lo,
+            spec_opt_decimal_bound_model(b.1) == self.model().hi,
+            match (spec_opt_decimal_bound_model(b.0), spec_opt_decimal_bound_model(b.1)) {
+                (Some(l), Some(h)) => spec_decimal_val_le(l, h),
+                _ => true,
+            },
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        (self.lo, self.hi)
+    }
+
+    /// Exact cross-scale membership test for a `(mantissa, scale)` decimal value.
+    #[expect(
+        clippy::as_conversions,
+        reason = "u8 -> u32 widening is lossless and required inside const fn"
+    )]
+    #[inline]
+    #[must_use]
+    pub const fn contains_scaled(&self, mantissa: i128, scale: u8) -> (ok: bool)
+        ensures
+            ok <==> spec_decimal_interval_denotes(
+                self.model(),
+                SpecSchemaValue::Decimal { mantissa: mantissa as int, scale: scale as nat },
+            ),
+    {
+        let sample = ScaledDecimal::new(mantissa, scale as u32);
+        let lo_ok = match self.lo {
+            Some(
+                l,
+            ) => !matches!(
+                sample.cmp_value(ScaledDecimal::new(l.mantissa, l.scale as u32)),
+                Ordering::Less
+            ),
+            None => true,
+        };
+        let hi_ok = match self.hi {
+            Some(
+                h,
+            ) => !matches!(
+                sample.cmp_value(ScaledDecimal::new(h.mantissa, h.scale as u32)),
+                Ordering::Greater
+            ),
+            None => true,
+        };
+        proof {
+            lemma_schema_engine_pow10_eq(scale as nat);
+            if let Some(l) = self.lo {
+                lemma_schema_engine_pow10_eq(l.scale as nat);
+            }
+            if let Some(h) = self.hi {
+                lemma_schema_engine_pow10_eq(h.scale as nat);
+            }
+        }
+        lo_ok && hi_ok
+    }
+
+    /// Total, exact, overflow-free intersection of two [`DecimalInterval`]s,
+    /// returning `None` when disjoint.
+    #[must_use]
+    pub const fn intersect(&self, other: &Self) -> (out: Option<Self>)
+        ensures
+            out.model() == spec_decimal_interval_intersect(self.model(), other.model()),
+            match out {
+                Some(iv) => forall|v: SpecSchemaValue| #[trigger]
+                    spec_decimal_interval_denotes(iv.model(), v) <==> (
+                    spec_decimal_interval_denotes(self.model(), v) && spec_decimal_interval_denotes(
+                        other.model(),
+                        v,
+                    )),
+                None => forall|v: SpecSchemaValue|
+                    !(spec_decimal_interval_denotes(self.model(), v)
+                        && spec_decimal_interval_denotes(other.model(), v)),
+            },
+    {
+        let lo = max_opt_decimal_bound(self.lo, other.lo);
+        let hi = min_opt_decimal_bound(self.hi, other.hi);
+        let out = match Self::try_new(lo, hi) {
+            Ok(iv) => Some(iv),
+            Err(_) => None,
+        };
+        proof {
+            reveal(spec_decimal_interval_intersect);
+            assert forall|v: SpecSchemaValue|
+                match out {
+                    Some(iv) => spec_decimal_interval_denotes(iv.model(), v) <==> (
+                    spec_decimal_interval_denotes(self.model(), v) && spec_decimal_interval_denotes(
+                        other.model(),
+                        v,
+                    )),
+                    None => !(spec_decimal_interval_denotes(self.model(), v)
+                        && spec_decimal_interval_denotes(other.model(), v)),
+                } by {
+                lemma_spec_decimal_interval_intersect_denotes(self.model(), other.model(), v);
+            };
+        }
+        out
+    }
+}
+
 /// Abstract model for [`ScalarInterval`].
 pub enum SpecScalarInterval {
-    /// Integer-regime interval.
+    /// Integer-regime interval (`Integer`, `Duration`, `Date`, `DateTime`).
     Int(SpecIntInterval),
     /// IEEE-754 non-NaN canonical float interval.
     Float(SpecFloatInterval),
+    /// Per-endpoint canonically reduced fixed-point decimal interval.
+    Decimal(SpecDecimalInterval),
 }
 
-/// Strict canonical ordering on [`SpecScalarInterval`] (`Int < Float`).
+/// Discriminant rank for [`SpecScalarInterval`] ordering (`Int < Float < Decimal`).
+pub open spec fn spec_scalar_interval_rank(iv: SpecScalarInterval) -> nat {
+    match iv {
+        SpecScalarInterval::Int(_) => 0,
+        SpecScalarInterval::Float(_) => 1,
+        SpecScalarInterval::Decimal(_) => 2,
+    }
+}
+
+/// Strict canonical ordering on [`SpecScalarInterval`] (`Int < Float < Decimal`).
 pub open spec fn spec_scalar_interval_lt(a: SpecScalarInterval, b: SpecScalarInterval) -> bool {
-    match (a, b) {
-        (SpecScalarInterval::Int(_), SpecScalarInterval::Float(_)) => true,
-        (SpecScalarInterval::Float(_), SpecScalarInterval::Int(_)) => false,
-        (SpecScalarInterval::Int(x), SpecScalarInterval::Int(y)) => spec_int_interval_lt(x, y),
-        (SpecScalarInterval::Float(x), SpecScalarInterval::Float(y)) => {
-            spec_float_interval_lt(x, y)
-        },
+    if spec_scalar_interval_rank(a) != spec_scalar_interval_rank(b) {
+        spec_scalar_interval_rank(a) < spec_scalar_interval_rank(b)
+    } else {
+        match (a, b) {
+            (SpecScalarInterval::Int(x), SpecScalarInterval::Int(y)) => spec_int_interval_lt(x, y),
+            (SpecScalarInterval::Float(x), SpecScalarInterval::Float(y)) => {
+                spec_float_interval_lt(x, y)
+            },
+            (SpecScalarInterval::Decimal(x), SpecScalarInterval::Decimal(y)) => {
+                spec_decimal_interval_lt(x, y)
+            },
+            _ => false,
+        }
     }
 }
 
@@ -2672,6 +2811,7 @@ pub open spec fn spec_scalar_interval_denotes(
     match iv {
         SpecScalarInterval::Int(i) => spec_int_interval_denotes(i, val),
         SpecScalarInterval::Float(f) => spec_float_interval_denotes(f, val),
+        SpecScalarInterval::Decimal(d) => spec_decimal_interval_denotes(d, val),
     }
 }
 
@@ -2679,10 +2819,12 @@ pub open spec fn spec_scalar_interval_denotes(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[verifier::allow(autoderive_clone_without_spec)]
 pub enum ScalarInterval {
-    /// Sealed integer-regime interval (`Integer`, `Duration`, `Date`, `DateTime`, `Decimal`).
+    /// Sealed integer-regime interval (`Integer`, `Duration`, `Date`, `DateTime`).
     Int(IntInterval),
     /// Sealed IEEE-754 non-NaN canonical float interval.
     Float(FloatInterval),
+    /// Sealed per-endpoint canonically reduced fixed-point decimal interval.
+    Decimal(DecimalInterval),
 }
 
 impl Model for ScalarInterval {
@@ -2692,6 +2834,7 @@ impl Model for ScalarInterval {
         match self {
             Self::Int(iv) => SpecScalarInterval::Int(iv.model()),
             Self::Float(iv) => SpecScalarInterval::Float(iv.model()),
+            Self::Decimal(iv) => SpecScalarInterval::Decimal(iv.model()),
         }
     }
 }
@@ -2725,6 +2868,9 @@ impl VerifiedOrd for ScalarInterval {
             SpecScalarInterval::Float(x) => {
                 <FloatInterval as VerifiedOrd>::lemma_ord_irreflexive(x)
             },
+            SpecScalarInterval::Decimal(x) => {
+                <DecimalInterval as VerifiedOrd>::lemma_ord_irreflexive(x)
+            },
         }
     }
 
@@ -2748,6 +2894,13 @@ impl VerifiedOrd for ScalarInterval {
             ) => {
                 <FloatInterval as VerifiedOrd>::lemma_ord_transitive(x, y, z);
             },
+            (
+                SpecScalarInterval::Decimal(x),
+                SpecScalarInterval::Decimal(y),
+                SpecScalarInterval::Decimal(z),
+            ) => {
+                <DecimalInterval as VerifiedOrd>::lemma_ord_transitive(x, y, z);
+            },
             _ => {},
         }
     }
@@ -2760,6 +2913,9 @@ impl VerifiedOrd for ScalarInterval {
             (SpecScalarInterval::Float(x), SpecScalarInterval::Float(y)) => {
                 <FloatInterval as VerifiedOrd>::lemma_ord_total(x, y);
             },
+            (SpecScalarInterval::Decimal(x), SpecScalarInterval::Decimal(y)) => {
+                <DecimalInterval as VerifiedOrd>::lemma_ord_total(x, y);
+            },
             _ => {},
         }
     }
@@ -2767,9 +2923,13 @@ impl VerifiedOrd for ScalarInterval {
     fn verified_cmp(&self, other: &Self) -> (ord: Ordering) {
         match (self, other) {
             (Self::Int(a), Self::Int(b)) => a.verified_cmp(b),
-            (Self::Int(_), Self::Float(_)) => Ordering::Less,
-            (Self::Float(_), Self::Int(_)) => Ordering::Greater,
+            (Self::Int(_), Self::Float(_) | Self::Decimal(_))
+            | (Self::Float(_), Self::Decimal(_)) => Ordering::Less,
+            (Self::Float(_), Self::Int(_)) | (Self::Decimal(_), Self::Int(_) | Self::Float(_)) => {
+                Ordering::Greater
+            },
             (Self::Float(a), Self::Float(b)) => a.verified_cmp(b),
+            (Self::Decimal(a), Self::Decimal(b)) => a.verified_cmp(b),
         }
     }
 }
@@ -4548,8 +4708,9 @@ impl SpecSchema {
 /// Valid canonical [`ScalarInterval`] model predicate.
 pub open spec fn spec_scalar_interval_valid(iv: SpecScalarInterval) -> bool {
     match iv {
-        SpecScalarInterval::Int(i) => spec_int_interval_valid(i.kind, i.lo, i.hi),
+        SpecScalarInterval::Int(i) => spec_int_interval_valid(i.lo, i.hi),
         SpecScalarInterval::Float(f) => spec_float_interval_valid(f.lo, f.hi),
+        SpecScalarInterval::Decimal(d) => spec_decimal_interval_valid(d.lo, d.hi),
     }
 }
 
@@ -7091,14 +7252,14 @@ proof fn lemma_seq_schema_size_elem(xs: Seq<SpecSchema>, i: int)
 ///
 /// Two schemas belonging to distinct `Some(domain)` families denote disjoint
 /// subsets of [`SpecSchemaValue`], so their intersection is unconditionally
-/// `Empty`. Within `CarrierDomain::Int`, [`fuse_int_intervals`] separately
+/// `Empty`. Within `CarrierDomain::Int`, [`IntInterval::intersect`] separately
 /// resolves disjoint [`IntScalarKind`] sub-families (`Integer`, `Duration`,
-/// `Date`, `DateTime`, `Decimal`) while preserving cross-scale `Decimal`
-/// alignment.
+/// `Date`, `DateTime`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CarrierDomain {
     Int,
     Float,
+    Decimal,
     Str,
     Collection,
 }
@@ -7107,8 +7268,9 @@ spec fn spec_carrier_domain_id(d: CarrierDomain) -> u8 {
     match d {
         CarrierDomain::Int => 0,
         CarrierDomain::Float => 1,
-        CarrierDomain::Str => 2,
-        CarrierDomain::Collection => 3,
+        CarrierDomain::Decimal => 2,
+        CarrierDomain::Str => 3,
+        CarrierDomain::Collection => 4,
     }
 }
 
@@ -7119,23 +7281,26 @@ const fn carrier_domain_id(d: CarrierDomain) -> (id: u8)
     match d {
         CarrierDomain::Int => 0,
         CarrierDomain::Float => 1,
-        CarrierDomain::Str => 2,
-        CarrierDomain::Collection => 3,
+        CarrierDomain::Decimal => 2,
+        CarrierDomain::Str => 3,
+        CarrierDomain::Collection => 4,
     }
 }
 
 /// Coarse carrier-domain discriminant for a non-combinator [`SpecSchema`]:
 /// `Some(0)` = integer-regime scalar, `Some(1)` = float scalar,
-/// `Some(2)` = string, `Some(3)` = collection, `None` = empty/combinator.
+/// `Some(2)` = decimal scalar, `Some(3)` = string, `Some(4)` = collection,
+/// `None` = empty/combinator.
 pub open spec fn spec_schema_domain_id(s: SpecSchema) -> Option<u8> {
     match s {
         SpecSchema::Interval(SpecScalarInterval::Int(_)) => Some(0u8),
         SpecSchema::Interval(SpecScalarInterval::Float(_)) => Some(1u8),
+        SpecSchema::Interval(SpecScalarInterval::Decimal(_)) => Some(2u8),
         SpecSchema::Str { .. }
         | SpecSchema::Regex(_)
         | SpecSchema::Enumerated(_)
-        | SpecSchema::Canonicalized { .. } => Some(2u8),
-        SpecSchema::Collection { .. } => Some(3u8),
+        | SpecSchema::Canonicalized { .. } => Some(3u8),
+        SpecSchema::Collection { .. } => Some(4u8),
         SpecSchema::Empty | SpecSchema::Union(_) | SpecSchema::Intersection(_) => None,
     }
 }
@@ -7155,6 +7320,7 @@ const fn schema_domain(s: &Schema) -> (dom: Option<CarrierDomain>)
     match &s.node {
         SchemaNode::Interval(ScalarInterval::Int(_)) => Some(CarrierDomain::Int),
         SchemaNode::Interval(ScalarInterval::Float(_)) => Some(CarrierDomain::Float),
+        SchemaNode::Interval(ScalarInterval::Decimal(_)) => Some(CarrierDomain::Decimal),
         SchemaNode::Str { len: _, unit: _, alphabet: _, first: _ }
         | SchemaNode::Regex(_)
         | SchemaNode::Enumerated(_)
@@ -7179,14 +7345,159 @@ proof fn lemma_schema_domain_sound(s: SpecSchema, v: SpecSchemaValue)
                     | SpecSchemaValue::Duration(_)
                     | SpecSchemaValue::Date(_)
                     | SpecSchemaValue::DateTime(_)
-                    | SpecSchemaValue::Decimal { .. }
             ),
             Some(1u8) => matches!(v, SpecSchemaValue::Float(_)),
-            Some(2u8) => matches!(v, SpecSchemaValue::Str(_)),
-            Some(3u8) => matches!(v, SpecSchemaValue::Collection(_)),
+            Some(2u8) => matches!(v, SpecSchemaValue::Decimal { .. }),
+            Some(3u8) => matches!(v, SpecSchemaValue::Str(_)),
+            Some(4u8) => matches!(v, SpecSchemaValue::Collection(_)),
             _ => true,
         },
 {
+}
+
+/// Predicate: every scalar in a canonical range sequence lies in pure ASCII (`<= '\u{7F}'`).
+#[verifier::opaque]
+pub open spec fn spec_charset_is_ascii(rs: Seq<(char, char)>) -> bool {
+    rs.len() > 0 && rs[rs.len() - 1].1 <= '\u{7F}'
+}
+
+/// Proves that in a canonical [`CharSet`], `rs.last().1 <= '\u{7F}'` implies
+/// every member scalar `c` satisfies `c <= '\u{7F}'`.
+proof fn lemma_canonical_ranges_max_bound(rs: Seq<(char, char)>, i: int)
+    requires
+        spec_canonical_ranges(rs),
+        0 <= i < rs.len(),
+    ensures
+        rs[i].1 <= rs[rs.len() - 1].1,
+    decreases rs.len() - 1 - i,
+{
+    if i < rs.len() - 1 {
+        assert(spec_strictly_separated(rs[i].1, rs[i + 1].0));
+        assert(CharRange::spec_admits(rs[i + 1]));
+        assert(spec_scalar_ordinal(rs[i].1) < spec_scalar_ordinal(rs[i + 1].0));
+        assert(rs[i].1 <= rs[i + 1].1);
+        lemma_canonical_ranges_max_bound(rs, i + 1);
+    }
+}
+
+proof fn lemma_charset_is_ascii_contains(rs: Seq<(char, char)>, c: char)
+    requires
+        spec_canonical_ranges(rs),
+        spec_charset_is_ascii(rs),
+        spec_ranges_contains(rs, c),
+    ensures
+        c <= '\u{7F}',
+{
+    reveal(spec_charset_is_ascii);
+    let idx = choose|i: int| 0 <= i < rs.len() && CharRange::spec_contains(#[trigger] rs[i], c);
+    lemma_canonical_ranges_max_bound(rs, idx);
+}
+
+/// O(1) check whether every scalar in a canonical [`CharSet`] is pure ASCII (`<= '\u{7F}'`).
+const fn charset_is_ascii(cs: &CharSet) -> (ascii: bool)
+    ensures
+        ascii <==> spec_charset_is_ascii(cs.model()),
+{
+    proof {
+        reveal(spec_charset_is_ascii);
+        cs.lemma_wf();
+    }
+    *cs.last_range().hi() <= '\u{7F}'
+}
+
+/// Every Unicode scalar encodes to at most 4 UTF-8 bytes, so
+/// `encode_utf8(s).len() <= 4 * s.len()`.
+proof fn lemma_utf8_len_le_4_char_len(s: Seq<char>)
+    ensures
+        encode_utf8(s).len() <= 4 * s.len(),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let init = s.drop_last();
+        let last = s.last();
+        assert(init.push(last) =~= s);
+        encode_utf8_push(init, last);
+        lemma_utf8_len_le_4_char_len(init);
+        assert(encode_scalar(last as u32).len() <= 4);
+    }
+}
+
+/// Every ASCII scalar (`<= '\u{7F}'`) encodes to exactly 1 UTF-8 byte, so
+/// `encode_utf8(s).len() == s.len()` for all pure-ASCII strings.
+proof fn lemma_ascii_utf8_len_eq_char_len(s: Seq<char>)
+    requires
+        forall|i: int| 0 <= i < s.len() ==> (#[trigger] s[i]) <= '\u{7F}',
+    ensures
+        encode_utf8(s).len() == s.len(),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let init = s.drop_last();
+        let last = s.last();
+        assert(init.push(last) =~= s);
+        assert forall|i: int| 0 <= i < init.len() implies (#[trigger] init[i]) <= '\u{7F}' by {
+            assert(init[i] == s[i]);
+        };
+        assert(last == s[s.len() - 1]);
+        encode_utf8_push(init, last);
+        lemma_ascii_utf8_len_eq_char_len(init);
+        assert(encode_scalar(last as u32).len() == 1);
+    }
+}
+
+/// Commutativity of [`spec_charset_intersect`] on canonical range sequences.
+proof fn lemma_charset_intersect_comm(a: Seq<(char, char)>, b: Seq<(char, char)>)
+    requires
+        spec_canonical_ranges(a),
+        spec_canonical_ranges(b),
+    ensures
+        spec_charset_intersect(a, b) == spec_charset_intersect(b, a),
+{
+    lemma_spec_ranges_intersect_raw_props(a, b);
+    lemma_spec_ranges_intersect_raw_props(b, a);
+    let rab = spec_ranges_intersect_raw(a, b);
+    let rba = spec_ranges_intersect_raw(b, a);
+    if rab.len() == 0 {
+        if rba.len() > 0 {
+            let c0 = rba[0].0;
+            assert(CharRange::spec_contains(rba[0], c0));
+            assert(spec_ranges_contains(rba, c0));
+            assert(spec_ranges_contains(rab, c0));
+        }
+    } else if rba.len() == 0 {
+        let c0 = rab[0].0;
+        assert(CharRange::spec_contains(rab[0], c0));
+        assert(spec_ranges_contains(rab, c0));
+        assert(spec_ranges_contains(rba, c0));
+    } else {
+        assert forall|c: char| spec_ranges_contains(rab, c) <==> spec_ranges_contains(rba, c) by {};
+        lemma_canonical_unique(rab, rba);
+    }
+}
+
+/// Specification predicate: cross-unit `Chars` vs `Bytes` bounds are
+/// uninhabited because every Unicode scalar encodes to `1..=4` UTF-8 bytes
+/// (`4 * c_hi < b_lo || b_hi < c_lo`).
+pub open spec fn spec_cross_unit_str_disjoint(c_len: (int, int), b_len: (int, int)) -> bool {
+    4 * c_len.1 < b_len.0 || b_len.1 < c_len.0
+}
+
+/// Overflow-free executable test for [`spec_cross_unit_str_disjoint`].
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::integer_division_remainder_used,
+    reason = "Verus guards c_hi <= usize::MAX / 4 before multiplying by 4"
+)]
+const fn cross_unit_str_disjoint(c_len: LenBound, b_len: LenBound) -> (disjoint: bool)
+    ensures
+        disjoint <==> spec_cross_unit_str_disjoint(c_len.model(), b_len.model()),
+{
+    let c_lo = *c_len.lo();
+    let c_hi = *c_len.hi();
+    let b_lo = *b_len.lo();
+    let b_hi = *b_len.hi();
+    (c_hi <= usize::MAX / 4 && c_hi * 4 < b_lo) || b_hi < c_lo
 }
 
 /// Outcome of trying to fuse two single non-`Empty`, non-`Intersection` schemas
@@ -7213,12 +7524,11 @@ pub open spec fn spec_fuse_two_schemas(
         (
             SpecSchema::Interval(SpecScalarInterval::Int(i1)),
             SpecSchema::Interval(SpecScalarInterval::Int(i2)),
-        ) => match spec_fuse_int_intervals(i1, i2) {
-            SpecIntFuseOutcome::Incompatible => SpecSchemaFuseOutcome::Incompatible,
-            SpecIntFuseOutcome::Disjoint => SpecSchemaFuseOutcome::Disjoint,
-            SpecIntFuseOutcome::Fused(iv) => {
+        ) => match spec_int_interval_intersect(i1, i2) {
+            Some(iv) => {
                 SpecSchemaFuseOutcome::Fused(SpecSchema::Interval(SpecScalarInterval::Int(iv)))
             },
+            None => SpecSchemaFuseOutcome::Disjoint,
         },
         (
             SpecSchema::Interval(SpecScalarInterval::Float(f1)),
@@ -7226,6 +7536,15 @@ pub open spec fn spec_fuse_two_schemas(
         ) => match spec_float_interval_intersect(f1, f2) {
             Some(iv) => {
                 SpecSchemaFuseOutcome::Fused(SpecSchema::Interval(SpecScalarInterval::Float(iv)))
+            },
+            None => SpecSchemaFuseOutcome::Disjoint,
+        },
+        (
+            SpecSchema::Interval(SpecScalarInterval::Decimal(d1)),
+            SpecSchema::Interval(SpecScalarInterval::Decimal(d2)),
+        ) => match spec_decimal_interval_intersect(d1, d2) {
+            Some(iv) => {
+                SpecSchemaFuseOutcome::Fused(SpecSchema::Interval(SpecScalarInterval::Decimal(iv)))
             },
             None => SpecSchemaFuseOutcome::Disjoint,
         },
@@ -7253,19 +7572,54 @@ pub open spec fn spec_fuse_two_schemas(
                 SpecSchemaFuseOutcome::Fused(fused)
             }
         },
-        (SpecSchema::Str { len: l1, unit: u1, .. }, SpecSchema::Str { len: l2, unit: u2, .. }) if u1
-            != u2 && 0 <= l1.0 <= l1.1 && 0 <= l2.0 <= l2.1 && (l1.1 == 0 || l2.1 == 0) => {
-            if l1.0 == 0 && l2.0 == 0 {
-                SpecSchemaFuseOutcome::Fused(
-                    SpecSchema::Str {
-                        len: (0, 0),
-                        unit: LenUnit::Chars,
-                        alphabet: seq![('\0', '\u{10FFFF}')],
-                        first: None,
-                    },
-                )
+        (
+            SpecSchema::Str { len: l1, unit: u1, alphabet: a1, first: f1 },
+            SpecSchema::Str { len: l2, unit: u2, alphabet: a2, first: f2 },
+        ) if u1 != u2 && 0 <= l1.0 <= l1.1 && 0 <= l2.0 <= l2.1 && spec_canonical_ranges(a1)
+            && spec_canonical_ranges(a2) && (match f1 {
+            Some(c) => spec_canonical_ranges(c),
+            None => true,
+        }) && (match f2 {
+            Some(c) => spec_canonical_ranges(c),
+            None => true,
+        }) => {
+            let empty_str = SpecSchema::Str {
+                len: (0, 0),
+                unit: LenUnit::Chars,
+                alphabet: seq![('\0', '\u{10FFFF}')],
+                first: None,
+            };
+            let (c_len, b_len) = if u1 == LenUnit::Chars {
+                (l1, l2)
             } else {
+                (l2, l1)
+            };
+            if l1.1 == 0 || l2.1 == 0 {
+                if l1.0 == 0 && l2.0 == 0 {
+                    SpecSchemaFuseOutcome::Fused(empty_str)
+                } else {
+                    SpecSchemaFuseOutcome::Disjoint
+                }
+            } else if spec_cross_unit_str_disjoint(c_len, b_len) {
                 SpecSchemaFuseOutcome::Disjoint
+            } else {
+                match spec_charset_intersect(a1, a2) {
+                    None => if l1.0 == 0 && l2.0 == 0 {
+                        SpecSchemaFuseOutcome::Fused(empty_str)
+                    } else {
+                        SpecSchemaFuseOutcome::Disjoint
+                    },
+                    Some(alpha) => if spec_charset_is_ascii(alpha) {
+                        let fused = spec_fuse_str_schemas(l1, LenUnit::Chars, a1, f1, l2, a2, f2);
+                        if fused == SpecSchema::Empty {
+                            SpecSchemaFuseOutcome::Disjoint
+                        } else {
+                            SpecSchemaFuseOutcome::Fused(fused)
+                        }
+                    } else {
+                        SpecSchemaFuseOutcome::Incompatible
+                    },
+                }
             }
         },
         (
@@ -7684,15 +8038,19 @@ proof fn lemma_spec_fuse_two_schemas_denotes(
 {
     match (a, b) {
         (
-            SpecSchema::Interval(SpecScalarInterval::Int(i1)),
-            SpecSchema::Interval(SpecScalarInterval::Int(i2)),
-        ) => {
-            lemma_spec_fuse_int_intervals_denotes(i1, i2, v);
-        },
+            SpecSchema::Interval(SpecScalarInterval::Int(_)),
+            SpecSchema::Interval(SpecScalarInterval::Int(_)),
+        ) => {},
         (
             SpecSchema::Interval(SpecScalarInterval::Float(_)),
             SpecSchema::Interval(SpecScalarInterval::Float(_)),
         ) => {},
+        (
+            SpecSchema::Interval(SpecScalarInterval::Decimal(d1)),
+            SpecSchema::Interval(SpecScalarInterval::Decimal(d2)),
+        ) => {
+            lemma_spec_decimal_interval_intersect_denotes(d1, d2, v);
+        },
         (SpecSchema::Enumerated(l1), SpecSchema::Enumerated(l2)) => {
             if let SpecSchemaValue::Str(chars) = v {
                 lemma_spec_labelset_intersect_seq_contains(l1, l2, chars);
@@ -7711,13 +8069,84 @@ proof fn lemma_spec_fuse_two_schemas_denotes(
         }) => {
             lemma_spec_fuse_str_schemas_denotes(l1, u1, a1, f1, l2, a2, f2, v);
         },
-        (SpecSchema::Str { len: l1, unit: u1, .. }, SpecSchema::Str { len: l2, unit: u2, .. }) if u1
-            != u2 && 0 <= l1.0 <= l1.1 && 0 <= l2.0 <= l2.1 && (l1.1 == 0 || l2.1 == 0) => {
-            if let SpecSchemaValue::Str(chars) = v {
-                if chars.len() == 0 {
-                    assert(encode_utf8(chars).len() == 0);
-                } else {
+        (
+            SpecSchema::Str { len: l1, unit: u1, alphabet: a1, first: f1 },
+            SpecSchema::Str { len: l2, unit: u2, alphabet: a2, first: f2 },
+        ) if u1 != u2 && 0 <= l1.0 <= l1.1 && 0 <= l2.0 <= l2.1 && spec_canonical_ranges(a1)
+            && spec_canonical_ranges(a2) && (match f1 {
+            Some(c) => spec_canonical_ranges(c),
+            None => true,
+        }) && (match f2 {
+            Some(c) => spec_canonical_ranges(c),
+            None => true,
+        }) => {
+            let (c_len, b_len) = if u1 == LenUnit::Chars {
+                (l1, l2)
+            } else {
+                (l2, l1)
+            };
+            if l1.1 == 0 || l2.1 == 0 {
+                if let SpecSchemaValue::Str(chars) = v {
+                    if chars.len() == 0 {
+                        assert(encode_utf8(chars).len() == 0);
+                    } else {
+                        crate::primitive::string::lemma_char_len_le_utf8_len(chars);
+                    }
+                }
+            } else if spec_cross_unit_str_disjoint(c_len, b_len) {
+                if let SpecSchemaValue::Str(chars) = v {
                     crate::primitive::string::lemma_char_len_le_utf8_len(chars);
+                    lemma_utf8_len_le_4_char_len(chars);
+                }
+            } else {
+                lemma_spec_ranges_intersect_raw_props(a1, a2);
+                match spec_charset_intersect(a1, a2) {
+                    None => {
+                        if let SpecSchemaValue::Str(chars) = v {
+                            if chars.len() == 0 {
+                                assert(encode_utf8(chars).len() == 0);
+                            } else if a.denotes(v) && b.denotes(v) {
+                                let c0 = chars[0];
+                                assert(spec_ranges_contains(a1, c0));
+                                assert(spec_ranges_contains(a2, c0));
+                                assert(spec_ranges_contains(spec_ranges_intersect_raw(a1, a2), c0));
+                            }
+                        }
+                    },
+                    Some(alpha) => {
+                        if spec_charset_is_ascii(alpha) {
+                            lemma_spec_fuse_str_schemas_denotes(
+                                l1,
+                                LenUnit::Chars,
+                                a1,
+                                f1,
+                                l2,
+                                a2,
+                                f2,
+                                v,
+                            );
+                            if let SpecSchemaValue::Str(chars) = v {
+                                if (forall|i: int|
+                                    0 <= i < chars.len() ==> spec_ranges_contains(
+                                        a1,
+                                        #[trigger] chars[i],
+                                    )) && (forall|i: int|
+                                    0 <= i < chars.len() ==> spec_ranges_contains(
+                                        a2,
+                                        #[trigger] chars[i],
+                                    )) {
+                                    assert forall|i: int| 0 <= i < chars.len() implies (
+                                    #[trigger] chars[i]) <= '\u{7F}' by {
+                                        assert(spec_ranges_contains(a1, chars[i]));
+                                        assert(spec_ranges_contains(a2, chars[i]));
+                                        assert(spec_ranges_contains(alpha, chars[i]));
+                                        lemma_charset_is_ascii_contains(alpha, chars[i]);
+                                    };
+                                    lemma_ascii_utf8_len_eq_char_len(chars);
+                                }
+                            }
+                        }
+                    },
                 }
             }
         },
@@ -8073,10 +8502,8 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                 assert(a.model() == SpecSchema::Interval(SpecScalarInterval::Int(i1.model())));
                 assert(b.model() == SpecSchema::Interval(SpecScalarInterval::Int(i2.model())));
             }
-            match fuse_int_intervals(i1, i2) {
-                IntFuseOutcome::Incompatible => SchemaFuseOutcome::Incompatible,
-                IntFuseOutcome::Disjoint => SchemaFuseOutcome::Disjoint,
-                IntFuseOutcome::Fused(iv) => {
+            match i1.intersect(i2) {
+                Some(iv) => {
                     let out = Schema::interval(ScalarInterval::Int(iv));
                     proof {
                         use_type_invariant(&out);
@@ -8086,6 +8513,7 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                     }
                     SchemaFuseOutcome::Fused(out)
                 },
+                None => SchemaFuseOutcome::Disjoint,
             }
         },
         (
@@ -8103,6 +8531,28 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                         use_type_invariant(&out);
                         assert(out.model() == SpecSchema::Interval(
                             SpecScalarInterval::Float(iv.model()),
+                        ));
+                    }
+                    SchemaFuseOutcome::Fused(out)
+                },
+                None => SchemaFuseOutcome::Disjoint,
+            }
+        },
+        (
+            SchemaNode::Interval(ScalarInterval::Decimal(d1)),
+            SchemaNode::Interval(ScalarInterval::Decimal(d2)),
+        ) => {
+            proof {
+                assert(a.model() == SpecSchema::Interval(SpecScalarInterval::Decimal(d1.model())));
+                assert(b.model() == SpecSchema::Interval(SpecScalarInterval::Decimal(d2.model())));
+            }
+            match d1.intersect(d2) {
+                Some(iv) => {
+                    let out = Schema::interval(ScalarInterval::Decimal(iv));
+                    proof {
+                        use_type_invariant(&out);
+                        assert(out.model() == SpecSchema::Interval(
+                            SpecScalarInterval::Decimal(iv.model()),
                         ));
                     }
                     SchemaFuseOutcome::Fused(out)
@@ -8170,6 +8620,10 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                 let hi1 = *l1.hi();
                 let lo2 = *l2.lo();
                 let hi2 = *l2.hi();
+                let (c_len, b_len) = match *u1 {
+                    LenUnit::Chars => (*l1, *l2),
+                    LenUnit::Bytes => (*l2, *l1),
+                };
                 proof {
                     assert(l1.model() == (lo1 as int, hi1 as int));
                     assert(l2.model() == (lo2 as int, hi2 as int));
@@ -8189,8 +8643,42 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
                     } else {
                         SchemaFuseOutcome::Disjoint
                     }
+                } else if cross_unit_str_disjoint(c_len, b_len) {
+                    SchemaFuseOutcome::Disjoint
                 } else {
-                    SchemaFuseOutcome::Incompatible
+                    let alpha_opt = a1.intersection(a2);
+                    proof {
+                        lemma_charset_intersect_eq(a1, a2, &alpha_opt);
+                    }
+                    match alpha_opt {
+                        None => if lo1 == 0 && lo2 == 0 {
+                            let out = Schema::string(
+                                LenBound::exact(0),
+                                LenUnit::Chars,
+                                CharSet::full(),
+                                None,
+                            );
+                            proof {
+                                use_type_invariant(&out);
+                            }
+                            SchemaFuseOutcome::Fused(out)
+                        } else {
+                            SchemaFuseOutcome::Disjoint
+                        },
+                        Some(alpha) => if charset_is_ascii(&alpha) {
+                            let fused = fuse_str_schemas(*l1, LenUnit::Chars, a1, f1, *l2, a2, f2);
+                            if fused.is_empty() {
+                                SchemaFuseOutcome::Disjoint
+                            } else {
+                                proof {
+                                    use_type_invariant(&fused);
+                                }
+                                SchemaFuseOutcome::Fused(fused)
+                            }
+                        } else {
+                            SchemaFuseOutcome::Incompatible
+                        },
+                    }
                 }
             }
         },
@@ -8306,16 +8794,6 @@ fn fuse_two_schemas(a: &Schema, b: &Schema, Ghost(depth_bound): Ghost<nat>) -> (
     }
 }
 
-/// Proof helper: removing index `j` from a valid strictly sorted intersection
-/// list preserves validity, strict sorting, and collection-depth bound.
-proof fn lemma_fuse_int_intervals_incompatible_sym(a: SpecIntInterval, b: SpecIntInterval)
-    ensures
-        (spec_fuse_int_intervals(a, b) == SpecIntFuseOutcome::Incompatible) <==> (
-        spec_fuse_int_intervals(b, a) == SpecIntFuseOutcome::Incompatible),
-{
-    reveal(spec_fuse_int_intervals);
-}
-
 proof fn lemma_fuse_two_schemas_incompatible_iff(a: SpecSchema, b: SpecSchema, depth_bound: nat)
     requires
         a.is_canonical(),
@@ -8367,10 +8845,12 @@ proof fn lemma_schemas_incompatible_sym(a: SpecSchema, b: SpecSchema)
     reveal(spec_schemas_incompatible);
     match (a, b) {
         (
-            SpecSchema::Interval(SpecScalarInterval::Int(i1)),
-            SpecSchema::Interval(SpecScalarInterval::Int(i2)),
+            SpecSchema::Str { len: _, unit: u1, alphabet: a1, first: _ },
+            SpecSchema::Str { len: _, unit: u2, alphabet: a2, first: _ },
         ) => {
-            lemma_fuse_int_intervals_incompatible_sym(i1, i2);
+            if u1 != u2 {
+                lemma_charset_intersect_comm(a1, a2);
+            }
         },
         (
             SpecSchema::Collection { len: _, element: e1, sorted: _, unique: _ },
@@ -8385,7 +8865,7 @@ proof fn lemma_schemas_incompatible_sym(a: SpecSchema, b: SpecSchema)
     }
 }
 
-/// Executable O(1) pairwise incompatibility decision procedure for canonical
+/// Executable pairwise incompatibility decision procedure for canonical
 /// intersection branches.
 #[expect(
     clippy::unneeded_field_pattern,
@@ -8409,13 +8889,14 @@ fn schemas_incompatible_exec(a: &Schema, b: &Schema) -> (incompatible: bool)
         }
     }
     match (&a.node, &b.node) {
-        (
-            SchemaNode::Interval(ScalarInterval::Int(i1)),
-            SchemaNode::Interval(ScalarInterval::Int(i2)),
-        ) => matches!(fuse_int_intervals(i1, i2), IntFuseOutcome::Incompatible),
-        (
+        (SchemaNode::Interval(ScalarInterval::Int(_)), SchemaNode::Interval(ScalarInterval::Int(_)))
+        | (
             SchemaNode::Interval(ScalarInterval::Float(_)),
             SchemaNode::Interval(ScalarInterval::Float(_)),
+        )
+        | (
+            SchemaNode::Interval(ScalarInterval::Decimal(_)),
+            SchemaNode::Interval(ScalarInterval::Decimal(_)),
         )
         | (SchemaNode::Enumerated(_), SchemaNode::Enumerated(_))
         | (
@@ -8423,13 +8904,36 @@ fn schemas_incompatible_exec(a: &Schema, b: &Schema) -> (incompatible: bool)
             SchemaNode::Collection { len: _, element: _, sorted: _, unique: _ },
         ) => false,
         (
-            SchemaNode::Str { len: l1, unit: u1, alphabet: _, first: _ },
-            SchemaNode::Str { len: l2, unit: u2, alphabet: _, first: _ },
-        ) => !matches!(
-            (u1, u2),
-            (LenUnit::Chars, LenUnit::Chars) | (LenUnit::Bytes, LenUnit::Bytes)
-        )
-            && *l1.hi() > 0 && *l2.hi() > 0,
+            SchemaNode::Str { len: l1, unit: u1, alphabet: a1, first: _ },
+            SchemaNode::Str { len: l2, unit: u2, alphabet: a2, first: _ },
+        ) => {
+            if matches!(cmp_len_unit(*u1, *u2), Ordering::Equal) || *l1.hi() == 0 || *l2.hi() == 0 {
+                false
+            } else {
+                let (c_len, b_len) = match *u1 {
+                    LenUnit::Chars => (*l1, *l2),
+                    LenUnit::Bytes => (*l2, *l1),
+                };
+                if cross_unit_str_disjoint(c_len, b_len) {
+                    false
+                } else {
+                    let alpha_opt = a1.intersection(a2);
+                    proof {
+                        a1.lemma_wf();
+                        a2.lemma_wf();
+                        lemma_charset_intersect_eq(a1, a2, &alpha_opt);
+                    }
+                    #[expect(
+                        clippy::option_if_let_else,
+                        reason = "Verus exec code avoids Option::map_or closures"
+                    )]
+                    match alpha_opt {
+                        None => false,
+                        Some(alpha) => !charset_is_ascii(&alpha),
+                    }
+                }
+            }
+        },
         _ => match (schema_domain(a), schema_domain(b)) {
             (Some(d1), Some(d2)) => carrier_domain_id(d1) == carrier_domain_id(d2),
             _ => true,
@@ -9149,6 +9653,7 @@ impl Schema {
             match &interval {
                 ScalarInterval::Int(iv) => iv.lemma_wf(),
                 ScalarInterval::Float(fv) => fv.lemma_wf(),
+                ScalarInterval::Decimal(dv) => dv.lemma_wf(),
             }
             reveal(SpecSchema::is_canonical);
         }
@@ -9169,21 +9674,93 @@ impl Schema {
                 _ => true,
             },
             match res {
-                Ok(s) => {
-                    let (ck, cl, ch) = spec_canon_int_interval(
-                        kind,
-                        spec_opt_i128_model(lo),
-                        spec_opt_i128_model(hi),
-                    );
-                    s.model() == SpecSchema::Interval(
-                        SpecScalarInterval::Int(SpecIntInterval { kind: ck, lo: cl, hi: ch }),
-                    )
-                },
+                Ok(s) => s.model() == SpecSchema::Interval(
+                    SpecScalarInterval::Int(
+                        SpecIntInterval {
+                            kind,
+                            lo: spec_opt_i128_model(lo),
+                            hi: spec_opt_i128_model(hi),
+                        },
+                    ),
+                ),
                 Err(e) => e == SchemaError::InvertedInterval,
             },
     {
         match IntInterval::try_new(kind, lo, hi) {
             Ok(iv) => Ok(Self::interval(ScalarInterval::Int(iv))),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Fallible constructor for a per-endpoint reduced decimal interval schema
+    /// (`VS-SELF-02`, `ARC-L2-02`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaError::InvertedInterval`] when both endpoints are `Some`
+    /// and `lo > hi` rationally.
+    pub const fn try_decimal_interval(lo: Option<DecimalBound>, hi: Option<DecimalBound>) -> (res:
+        Result<Self, SchemaError>)
+        ensures
+            res.is_ok() <==> match (
+                spec_opt_decimal_bound_model(lo),
+                spec_opt_decimal_bound_model(hi),
+            ) {
+                (Some(l), Some(h)) => spec_decimal_val_le(l, h),
+                _ => true,
+            },
+            match res {
+                Ok(s) => s.model() == SpecSchema::Interval(
+                    SpecScalarInterval::Decimal(
+                        SpecDecimalInterval {
+                            lo: spec_opt_decimal_bound_model(lo),
+                            hi: spec_opt_decimal_bound_model(hi),
+                        },
+                    ),
+                ),
+                Err(e) => e == SchemaError::InvertedInterval,
+            },
+    {
+        match DecimalInterval::try_new(lo, hi) {
+            Ok(iv) => Ok(Self::interval(ScalarInterval::Decimal(iv))),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Fallible convenience constructor for a decimal interval schema from
+    /// shared-scale optional `(lo, hi)` mantissas, reducing each endpoint
+    /// independently to its canonical [`DecimalBound`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaError::InvertedInterval`] when `lo > hi`.
+    pub const fn try_decimal_interval_scaled(scale: u8, lo: Option<i128>, hi: Option<i128>) -> (res:
+        Result<Self, SchemaError>)
+        ensures
+            res.is_ok() <==> match (lo, hi) {
+                (Some(l), Some(h)) => l <= h,
+                _ => true,
+            },
+            match res {
+                Ok(s) => s.model() == SpecSchema::Interval(
+                    SpecScalarInterval::Decimal(
+                        SpecDecimalInterval {
+                            lo: match lo {
+                                Some(l) => Some(spec_reduce_decimal_bound(l as int, scale)),
+                                None => None,
+                            },
+                            hi: match hi {
+                                Some(h) => Some(spec_reduce_decimal_bound(h as int, scale)),
+                                None => None,
+                            },
+                        },
+                    ),
+                ),
+                Err(e) => e == SchemaError::InvertedInterval,
+            },
+    {
+        match DecimalInterval::try_from_scaled(scale, lo, hi) {
+            Ok(iv) => Ok(Self::interval(ScalarInterval::Decimal(iv))),
             Err(err) => Err(err),
         }
     }
@@ -10279,7 +10856,7 @@ impl<T: SchemaValue, R: SpecRule<T>> SchemaValue for Refined<T, R> {
 // ═════════════════════════════════════════════════════════════════════════════
 // 8. Canonical Normal-Form Preservation & Algebraic Idempotence
 // ═════════════════════════════════════════════════════════════════════════════
-/// Smart constructor canonical preservation for [`spec_canon_int_interval`].
+/// Smart constructor canonical preservation for integer-regime intervals.
 pub proof fn lemma_spec_int_interval_canonical(
     kind: IntScalarKind,
     lo: Option<int>,
@@ -10291,17 +10868,26 @@ pub proof fn lemma_spec_int_interval_canonical(
             _ => true,
         },
     ensures
-        ({
-            let (ck, cl, ch) = spec_canon_int_interval(kind, lo, hi);
-            SpecSchema::Interval(
-                SpecScalarInterval::Int(SpecIntInterval { kind: ck, lo: cl, hi: ch }),
-            ).is_canonical()
-        }),
+        SpecSchema::Interval(
+            SpecScalarInterval::Int(SpecIntInterval { kind, lo, hi }),
+        ).is_canonical(),
 {
     reveal(SpecSchema::is_canonical);
-    if let IntScalarKind::Decimal { scale } = kind {
-        lemma_reduce_decimal_props(scale, lo, hi);
-    }
+}
+
+/// Smart constructor canonical preservation for per-endpoint reduced decimal intervals.
+pub proof fn lemma_spec_decimal_interval_canonical(
+    lo: Option<SpecDecimalBound>,
+    hi: Option<SpecDecimalBound>,
+)
+    requires
+        spec_decimal_interval_valid(lo, hi),
+    ensures
+        SpecSchema::Interval(
+            SpecScalarInterval::Decimal(SpecDecimalInterval { lo, hi }),
+        ).is_canonical(),
+{
+    reveal(SpecSchema::is_canonical);
 }
 
 /// Smart constructor canonical preservation for [`spec_string`].
@@ -10455,83 +11041,16 @@ pub proof fn lemma_spec_schema_union_canonical(items: Seq<SpecSchema>)
     reveal(SpecSchema::is_canonical);
 }
 
-proof fn lemma_spec_fuse_int_intervals_valid(a: SpecIntInterval, b: SpecIntInterval)
+proof fn lemma_spec_int_interval_intersect_valid(a: SpecIntInterval, b: SpecIntInterval)
     requires
-        spec_int_interval_valid(a.kind, a.lo, a.hi),
-        spec_int_interval_valid(b.kind, b.lo, b.hi),
+        spec_int_interval_valid(a.lo, a.hi),
+        spec_int_interval_valid(b.lo, b.hi),
     ensures
-        match spec_fuse_int_intervals(a, b) {
-            SpecIntFuseOutcome::Fused(iv) => spec_int_interval_valid(iv.kind, iv.lo, iv.hi),
-            _ => true,
+        match spec_int_interval_intersect(a, b) {
+            Some(iv) => spec_int_interval_valid(iv.lo, iv.hi),
+            None => true,
         },
 {
-    reveal(spec_fuse_int_intervals);
-    reveal(spec_scale_decimal_bound);
-    reveal(spec_resolve_decimal_lo);
-    reveal(spec_resolve_decimal_hi);
-    reveal(spec_decimal_interval_from_bounds);
-    match (a.kind, b.kind) {
-        (IntScalarKind::Decimal { scale: s1 }, IntScalarKind::Decimal { scale: s2 }) => {
-            if s1 == s2 {
-                if let Some(_) = spec_int_interval_intersect_same_kind(a, b) {
-                    let lo = match (a.lo, b.lo) {
-                        (Some(x), Some(y)) => Some(
-                            if x >= y {
-                                x
-                            } else {
-                                y
-                            },
-                        ),
-                        (Some(x), None) => Some(x),
-                        (None, Some(y)) => Some(y),
-                        (None, None) => None,
-                    };
-                    let hi = match (a.hi, b.hi) {
-                        (Some(x), Some(y)) => Some(
-                            if x <= y {
-                                x
-                            } else {
-                                y
-                            },
-                        ),
-                        (Some(x), None) => Some(x),
-                        (None, Some(y)) => Some(y),
-                        (None, None) => None,
-                    };
-                    lemma_reduce_decimal_props(s1, lo, hi);
-                }
-            } else {
-                let (hi_scale, diff, narrow, wide) = if s1 < s2 {
-                    (s2, (s2 - s1) as u8, a, b)
-                } else {
-                    (s1, (s1 - s2) as u8, b, a)
-                };
-                if spec_opt_in_i128(wide.lo) && spec_opt_in_i128(wide.hi) {
-                    reveal(spec_scale_decimal_bound);
-                    reveal(spec_resolve_decimal_lo);
-                    reveal(spec_resolve_decimal_hi);
-                    reveal(spec_decimal_interval_from_bounds);
-                    let n_lo = spec_scale_decimal_bound(narrow.lo, diff);
-                    let n_hi = spec_scale_decimal_bound(narrow.hi, diff);
-                    if let (
-                        SpecResolvedDecimalLo::Bounded(lo),
-                        SpecResolvedDecimalHi::Bounded(hi),
-                    ) = (
-                        spec_resolve_decimal_lo(n_lo, wide.lo),
-                        spec_resolve_decimal_hi(n_hi, wide.hi),
-                    ) {
-                        match (lo, hi) {
-                            (Some(l), Some(h)) if l > h => {},
-                            _ => {
-                                lemma_reduce_decimal_props(hi_scale, lo, hi);
-                            },
-                        }
-                    }
-                }
-            }
-        },
-        _ => {},
-    }
 }
 
 proof fn lemma_spec_float_interval_intersect_valid(a: SpecFloatInterval, b: SpecFloatInterval)
@@ -10669,13 +11188,19 @@ proof fn lemma_spec_fuse_two_schemas_canonical(a: SpecSchema, b: SpecSchema, dep
             SpecSchema::Interval(SpecScalarInterval::Int(i1)),
             SpecSchema::Interval(SpecScalarInterval::Int(i2)),
         ) => {
-            lemma_spec_fuse_int_intervals_valid(i1, i2);
+            lemma_spec_int_interval_intersect_valid(i1, i2);
         },
         (
             SpecSchema::Interval(SpecScalarInterval::Float(f1)),
             SpecSchema::Interval(SpecScalarInterval::Float(f2)),
         ) => {
             lemma_spec_float_interval_intersect_valid(f1, f2);
+        },
+        (
+            SpecSchema::Interval(SpecScalarInterval::Decimal(d1)),
+            SpecSchema::Interval(SpecScalarInterval::Decimal(d2)),
+        ) => {
+            lemma_spec_decimal_interval_intersect_valid(d1, d2);
         },
         (SpecSchema::Enumerated(l1), SpecSchema::Enumerated(l2)) => {
             lemma_spec_labelset_intersect_seq_valid(l1, l2);
@@ -10693,6 +11218,7 @@ proof fn lemma_spec_fuse_two_schemas_canonical(a: SpecSchema, b: SpecSchema, dep
                     assert(CharRange::spec_admits(full[0]));
                     assert(spec_strictly_separated_ranges(full));
                 };
+                lemma_spec_fuse_str_schemas_canonical(l1, LenUnit::Chars, a1, f1, l2, a2, f2);
             }
         },
         (
@@ -11204,35 +11730,12 @@ pub proof fn lemma_spec_schema_union_idempotent(s: SpecSchema)
     }
 }
 
-proof fn lemma_reduce_decimal_canonical_idempotent(scale: u8, lo: Option<int>, hi: Option<int>)
+proof fn lemma_int_interval_intersect_self(iv: SpecIntInterval)
     requires
-        spec_decimal_scale_canonical(IntScalarKind::Decimal { scale }, lo, hi),
+        spec_int_interval_valid(iv.lo, iv.hi),
     ensures
-        spec_reduce_decimal(scale, lo, hi) == (scale, lo, hi),
+        spec_int_interval_intersect(iv, iv) == Some(iv),
 {
-    if scale > 0 {
-        let lo_div = match lo {
-            Some(x) => x % 10 == 0,
-            None => true,
-        };
-        let hi_div = match hi {
-            Some(x) => x % 10 == 0,
-            None => true,
-        };
-        assert(!(lo_div && hi_div));
-    }
-}
-
-proof fn lemma_fuse_int_intervals_self(iv: SpecIntInterval)
-    requires
-        spec_int_interval_valid(iv.kind, iv.lo, iv.hi),
-    ensures
-        spec_fuse_int_intervals(iv, iv) == SpecIntFuseOutcome::Fused(iv),
-{
-    reveal(spec_fuse_int_intervals);
-    if let IntScalarKind::Decimal { scale } = iv.kind {
-        lemma_reduce_decimal_canonical_idempotent(scale, iv.lo, iv.hi);
-    }
 }
 
 proof fn lemma_float_interval_intersect_self(fv: SpecFloatInterval)
@@ -11286,7 +11789,6 @@ proof fn lemma_canonical_ranges_extensional(a: Seq<(char, char)>, b: Seq<(char, 
         forall|c: char| #[trigger] spec_ranges_contains(a, c) <==> spec_ranges_contains(b, c),
     ensures
         a =~= b,
-    decreases a.len() + b.len(),
 {
     if a.len() == 0 {
         if b.len() > 0 {
@@ -11301,116 +11803,7 @@ proof fn lemma_canonical_ranges_extensional(a: Seq<(char, char)>, b: Seq<(char, 
         assert(spec_ranges_contains(a, c0));
         assert(spec_ranges_contains(b, c0));
     } else {
-        // Prove a[0].0 == b[0].0.
-        if a[0].0 < b[0].0 {
-            let c0 = a[0].0;
-            assert(spec_ranges_contains(a, c0));
-            assert(spec_ranges_contains(b, c0));
-            let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 <= c0 && c0 <= b[j].1;
-            if j > 0 {
-                lemma_ranges_strictly_ordered(b, 0, j);
-            }
-            assert(false);
-        }
-        if b[0].0 < a[0].0 {
-            let c0 = b[0].0;
-            assert(spec_ranges_contains(b, c0));
-            assert(spec_ranges_contains(a, c0));
-            let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).0 <= c0 && c0 <= a[i].1;
-            if i > 0 {
-                lemma_ranges_strictly_ordered(a, 0, i);
-            }
-            assert(false);
-        }
-        assert(a[0].0 == b[0].0);
-        // Prove a[0].1 == b[0].1.
-        if a[0].1 < b[0].1 {
-            lemma_char_succ_exact(a[0].1);
-            let s = spec_char_succ(a[0].1).unwrap();
-            assert(b[0].0 <= s && s <= b[0].1);
-            assert(spec_ranges_contains(b, s));
-            assert(spec_ranges_contains(a, s));
-            let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).0 <= s && s <= a[i].1;
-            assert(i > 0);
-            if i == 1 {
-                assert(spec_strictly_separated(a[0].1, a[1].0));
-            } else {
-                assert(spec_strictly_separated(a[0].1, a[1].0));
-                lemma_ranges_strictly_ordered(a, 1, i);
-            }
-            assert(false);
-        }
-        if b[0].1 < a[0].1 {
-            lemma_char_succ_exact(b[0].1);
-            let s = spec_char_succ(b[0].1).unwrap();
-            assert(a[0].0 <= s && s <= a[0].1);
-            assert(spec_ranges_contains(a, s));
-            assert(spec_ranges_contains(b, s));
-            let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 <= s && s <= b[j].1;
-            assert(j > 0);
-            if j == 1 {
-                assert(spec_strictly_separated(b[0].1, b[1].0));
-            } else {
-                assert(spec_strictly_separated(b[0].1, b[1].0));
-                lemma_ranges_strictly_ordered(b, 1, j);
-            }
-            assert(false);
-        }
-        assert(a[0] == b[0]);
-        let a1 = a.skip(1);
-        let b1 = b.skip(1);
-        assert forall|k: int| 0 <= k < a1.len() implies CharRange::spec_admits(
-            #[trigger] a1[k],
-        ) by {
-            assert(a1[k] == a[k + 1]);
-        };
-        assert forall|k: int| 0 <= k < a1.len() - 1 implies spec_strictly_separated(
-            (#[trigger] a1[k]).1,
-            a1[k + 1].0,
-        ) by {
-            assert(a1[k] == a[k + 1] && a1[k + 1] == a[k + 2]);
-        };
-        assert forall|k: int| 0 <= k < b1.len() implies CharRange::spec_admits(
-            #[trigger] b1[k],
-        ) by {
-            assert(b1[k] == b[k + 1]);
-        };
-        assert forall|k: int| 0 <= k < b1.len() - 1 implies spec_strictly_separated(
-            (#[trigger] b1[k]).1,
-            b1[k + 1].0,
-        ) by {
-            assert(b1[k] == b[k + 1] && b1[k + 1] == b[k + 2]);
-        };
-        assert forall|c: char| #[trigger]
-            spec_ranges_contains(a1, c) <==> spec_ranges_contains(b1, c) by {
-            if spec_ranges_contains(a1, c) {
-                let i = choose|i: int|
-                    0 <= i < a1.len() && (#[trigger] a1[i]).0 <= c && c <= a1[i].1;
-                assert(a[i + 1] == a1[i]);
-                lemma_ranges_strictly_ordered(a, 0, i + 1);
-                assert(a[0].1 < c);
-                assert(spec_ranges_contains(a, c));
-                assert(spec_ranges_contains(b, c));
-                let j = choose|j: int| 0 <= j < b.len() && (#[trigger] b[j]).0 <= c && c <= b[j].1;
-                assert(j > 0);
-                assert(b1[j - 1] == b[j]);
-            }
-            if spec_ranges_contains(b1, c) {
-                let j = choose|j: int|
-                    0 <= j < b1.len() && (#[trigger] b1[j]).0 <= c && c <= b1[j].1;
-                assert(b[j + 1] == b1[j]);
-                lemma_ranges_strictly_ordered(b, 0, j + 1);
-                assert(b[0].1 < c);
-                assert(spec_ranges_contains(b, c));
-                assert(spec_ranges_contains(a, c));
-                let i = choose|i: int| 0 <= i < a.len() && (#[trigger] a[i]).0 <= c && c <= a[i].1;
-                assert(i > 0);
-                assert(a1[i - 1] == a[i]);
-            }
-        };
-        lemma_canonical_ranges_extensional(a1, b1);
-        assert(seq![a[0]] + a1 =~= a);
-        assert(seq![b[0]] + b1 =~= b);
+        lemma_canonical_unique(a, b);
     }
 }
 
@@ -11527,10 +11920,13 @@ proof fn lemma_fuse_two_schemas_self(s: SpecSchema, depth_bound: nat)
     reveal(SpecSchema::is_canonical);
     match s {
         SpecSchema::Interval(SpecScalarInterval::Int(iv)) => {
-            lemma_fuse_int_intervals_self(iv);
+            lemma_int_interval_intersect_self(iv);
         },
         SpecSchema::Interval(SpecScalarInterval::Float(fv)) => {
             lemma_float_interval_intersect_self(fv);
+        },
+        SpecSchema::Interval(SpecScalarInterval::Decimal(dv)) => {
+            lemma_decimal_interval_intersect_self(dv);
         },
         SpecSchema::Enumerated(ls) => {
             lemma_labelset_intersect_self(ls);
@@ -11783,6 +12179,34 @@ impl PartialOrd for FloatInterval {
 }
 
 impl Ord for FloatInterval {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.verified_cmp(other)
+    }
+}
+
+impl PartialOrd for DecimalBound {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DecimalBound {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.verified_cmp(other)
+    }
+}
+
+impl PartialOrd for DecimalInterval {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for DecimalInterval {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         self.verified_cmp(other)
@@ -12092,10 +12516,6 @@ fn fmt_branches(
     Ok(())
 }
 
-#[expect(
-    clippy::unneeded_field_pattern,
-    reason = "explicit field wildcard satisfies clippy::rest_pat_in_fully_bound_structs"
-)]
 fn fmt_scalar_interval(f: &mut Formatter<'_>, interval: ScalarInterval) -> fmt::Result {
     match interval {
         ScalarInterval::Int(iv) => {
@@ -12105,7 +12525,6 @@ fn fmt_scalar_interval(f: &mut Formatter<'_>, interval: ScalarInterval) -> fmt::
                 IntScalarKind::Duration => "duration(ns) in ",
                 IntScalarKind::Date => "date(days from CE) in ",
                 IntScalarKind::DateTime => "datetime(ticks/2e9s) in ",
-                IntScalarKind::Decimal { scale: _ } => "decimal in ",
             };
             f.write_str(prefix)?;
             if let Some(lo) = iv.lo() {
@@ -12127,13 +12546,23 @@ fn fmt_scalar_interval(f: &mut Formatter<'_>, interval: ScalarInterval) -> fmt::
                 write!(f, "={hi}")?;
             }
         }
+        ScalarInterval::Decimal(iv) => {
+            f.write_str("decimal in ")?;
+            if let Some(lo) = iv.lo() {
+                fmt_scaled_decimal(f, lo.mantissa(), lo.scale())?;
+            }
+            f.write_str("..")?;
+            if let Some(hi) = iv.hi() {
+                f.write_str("=")?;
+                fmt_scaled_decimal(f, hi.mantissa(), hi.scale())?;
+            }
+        }
     }
     Ok(())
 }
 
 fn fmt_int_endpoint(f: &mut Formatter<'_>, kind: IntScalarKind, value: i128) -> fmt::Result {
     match kind {
-        IntScalarKind::Decimal { scale } => fmt_scaled_decimal(f, value, scale),
         IntScalarKind::DateTime => fmt_datetime_ticks(f, value),
         IntScalarKind::Integer | IntScalarKind::Duration | IntScalarKind::Date => {
             write!(f, "{value}")
@@ -12459,7 +12888,8 @@ fn witness_interval_intersections() -> (out: (Schema, Schema, Schema))
 }
 
 /// Proof witness: nested `Union([IntRange(0, 5), Intersection([Regex("a"), Regex("b")])])`
-/// preserves `BranchList` flatness, strict canonical order, and exact denotation.
+/// preserves `BranchList` flatness, strict canonical order, and exact denotation,
+/// and per-endpoint decimal reduction strips trailing zeros independently.
 fn witness_recursive_branch_list_and_decimal_scale() -> (out: (Schema, Result<Schema, SchemaError>))
     ensures
         out.0.model().denotes(SpecSchemaValue::Int(0)),
@@ -12467,11 +12897,10 @@ fn witness_recursive_branch_list_and_decimal_scale() -> (out: (Schema, Result<Sc
         !out.0.model().denotes(SpecSchemaValue::Int(9)),
         match out.1 {
             Ok(s) => s.model() == SpecSchema::Interval(
-                SpecScalarInterval::Int(
-                    SpecIntInterval {
-                        kind: IntScalarKind::Decimal { scale: 0 },
-                        lo: Some(0),
-                        hi: Some(100),
+                SpecScalarInterval::Decimal(
+                    SpecDecimalInterval {
+                        lo: Some(SpecDecimalBound { mantissa: 0, scale: 0 }),
+                        hi: Some(SpecDecimalBound { mantissa: 100, scale: 0 }),
                     },
                 ),
             ),
@@ -12483,10 +12912,14 @@ fn witness_recursive_branch_list_and_decimal_scale() -> (out: (Schema, Result<Sc
     let r_b = Schema::regex("b");
     let inter = Schema::intersect(r_a, r_b);
     let u = Schema::union_pair(s_int, inter);
-    let dec = Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(0), Some(10_000));
+    let dec = Schema::try_decimal_interval_scaled(2, Some(0), Some(10_000));
     proof {
-        reveal_with_fuel(spec_reduce_decimal, 3);
-        assert(spec_reduce_decimal(2, Some(0), Some(10_000)) == (0u8, Some(0int), Some(100int)));
+        reveal_with_fuel(spec_reduce_decimal_bound, 3);
+        assert(spec_reduce_decimal_bound(0, 2) == (SpecDecimalBound { mantissa: 0, scale: 0 }));
+        assert(spec_reduce_decimal_bound(10_000, 2) == (SpecDecimalBound {
+            mantissa: 100,
+            scale: 0,
+        }));
     }
     (u, dec)
 }
@@ -12553,11 +12986,10 @@ proof fn witness_canonical_collection_and_canonicalized() {
     );
     let all_eq0 = spec_collection((0, usize::MAX as int), Some(Box::new(eq0)), false, false);
     let all_eq1 = spec_collection((0, usize::MAX as int), Some(Box::new(eq1)), false, false);
-    reveal(spec_fuse_int_intervals);
-    assert(spec_fuse_int_intervals(
+    assert(spec_int_interval_intersect(
         SpecIntInterval { kind: IntScalarKind::Integer, lo: Some(0), hi: Some(0) },
         SpecIntInterval { kind: IntScalarKind::Integer, lo: Some(1), hi: Some(1) },
-    ) == SpecIntFuseOutcome::Disjoint);
+    ).is_none());
     assert(spec_schema_intersect(eq0, eq1) == SpecSchema::Empty);
     assert(spec_schema_intersect(all_eq0, all_eq1) == empty_coll);
     assert(spec_schema_intersect(len_1_5, spec_schema_intersect(all_eq0, all_eq1))
@@ -12600,7 +13032,6 @@ proof fn witness_canonical_string_n04() {
 /// carrier-domain `spec_fuse_two_schemas` collapse canonically.
 proof fn witness_canonical_n05_corners() {
     reveal(SpecSchema::is_canonical);
-    reveal(spec_fuse_int_intervals);
     let rx_a = SpecSchema::Regex(seq!['a']);
     let eq0 = SpecSchema::Interval(
         SpecScalarInterval::Int(
@@ -12823,8 +13254,6 @@ mod tests {
             IntScalarKind::Duration,
             IntScalarKind::Date,
             IntScalarKind::DateTime,
-            IntScalarKind::Decimal { scale: 0 },
-            IntScalarKind::Decimal { scale: 2 },
         ];
         for (i, a) in kinds.iter().enumerate() {
             for (j, b) in kinds.iter().enumerate() {
@@ -12894,48 +13323,149 @@ mod tests {
     }
 
     #[test]
-    fn int_interval_decimal_reduction() {
-        let dec_unbounded =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 4 }, None, None).expect("ok");
-        assert_eq!(dec_unbounded.kind(), IntScalarKind::Decimal { scale: 0 });
+    fn decimal_bound_reduction_and_ordering() {
+        // Canonical reduction of `DecimalBound`.
+        let zero_a = DecimalBound::new(0, 0);
+        let zero_b = DecimalBound::new(0, 5);
+        assert_eq!(zero_a, zero_b);
+        assert_eq!((zero_b.mantissa(), zero_b.scale()), (0, 0));
+
+        let neg_one = DecimalBound::new(-100, 2);
+        assert_eq!((neg_one.mantissa(), neg_one.scale()), (-1, 0));
+
+        let ten_five = DecimalBound::new(1050, 2);
+        assert_eq!((ten_five.mantissa(), ten_five.scale()), (105, 1));
+
+        let irred = DecimalBound::new(105, 2);
+        assert_eq!((irred.mantissa(), irred.scale()), (105, 2));
+
+        let tiny = DecimalBound::new(1, 30);
+        assert_eq!((tiny.mantissa(), tiny.scale()), (1, 30));
+
+        let bound_ladder = [
+            DecimalBound::new(i128::MIN, 0),
+            DecimalBound::new(-1_000_000_000, 0),
+            neg_one,
+            DecimalBound::new(-1, 255),
+            zero_a,
+            tiny,
+            irred,
+            ten_five,
+            DecimalBound::new(i128::MAX, 0),
+        ];
+        for (i, a) in bound_ladder.iter().enumerate() {
+            assert!(a.verified_eq(&a.verified_clone()));
+            assert_eq!(hash_of(a), hash_of(&a.verified_clone()));
+            for (j, b) in bound_ladder.iter().enumerate() {
+                assert_eq!(a.cmp_value(*b), i.cmp(&j));
+                assert_eq!(a.cmp(b), i.cmp(&j));
+                assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)));
+                assert_eq!(a.verified_eq(b), i == j);
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_interval_construction_and_contains() {
+        // Inverted bounds rejected in both `try_new` and `try_from_scaled`.
+        assert_eq!(
+            DecimalInterval::try_new(
+                Some(DecimalBound::new(2, 0)),
+                Some(DecimalBound::new(199, 2)),
+            ),
+            Err(SchemaError::InvertedInterval)
+        );
+        assert_eq!(
+            DecimalInterval::try_from_scaled(2, Some(10), Some(5)),
+            Err(SchemaError::InvertedInterval)
+        );
+
+        let dec_unbounded = DecimalInterval::try_from_scaled(4, None, None).expect("ok");
+        assert_eq!(dec_unbounded.bounds(), (None, None));
+        assert!(dec_unbounded.contains_scaled(i128::MIN, 0));
+        assert!(dec_unbounded.contains_scaled(0, 0));
+        assert!(dec_unbounded.contains_scaled(i128::MAX, 255));
 
         let dec_both_full =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 2 }, Some(-100), Some(2500))
-                .expect("ok");
-        assert_eq!(dec_both_full.kind(), IntScalarKind::Decimal { scale: 0 });
-        assert_eq!(dec_both_full.bounds(), (Some(-1), Some(25)));
+            DecimalInterval::try_from_scaled(2, Some(-100), Some(2500)).expect("ok");
+        assert_eq!(dec_both_full.lo(), Some(DecimalBound::new(-1, 0)));
+        assert_eq!(dec_both_full.hi(), Some(DecimalBound::new(25, 0)));
 
         let dec_both_partial =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 2 }, Some(1050), Some(2500))
-                .expect("ok");
-        assert_eq!(dec_both_partial.kind(), IntScalarKind::Decimal { scale: 1 });
-        assert_eq!(dec_both_partial.bounds(), (Some(105), Some(250)));
+            DecimalInterval::try_from_scaled(2, Some(1050), Some(2500)).expect("ok");
+        assert_eq!(
+            dec_both_partial.bounds(),
+            (
+                Some(DecimalBound::new(105, 1)),
+                Some(DecimalBound::new(25, 0))
+            )
+        );
+        assert!(!dec_both_partial.contains_scaled(1049, 2));
+        assert!(dec_both_partial.contains_scaled(1050, 2));
+        assert!(dec_both_partial.contains_scaled(25_000, 3));
+        assert!(!dec_both_partial.contains_scaled(2501, 2));
 
-        let dec_both_none =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 2 }, Some(105), Some(251))
-                .expect("ok");
-        assert_eq!(dec_both_none.kind(), IntScalarKind::Decimal { scale: 2 });
-        assert_eq!(dec_both_none.bounds(), (Some(105), Some(251)));
+        let dec_lo_only = DecimalInterval::try_from_scaled(2, Some(300), None).expect("ok");
+        assert_eq!(dec_lo_only.bounds(), (Some(DecimalBound::new(3, 0)), None));
+        assert!(!dec_lo_only.contains_scaled(299, 2));
+        assert!(dec_lo_only.contains_scaled(3, 0));
 
-        let dec_lo_only =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 2 }, Some(300), None).expect("ok");
-        assert_eq!(dec_lo_only.kind(), IntScalarKind::Decimal { scale: 0 });
-        assert_eq!(dec_lo_only.bounds(), (Some(3), None));
+        let dec_hi_only = DecimalInterval::try_from_scaled(2, None, Some(400)).expect("ok");
+        assert_eq!(dec_hi_only.bounds(), (None, Some(DecimalBound::new(4, 0))));
+        assert!(dec_hi_only.contains_scaled(4, 0));
+        assert!(!dec_hi_only.contains_scaled(401, 2));
+    }
 
-        let dec_lo_irred =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 1 }, Some(35), None).expect("ok");
-        assert_eq!(dec_lo_irred.kind(), IntScalarKind::Decimal { scale: 1 });
-        assert_eq!(dec_lo_irred.bounds(), (Some(35), None));
+    #[test]
+    fn decimal_interval_ordering_and_intersection() {
+        let dec_unbounded = DecimalInterval::try_from_scaled(4, None, None).expect("ok");
+        let dec_both_full =
+            DecimalInterval::try_from_scaled(2, Some(-100), Some(2500)).expect("ok");
+        let dec_both_partial =
+            DecimalInterval::try_from_scaled(2, Some(1050), Some(2500)).expect("ok");
+        let dec_lo_only = DecimalInterval::try_from_scaled(2, Some(300), None).expect("ok");
+        let dec_hi_only = DecimalInterval::try_from_scaled(2, None, Some(400)).expect("ok");
 
-        let dec_hi_only =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 2 }, None, Some(400)).expect("ok");
-        assert_eq!(dec_hi_only.kind(), IntScalarKind::Decimal { scale: 0 });
-        assert_eq!(dec_hi_only.bounds(), (None, Some(4)));
+        assert_eq!(
+            dec_lo_only.intersect(&dec_hi_only),
+            Some(DecimalInterval::try_from_scaled(0, Some(3), Some(4)).expect("ok"))
+        );
+        assert_eq!(
+            dec_hi_only.intersect(&dec_lo_only),
+            Some(DecimalInterval::try_from_scaled(0, Some(3), Some(4)).expect("ok"))
+        );
+        assert_eq!(dec_unbounded.intersect(&dec_unbounded), Some(dec_unbounded));
+        assert_eq!(
+            dec_both_full.intersect(&dec_both_partial),
+            Some(dec_both_partial)
+        );
+        assert_eq!(
+            dec_both_partial.intersect(&dec_both_full),
+            Some(dec_both_partial)
+        );
+        assert_eq!(
+            DecimalInterval::try_from_scaled(0, Some(1), Some(2))
+                .expect("ok")
+                .intersect(&dec_lo_only),
+            None
+        );
 
-        let dec_hi_irred =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 1 }, None, Some(45)).expect("ok");
-        assert_eq!(dec_hi_irred.kind(), IntScalarKind::Decimal { scale: 1 });
-        assert_eq!(dec_hi_irred.bounds(), (None, Some(45)));
+        let d_ladder = [
+            dec_unbounded,
+            dec_hi_only,
+            dec_both_full,
+            dec_lo_only,
+            DecimalInterval::try_from_scaled(0, Some(3), Some(4)).expect("ok"),
+            dec_both_partial,
+        ];
+        for (i, a) in d_ladder.iter().enumerate() {
+            assert!(a.verified_eq(&a.verified_clone()));
+            for (j, b) in d_ladder.iter().enumerate() {
+                assert_eq!(a.cmp(b), i.cmp(&j));
+                assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)));
+                assert_eq!(a.verified_eq(b), i == j);
+            }
+        }
     }
 
     #[test]
@@ -12965,11 +13495,6 @@ mod tests {
             None
         );
 
-        let dec_unbounded =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 4 }, None, None).expect("ok");
-        let dec_both_partial =
-            IntInterval::try_new(IntScalarKind::Decimal { scale: 2 }, Some(1050), Some(2500))
-                .expect("ok");
         let ladder = [
             unbounded,
             hi_only,
@@ -12977,8 +13502,8 @@ mod tests {
             lo_only,
             IntInterval::try_new(IntScalarKind::Integer, Some(3), Some(8)).expect("ok"),
             IntInterval::try_new(IntScalarKind::Duration, None, None).expect("ok"),
-            dec_unbounded,
-            dec_both_partial,
+            IntInterval::try_new(IntScalarKind::Date, None, None).expect("ok"),
+            IntInterval::try_new(IntScalarKind::DateTime, None, None).expect("ok"),
         ];
         for (i, a) in ladder.iter().enumerate() {
             assert!(a.verified_eq(&a.verified_clone()));
@@ -13061,7 +13586,10 @@ mod tests {
             IntInterval::try_new(IntScalarKind::Integer, Some(0), Some(1)).expect("ok"),
         );
         let s_flt = ScalarInterval::Float(mid);
-        let s_ladder = [s_int, s_flt];
+        let s_dec = ScalarInterval::Decimal(
+            DecimalInterval::try_from_scaled(0, Some(0), Some(1)).expect("ok"),
+        );
+        let s_ladder = [s_int, s_flt, s_dec];
         for (i, a) in s_ladder.iter().enumerate() {
             assert!(a.verified_eq(&a.verified_clone()));
             for (j, b) in s_ladder.iter().enumerate() {
@@ -13233,6 +13761,7 @@ mod tests {
         let s_int = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
         let s_flt =
             Schema::try_float_canonical_interval(Some(f64c(0.0)), Some(f64c(1.0))).expect("ok");
+        let s_dec = Schema::try_decimal_interval_scaled(2, Some(0), Some(100)).expect("ok");
         let ab = cs(vec![range('a', 'b')]);
         let s_str1 = Schema::string(lb(1, 5), LenUnit::Chars, CharSet::single('a'), None);
         let s_str2 = Schema::string(
@@ -13261,9 +13790,9 @@ mod tests {
         let s_can3 = Schema::canonicalized(Morphism::AsciiLowercase, s_rx1.clone());
 
         vec![
-            s_empty, s_int, s_flt, s_str1, s_str2, s_str3, s_str4, s_str5, s_rx1, s_rx2, s_enum,
-            s_col1, s_col2, s_col3, s_col4, s_col5, s_col6, s_union, s_inter, s_can1, s_can2,
-            s_can3,
+            s_empty, s_int, s_flt, s_dec, s_str1, s_str2, s_str3, s_str4, s_str5, s_rx1, s_rx2,
+            s_enum, s_col1, s_col2, s_col3, s_col4, s_col5, s_col6, s_union, s_inter, s_can1,
+            s_can2, s_can3,
         ]
     }
 
@@ -13279,6 +13808,17 @@ mod tests {
         );
         assert_eq!(
             Schema::try_float_canonical_interval(Some(f64c(5.0)), Some(f64c(1.0))),
+            Err(SchemaError::InvertedInterval)
+        );
+        assert_eq!(
+            Schema::try_decimal_interval(
+                Some(DecimalBound::new(5, 0)),
+                Some(DecimalBound::new(1, 0)),
+            ),
+            Err(SchemaError::InvertedInterval)
+        );
+        assert_eq!(
+            Schema::try_decimal_interval_scaled(2, Some(5), Some(1)),
             Err(SchemaError::InvertedInterval)
         );
         assert_eq!(
@@ -13323,15 +13863,16 @@ mod tests {
         let ladder = build_schema_ladder();
         assert_eq!(view_tag(&ladder[0].view()), "empty");
         assert_eq!(view_tag(&ladder[1].view()), "interval");
-        assert_eq!(view_tag(&ladder[3].view()), "str:no-first");
-        assert_eq!(view_tag(&ladder[4].view()), "str:first");
-        assert_eq!(view_tag(&ladder[8].view()), "regex");
-        assert_eq!(view_tag(&ladder[10].view()), "enumerated");
-        assert_eq!(view_tag(&ladder[11].view()), "collection:no-el");
-        assert_eq!(view_tag(&ladder[12].view()), "collection:el");
-        assert_eq!(view_tag(&ladder[17].view()), "union");
-        assert_eq!(view_tag(&ladder[18].view()), "intersection");
-        assert_eq!(view_tag(&ladder[19].view()), "canonicalized");
+        assert_eq!(view_tag(&ladder[3].view()), "interval");
+        assert_eq!(view_tag(&ladder[4].view()), "str:no-first");
+        assert_eq!(view_tag(&ladder[5].view()), "str:first");
+        assert_eq!(view_tag(&ladder[9].view()), "regex");
+        assert_eq!(view_tag(&ladder[11].view()), "enumerated");
+        assert_eq!(view_tag(&ladder[12].view()), "collection:no-el");
+        assert_eq!(view_tag(&ladder[13].view()), "collection:el");
+        assert_eq!(view_tag(&ladder[18].view()), "union");
+        assert_eq!(view_tag(&ladder[19].view()), "intersection");
+        assert_eq!(view_tag(&ladder[20].view()), "canonicalized");
     }
 
     #[test]
@@ -13404,83 +13945,88 @@ mod tests {
         );
         assert_eq!(Schema::intersect(int_a, dur1), Schema::empty());
 
-        let d_s1 = Schema::try_interval(IntScalarKind::Decimal { scale: 1 }, Some(15), Some(55))
-            .expect("ok");
-        let d_s1b = Schema::try_interval(IntScalarKind::Decimal { scale: 1 }, Some(25), Some(65))
-            .expect("ok");
+        let d_s1 = Schema::try_decimal_interval_scaled(1, Some(15), Some(55)).expect("ok");
+        let d_s1b = Schema::try_decimal_interval_scaled(1, Some(25), Some(65)).expect("ok");
         assert_eq!(
             Schema::intersect(d_s1.clone(), d_s1b),
-            Schema::try_interval(IntScalarKind::Decimal { scale: 1 }, Some(25), Some(55))
-                .expect("ok")
+            Schema::try_decimal_interval_scaled(1, Some(25), Some(55)).expect("ok")
         );
         assert_eq!(
             Schema::intersect(
                 d_s1.clone(),
-                Schema::try_interval(IntScalarKind::Decimal { scale: 1 }, Some(75), Some(85))
-                    .expect("ok"),
+                Schema::try_decimal_interval_scaled(1, Some(75), Some(85)).expect("ok"),
             ),
             Schema::empty()
         );
 
-        let d_s2 = Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(225), Some(475))
-            .expect("ok");
+        let d_s2 = Schema::try_decimal_interval_scaled(2, Some(225), Some(475)).expect("ok");
         assert_eq!(
             Schema::intersect(d_s1.clone(), d_s2.clone()),
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(225), Some(475))
-                .expect("ok")
+            Schema::try_decimal_interval_scaled(2, Some(225), Some(475)).expect("ok")
         );
         assert_eq!(
             Schema::intersect(d_s2.clone(), d_s1.clone()),
             Schema::intersect(d_s1.clone(), d_s2.clone())
         );
-        let d_lo_only =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 1 }, Some(25), None).expect("ok");
-        let d_hi_only =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, None, Some(375)).expect("ok");
+        let d_lo_only = Schema::try_decimal_interval_scaled(1, Some(25), None).expect("ok");
+        let d_hi_only = Schema::try_decimal_interval_scaled(2, None, Some(375)).expect("ok");
         assert_eq!(
             Schema::intersect(d_lo_only, d_hi_only),
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(250), Some(375))
-                .expect("ok")
+            Schema::try_decimal_interval_scaled(2, Some(250), Some(375)).expect("ok")
         );
         let d_hi_disjoint =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(600), Some(700))
-                .expect("ok");
+            Schema::try_decimal_interval_scaled(2, Some(600), Some(700)).expect("ok");
         assert_eq!(Schema::intersect(d_s1, d_hi_disjoint), Schema::empty());
-        let d_big_lo =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MAX), None)
-                .expect("ok");
-        let d_big_hi =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(i128::MAX))
-                .expect("ok");
+        let d_big_lo = Schema::try_decimal_interval_scaled(0, Some(i128::MAX), None).expect("ok");
+        let d_big_hi = Schema::try_decimal_interval_scaled(0, None, Some(i128::MAX)).expect("ok");
         // `[i128::MAX, +inf)@s0` lies strictly above `[2.25, 4.75]@s2` -> disjoint (`Empty`),
         // while `(-inf, i128::MAX]@s0` strictly contains `[2.25, 4.75]@s2` -> fuses to `d_s2`.
         assert_eq!(Schema::intersect(d_big_lo, d_s2.clone()), Schema::empty());
         assert_eq!(
             Schema::intersect(d_big_hi, d_s2),
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(225), Some(475),)
-                .expect("ok")
+            Schema::try_decimal_interval_scaled(2, Some(225), Some(475)).expect("ok")
         );
     }
 
     #[test]
     fn schema_intersect_decimal_cross_scale_overflow_disjoint_and_associative() {
+        // Exact Fable M5 witness:
+        // X = Decimal{0}[-1e9, +inf), Y = Decimal{0}(-inf, 5], Z = Decimal{30}(-inf, 1].
+        // With reduced per-endpoint scales, both associations fuse to the exact same
+        // single canonical `DecimalInterval`.
+        let m5_x = Schema::try_decimal_interval_scaled(0, Some(-1_000_000_000), None).expect("ok");
+        let m5_y = Schema::try_decimal_interval_scaled(0, None, Some(5)).expect("ok");
+        let m5_z = Schema::try_decimal_interval_scaled(30, None, Some(1)).expect("ok");
+        let m5_expected = Schema::try_decimal_interval(
+            Some(DecimalBound::new(-1_000_000_000, 0)),
+            Some(DecimalBound::new(1, 30)),
+        )
+        .expect("ok");
+        assert_eq!(
+            Schema::intersect(Schema::intersect(m5_x.clone(), m5_y.clone()), m5_z.clone()),
+            m5_expected
+        );
+        assert_eq!(
+            Schema::intersect(m5_x.clone(), Schema::intersect(m5_y, m5_z.clone())),
+            m5_expected
+        );
+        assert_eq!(Schema::intersect(m5_x.clone(), m5_z.clone()), m5_expected);
+        assert_eq!(Schema::intersect(m5_z, m5_x), m5_expected);
+
         // Exact counterexample surfaced by `fuzz_schema_proptest` (`FM-04`):
-        // cross-scale decimal `i128` alignment overflow previously returned
-        // `Incompatible` instead of `Disjoint`, breaking associativity.
-        let a = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 1 },
+        let a = Schema::try_decimal_interval_scaled(
+            1,
             Some(85_404_201_893_882_594_751_592_058_335_816_335_424),
             Some(85_404_201_893_882_594_751_592_058_335_816_335_424),
         )
         .expect("ok");
-        let b = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 4 },
+        let b = Schema::try_decimal_interval_scaled(
+            4,
             Some(-6),
             Some(145_454_031_350_518_580_846_454_704_124_408_643_648),
         )
         .expect("ok");
-        let c =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(7)).expect("ok");
+        let c = Schema::try_decimal_interval_scaled(0, None, Some(7)).expect("ok");
         assert_eq!(Schema::intersect(a.clone(), b.clone()), Schema::empty());
         assert_eq!(
             Schema::intersect(Schema::intersect(a.clone(), b.clone()), c.clone()),
@@ -13491,23 +14037,16 @@ mod tests {
             Schema::empty()
         );
 
-        // Positive overflow with open-above wide interval subsumes narrow (`Fused(narrow)`).
-        let hi_pos =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MAX), None)
-                .expect("ok");
-        let wide_lo_only =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(1), None).expect("ok");
+        // Extreme cross-scale intersections always fuse without overflow or `Incompatible`.
+        let hi_pos = Schema::try_decimal_interval_scaled(0, Some(i128::MAX), None).expect("ok");
+        let wide_lo_only = Schema::try_decimal_interval_scaled(2, Some(1), None).expect("ok");
         assert_eq!(
             Schema::intersect(hi_pos.clone(), wide_lo_only.clone()),
             hi_pos
         );
 
-        // Negative `hi` overflow: disjoint when `wide.lo.is_some()`, subsumes `narrow` when `None`.
-        let lo_neg =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(i128::MIN))
-                .expect("ok");
-        let wide_hi_only =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, None, Some(475)).expect("ok");
+        let lo_neg = Schema::try_decimal_interval_scaled(0, None, Some(i128::MIN)).expect("ok");
+        let wide_hi_only = Schema::try_decimal_interval_scaled(2, None, Some(475)).expect("ok");
         assert_eq!(
             Schema::intersect(lo_neg.clone(), wide_lo_only.clone()),
             Schema::empty()
@@ -13517,74 +14056,51 @@ mod tests {
             lo_neg
         );
 
-        // Negative `lo` overflow: fuses when `wide.lo.is_some()`, incompatible when `wide.lo.is_none()`.
         let open_from_min =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MIN), None)
-                .expect("ok");
+            Schema::try_decimal_interval_scaled(0, Some(i128::MIN), None).expect("ok");
         assert_eq!(
             Schema::intersect(open_from_min.clone(), wide_lo_only.clone()),
             wide_lo_only
         );
         assert_eq!(
-            view_tag(&Schema::intersect(open_from_min, wide_hi_only).view()),
-            "intersection"
+            Schema::intersect(open_from_min, wide_hi_only),
+            Schema::try_decimal_interval(
+                Some(DecimalBound::new(i128::MIN, 0)),
+                Some(DecimalBound::new(475, 2)),
+            )
+            .expect("ok")
         );
 
-        // Positive `hi` overflow with open-above wide interval stays genuinely incompatible.
         let open_to_max =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, Some(i128::MAX))
-                .expect("ok");
+            Schema::try_decimal_interval_scaled(0, None, Some(i128::MAX)).expect("ok");
         assert_eq!(
-            view_tag(&Schema::intersect(open_to_max, wide_lo_only).view()),
-            "intersection"
+            Schema::intersect(open_to_max, wide_lo_only),
+            Schema::try_decimal_interval(
+                Some(DecimalBound::new(1, 2)),
+                Some(DecimalBound::new(i128::MAX, 0)),
+            )
+            .expect("ok")
         );
 
         // Real 96-bit `rust_decimal::Decimal` range extremes across scales 0 and 10.
         let max_dec = 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF_i128;
-        let d_max_s0 = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            Some(max_dec),
-            Some(max_dec),
-        )
-        .expect("ok");
-        let d_small_s10 = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 10 },
-            Some(1),
-            Some(10_000_000_001),
-        )
-        .expect("ok");
+        let d_max_s0 =
+            Schema::try_decimal_interval_scaled(0, Some(max_dec), Some(max_dec)).expect("ok");
+        let d_small_s10 =
+            Schema::try_decimal_interval_scaled(10, Some(1), Some(10_000_000_001)).expect("ok");
         assert_eq!(Schema::intersect(d_max_s0, d_small_s10), Schema::empty());
     }
 
     #[test]
     fn schema_intersect_decimal_cross_scale_overflow_subsumption() {
-        // Subsumption regression (second `fuzz_schema_proptest` counterexample):
-        // overflowing `narrow.lo` / `narrow.hi` with exact opposite endpoint inside
-        // half-open `wide` fuses cleanly to `narrow` and stays associative.
-        let sub_a = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 1 },
-            None,
-            Some(i128::from(i64::MAX)),
-        )
-        .expect("ok");
-        let sub_b = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            None,
-            Some(i128::from(i64::MIN)),
-        )
-        .expect("ok");
-        let sub_c = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            Some(i128::MIN),
-            Some(5),
-        )
-        .expect("ok");
-        let sub_expected = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            Some(i128::MIN),
-            Some(i128::from(i64::MIN)),
-        )
-        .expect("ok");
+        let sub_a =
+            Schema::try_decimal_interval_scaled(1, None, Some(i128::from(i64::MAX))).expect("ok");
+        let sub_b =
+            Schema::try_decimal_interval_scaled(0, None, Some(i128::from(i64::MIN))).expect("ok");
+        let sub_c = Schema::try_decimal_interval_scaled(0, Some(i128::MIN), Some(5)).expect("ok");
+        let sub_expected =
+            Schema::try_decimal_interval_scaled(0, Some(i128::MIN), Some(i128::from(i64::MIN)))
+                .expect("ok");
         assert_eq!(
             Schema::intersect(
                 Schema::intersect(sub_a.clone(), sub_b.clone()),
@@ -13597,51 +14113,39 @@ mod tests {
             sub_expected
         );
 
-        // Cover `nh <= wh` (Fused) vs `nh > wh` (Incompatible) and `nl >= wl` (Fused)
-        // vs `nl < wl` (Incompatible) for both half-open subsumption arms.
-        let wide_hi_s2 =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, None, Some(201)).expect("ok");
-        let wide_lo_s2 =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(201), None).expect("ok");
-        let narrow_sub_hi = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            Some(i128::MIN),
-            Some(2),
-        )
-        .expect("ok");
-        let narrow_over_hi = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            Some(i128::MIN),
-            Some(5),
-        )
-        .expect("ok");
-        let narrow_sub_lo = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            Some(3),
-            Some(i128::MAX),
-        )
-        .expect("ok");
-        let narrow_under_lo = Schema::try_interval(
-            IntScalarKind::Decimal { scale: 0 },
-            Some(1),
-            Some(i128::MAX),
-        )
-        .expect("ok");
+        let wide_hi_s2 = Schema::try_decimal_interval_scaled(2, None, Some(201)).expect("ok");
+        let wide_lo_s2 = Schema::try_decimal_interval_scaled(2, Some(201), None).expect("ok");
+        let narrow_sub_hi =
+            Schema::try_decimal_interval_scaled(0, Some(i128::MIN), Some(2)).expect("ok");
+        let narrow_over_hi =
+            Schema::try_decimal_interval_scaled(0, Some(i128::MIN), Some(5)).expect("ok");
+        let narrow_sub_lo =
+            Schema::try_decimal_interval_scaled(0, Some(3), Some(i128::MAX)).expect("ok");
+        let narrow_under_lo =
+            Schema::try_decimal_interval_scaled(0, Some(1), Some(i128::MAX)).expect("ok");
         assert_eq!(
             Schema::intersect(narrow_sub_hi.clone(), wide_hi_s2.clone()),
             narrow_sub_hi
         );
         assert_eq!(
-            view_tag(&Schema::intersect(narrow_over_hi, wide_hi_s2).view()),
-            "intersection"
+            Schema::intersect(narrow_over_hi, wide_hi_s2),
+            Schema::try_decimal_interval(
+                Some(DecimalBound::new(i128::MIN, 0)),
+                Some(DecimalBound::new(201, 2)),
+            )
+            .expect("ok")
         );
         assert_eq!(
             Schema::intersect(narrow_sub_lo.clone(), wide_lo_s2.clone()),
             narrow_sub_lo
         );
         assert_eq!(
-            view_tag(&Schema::intersect(narrow_under_lo, wide_lo_s2).view()),
-            "intersection"
+            Schema::intersect(narrow_under_lo, wide_lo_s2),
+            Schema::try_decimal_interval(
+                Some(DecimalBound::new(201, 2)),
+                Some(DecimalBound::new(i128::MAX, 0)),
+            )
+            .expect("ok")
         );
     }
 
@@ -13672,8 +14176,8 @@ mod tests {
         let r_a = Schema::regex("a");
         let r_b = Schema::regex("b");
         let r_c = Schema::regex("c");
-        let s_chars = Schema::string(lb(1, 5), LenUnit::Chars, cs(vec![range('a', 'z')]), None);
-        let s_bytes = Schema::string(lb(1, 5), LenUnit::Bytes, cs(vec![range('a', 'z')]), None);
+        let s_chars = Schema::string(lb(1, 5), LenUnit::Chars, CharSet::full(), None);
+        let s_bytes = Schema::string(lb(1, 5), LenUnit::Bytes, CharSet::full(), None);
         let inter_ab = Schema::intersect(r_a.clone(), r_b.clone());
         let inter_flat = Schema::intersect(inter_ab.clone(), r_c.clone());
         assert_eq!(
@@ -13709,10 +14213,9 @@ mod tests {
 
         let s_chars = Schema::string(lb(1, 5), LenUnit::Chars, az.clone(), None);
         let s_bytes = Schema::string(lb(1, 5), LenUnit::Bytes, az.clone(), None);
-        assert_eq!(
-            view_tag(&Schema::intersect(s_chars.clone(), s_bytes).view()),
-            "intersection"
-        );
+        // Pure-ASCII cross-unit strings have identical char/byte lengths and fuse directly.
+        assert_eq!(Schema::intersect(s_chars.clone(), s_bytes.clone()), s_chars);
+        assert_eq!(Schema::intersect(s_bytes, s_chars.clone()), s_chars);
         assert_eq!(
             Schema::intersect(
                 s_chars.clone(),
@@ -14096,6 +14599,145 @@ mod tests {
     }
 
     #[test]
+    fn schema_intersect_cross_unit_str_disjoint() {
+        let full = CharSet::full();
+
+        // Fable L1 witnesses: uninhabited cross-unit intersections collapse to `Empty`.
+        // (1) `4 * c_hi < b_lo`: exact(1) Chars (<= 4 bytes) ∩ exact(5) Bytes == Empty.
+        let c_exact_1 = Schema::string(LenBound::exact(1), LenUnit::Chars, full.clone(), None);
+        let b_exact_5 = Schema::string(LenBound::exact(5), LenUnit::Bytes, full.clone(), None);
+        assert_eq!(
+            Schema::intersect(c_exact_1.clone(), b_exact_5.clone()),
+            Schema::empty()
+        );
+        assert_eq!(Schema::intersect(b_exact_5, c_exact_1), Schema::empty());
+
+        // (2) `b_hi < c_lo`: exact(3) Chars (>= 3 bytes) ∩ 0..=2 Bytes == Empty.
+        let c_exact_3 = Schema::string(LenBound::exact(3), LenUnit::Chars, full.clone(), None);
+        let b_0_2 = Schema::string(lb(0, 2), LenUnit::Bytes, full.clone(), None);
+        assert_eq!(
+            Schema::intersect(c_exact_3.clone(), b_0_2.clone()),
+            Schema::empty()
+        );
+        assert_eq!(Schema::intersect(b_0_2, c_exact_3), Schema::empty());
+
+        // Tight boundaries remain inhabited (`4 * c_hi == b_lo` and `b_hi == c_lo`).
+        let b_exact_4 = Schema::string(LenBound::exact(4), LenUnit::Bytes, full.clone(), None);
+        assert_eq!(
+            view_tag(
+                &Schema::intersect(
+                    Schema::string(LenBound::exact(1), LenUnit::Chars, full.clone(), None),
+                    b_exact_4,
+                )
+                .view()
+            ),
+            "intersection"
+        );
+        assert_eq!(
+            view_tag(
+                &Schema::intersect(
+                    Schema::string(LenBound::exact(2), LenUnit::Chars, full.clone(), None),
+                    Schema::string(lb(0, 2), LenUnit::Bytes, full.clone(), None),
+                )
+                .view()
+            ),
+            "intersection"
+        );
+
+        // Overflow guard in `cross_unit_str_disjoint`: `c_hi > usize::MAX / 4` stays inhabited,
+        // while `c_hi == usize::MAX / 4` with `b_lo == c_hi * 4 + 1` collapses to `Empty`.
+        let q = usize::MAX >> 2;
+        assert_eq!(
+            view_tag(
+                &Schema::intersect(
+                    Schema::string(lb(1, usize::MAX), LenUnit::Chars, full.clone(), None),
+                    Schema::string(lb(1, 5), LenUnit::Bytes, full.clone(), None),
+                )
+                .view()
+            ),
+            "intersection"
+        );
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(1, q), LenUnit::Chars, full.clone(), None),
+                Schema::string(lb(q * 4 + 1, usize::MAX), LenUnit::Bytes, full, None),
+            ),
+            Schema::empty()
+        );
+    }
+
+    #[test]
+    fn schema_intersect_cross_unit_str_alphabet_and_ascii_fusion() {
+        let empty_str = Schema::string(LenBound::exact(0), LenUnit::Chars, CharSet::full(), None);
+        let greek_alpha = cs(vec![range('α', 'γ')]);
+        let greek_delta = cs(vec![range('δ', 'ζ')]);
+        let ascii_max = cs(vec![range('\u{0000}', '\u{007F}')]);
+        let latin1_edge = cs(vec![range('\u{0000}', '\u{0080}')]);
+
+        // Disjoint cross-unit alphabets collapse to `{""}` when 0 is allowed by both, else `Empty`.
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(0, 5), LenUnit::Chars, greek_alpha.clone(), None),
+                Schema::string(lb(0, 5), LenUnit::Bytes, greek_delta.clone(), None),
+            ),
+            empty_str
+        );
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(0, 5), LenUnit::Bytes, greek_delta.clone(), None),
+                Schema::string(lb(0, 5), LenUnit::Chars, greek_alpha.clone(), None),
+            ),
+            empty_str
+        );
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(1, 5), LenUnit::Chars, greek_alpha.clone(), None),
+                Schema::string(lb(0, 5), LenUnit::Bytes, greek_delta.clone(), None),
+            ),
+            Schema::empty()
+        );
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(0, 5), LenUnit::Chars, greek_alpha, None),
+                Schema::string(lb(1, 5), LenUnit::Bytes, greek_delta, None),
+            ),
+            Schema::empty()
+        );
+
+        // Pure-ASCII intersected alphabet fuses cross-unit `Chars` + `Bytes` into `Chars`.
+        let mixed_chars = Schema::string(lb(1, 5), LenUnit::Chars, latin1_edge.clone(), None);
+        let ascii_bytes = Schema::string(lb(2, 4), LenUnit::Bytes, ascii_max.clone(), None);
+        let expected_ascii = Schema::string(lb(2, 4), LenUnit::Chars, ascii_max, None);
+        assert_eq!(
+            Schema::intersect(mixed_chars.clone(), ascii_bytes.clone()),
+            expected_ascii
+        );
+        assert_eq!(Schema::intersect(ascii_bytes, mixed_chars), expected_ascii);
+
+        // Max scalar `'\u{0080}'` is 2-byte UTF-8 (NOT pure-ASCII) -> stays `Intersection`.
+        assert_eq!(
+            view_tag(
+                &Schema::intersect(
+                    Schema::string(lb(1, 5), LenUnit::Chars, latin1_edge.clone(), None),
+                    Schema::string(lb(2, 4), LenUnit::Bytes, latin1_edge, None),
+                )
+                .view()
+            ),
+            "intersection"
+        );
+
+        // Pure-ASCII cross-unit with disjoint lengths collapses to `Empty`.
+        let az = cs(vec![range('a', 'z')]);
+        assert_eq!(
+            Schema::intersect(
+                Schema::string(lb(1, 2), LenUnit::Chars, az.clone(), None),
+                Schema::string(lb(3, 5), LenUnit::Bytes, az, None),
+            ),
+            Schema::empty()
+        );
+    }
+
+    #[test]
     fn schema_canonicalized_and_collection_hi1_cases() {
         let within = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
         let flt = Schema::try_float_interval(Some(0.0), Some(1.0)).expect("ok");
@@ -14146,8 +14788,7 @@ mod tests {
         let dur = Schema::try_interval(IntScalarKind::Duration, Some(0), Some(10)).expect("ok");
         let date = Schema::try_interval(IntScalarKind::Date, Some(0), Some(10)).expect("ok");
         let dt = Schema::try_interval(IntScalarKind::DateTime, Some(0), Some(10)).expect("ok");
-        let dec = Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(0), Some(100))
-            .expect("ok");
+        let dec = Schema::try_decimal_interval_scaled(2, Some(0), Some(100)).expect("ok");
         let flt = Schema::try_float_interval(Some(0.0), Some(1.0)).expect("ok");
         let str_s = Schema::string(lb(1, 5), LenUnit::Chars, CharSet::full(), None);
         let rx_s = Schema::regex("a");
@@ -14156,7 +14797,7 @@ mod tests {
         let coll_s = Schema::collection(lb(1, 3), None, false, false);
 
         // Disjoint `IntScalarKind` families collapse to `Empty`.
-        let int_kinds = [within.clone(), dur, date, dt, dec];
+        let int_kinds = [within.clone(), dur, date, dt];
         for (i, a) in int_kinds.iter().enumerate() {
             for (j, b) in int_kinds.iter().enumerate() {
                 if i != j {
@@ -14169,6 +14810,7 @@ mod tests {
         let disjoint_groups = [
             vec![within.clone()],
             vec![flt.clone()],
+            vec![dec],
             vec![str_s, rx_s.clone(), enum_s, canon_s],
             vec![coll_s.clone()],
         ];
@@ -14235,24 +14877,32 @@ mod tests {
                 "datetime(ticks/2e9s) in 2..=2s+500ns",
             ),
             (
-                Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(-5), Some(10))
-                    .expect("ok"),
+                Schema::try_decimal_interval_scaled(0, Some(-5), Some(10)).expect("ok"),
                 "decimal in -5..=10",
             ),
             (
-                Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(-5), Some(12_345))
-                    .expect("ok"),
+                Schema::try_decimal_interval_scaled(2, Some(-5), Some(12_345)).expect("ok"),
                 "decimal in -0.05..=123.45",
             ),
             (
-                Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(0), Some(25))
-                    .expect("ok"),
-                "decimal in 0.00..=0.25",
+                Schema::try_decimal_interval_scaled(2, Some(0), Some(25)).expect("ok"),
+                "decimal in 0..=0.25",
             ),
             (
-                Schema::try_interval(IntScalarKind::Decimal { scale: 3 }, Some(-1234), Some(5))
-                    .expect("ok"),
+                Schema::try_decimal_interval_scaled(3, Some(-1234), Some(5)).expect("ok"),
                 "decimal in -1.234..=0.005",
+            ),
+            (
+                Schema::try_decimal_interval(Some(DecimalBound::new(5, 1)), None).expect("ok"),
+                "decimal in 0.5..",
+            ),
+            (
+                Schema::try_decimal_interval(None, Some(DecimalBound::new(125, 2))).expect("ok"),
+                "decimal in ..=1.25",
+            ),
+            (
+                Schema::try_decimal_interval(None, None).expect("ok"),
+                "decimal in ..",
             ),
             (
                 Schema::try_float_interval(Some(-1.5), Some(2.5)).expect("ok"),
@@ -14343,10 +14993,7 @@ mod tests {
         assert_eq!(view_tag(&nested_u.view()), "union");
         assert_eq!(
             dec_res,
-            Ok(
-                Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(0), Some(100))
-                    .expect("ok")
-            )
+            Ok(Schema::try_decimal_interval_scaled(0, Some(0), Some(100)).expect("ok"))
         );
 
         assert!(WitnessSurrogateBridge::test('\u{D7FF}'));
@@ -14373,20 +15020,22 @@ mod tests {
 
     #[test]
     fn schema_intersect_cascading_rescan_and_idempotence() {
-        let digits = cs(vec![range('0', '9')]);
+        let greek_alpha = cs(vec![range('α', 'γ')]);
+        let greek_delta = cs(vec![range('δ', 'ζ')]);
         let letters = cs(vec![range('a', 'z')]);
         let empty_str = Schema::string(lb(0, 0), LenUnit::Chars, CharSet::full(), None);
 
         // Cascading collapse to Empty:
-        // (Str(Chars, 0..=10, digits) ∩ Str(Bytes, 1..=5, digits)) ∩ Str(Chars, 0..=10, letters)
+        // (Str(Chars, 0..=10, greek_alpha) ∩ Str(Bytes, 1..=5, greek_alpha))
+        //   ∩ Str(Chars, 0..=10, greek_delta)
         // fuses the two Chars branches into `empty_str` (0..=0), which must then
-        // re-scan against `Str(Bytes, 1..=5, digits)` and collapse to `Schema::empty()`.
-        let s_chars_digits = Schema::string(lb(0, 10), LenUnit::Chars, digits.clone(), None);
-        let s_bytes_digits = Schema::string(lb(1, 5), LenUnit::Bytes, digits, None);
-        let s_chars_letters = Schema::string(lb(0, 10), LenUnit::Chars, letters.clone(), None);
-        let ab = Schema::intersect(s_chars_digits, s_bytes_digits);
+        // re-scan against `Str(Bytes, 1..=5, greek_alpha)` and collapse to `Schema::empty()`.
+        let s_chars_alpha = Schema::string(lb(0, 10), LenUnit::Chars, greek_alpha.clone(), None);
+        let s_bytes_alpha = Schema::string(lb(1, 5), LenUnit::Bytes, greek_alpha, None);
+        let s_chars_delta = Schema::string(lb(0, 10), LenUnit::Chars, greek_delta, None);
+        let ab = Schema::intersect(s_chars_alpha, s_bytes_alpha);
         assert_eq!(view_tag(&ab.view()), "intersection");
-        let abc = Schema::intersect(ab, s_chars_letters);
+        let abc = Schema::intersect(ab, s_chars_delta);
         assert_eq!(abc, Schema::empty());
 
         // Cascading collapse to canonical `{""}`:
@@ -14398,8 +15047,7 @@ mod tests {
         assert_eq!(Schema::intersect(bc, empty_str.clone()), empty_str);
 
         // Executable idempotence checks across every canonical Schema variant.
-        let dec = Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(105), Some(251))
-            .expect("ok");
+        let dec = Schema::try_decimal_interval_scaled(2, Some(105), Some(251)).expect("ok");
         let flt = Schema::try_float_interval(Some(0.0), Some(1.5)).expect("ok");
         let str_with_first = Schema::string(
             lb(1, 8),
@@ -14438,11 +15086,8 @@ mod tests {
     fn branch_list_intersection_enforces_pairwise_incompatibility() {
         let int_a = Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("ok");
         let int_b = Schema::try_interval(IntScalarKind::Integer, Some(5), Some(15)).expect("ok");
-        let dec_min =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, Some(i128::MIN), None)
-                .expect("ok");
-        let dec_s2 =
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, None, Some(1)).expect("ok");
+        let dec_min = Schema::try_decimal_interval_scaled(0, Some(i128::MIN), None).expect("ok");
+        let dec_s2 = Schema::try_decimal_interval_scaled(2, None, Some(1)).expect("ok");
         let flt_a = Schema::try_float_interval(Some(0.0), Some(2.0)).expect("ok");
         let flt_b = Schema::try_float_interval(Some(1.0), Some(3.0)).expect("ok");
         let enum_a = Schema::try_enumerated(vec!["a".into(), "b".into()]).expect("ok");
@@ -14454,6 +15099,16 @@ mod tests {
         let str_chars_b = Schema::string(lb(2, 6), LenUnit::Chars, CharSet::full(), None);
         let str_bytes_a = Schema::string(lb(1, 5), LenUnit::Bytes, CharSet::full(), None);
         let str_bytes_b = Schema::string(lb(2, 6), LenUnit::Bytes, CharSet::full(), None);
+        let str_chars_1 = Schema::string(LenBound::exact(1), LenUnit::Chars, CharSet::full(), None);
+        let str_bytes_5 = Schema::string(LenBound::exact(5), LenUnit::Bytes, CharSet::full(), None);
+        let str_chars_ascii =
+            Schema::string(lb(1, 5), LenUnit::Chars, cs(vec![range('a', 'z')]), None);
+        let str_bytes_ascii =
+            Schema::string(lb(1, 5), LenUnit::Bytes, cs(vec![range('a', 'z')]), None);
+        let str_chars_alpha =
+            Schema::string(lb(0, 5), LenUnit::Chars, cs(vec![range('α', 'γ')]), None);
+        let str_bytes_delta =
+            Schema::string(lb(0, 5), LenUnit::Bytes, cs(vec![range('δ', 'ζ')]), None);
         let rx_a = Schema::regex("a");
         let rx_b = Schema::regex("b");
         let rx_c = Schema::regex("c");
@@ -14461,15 +15116,20 @@ mod tests {
         let u_ab = Schema::union(vec![rx_a.clone(), rx_b]);
         let u_cd = Schema::union(vec![rx_c, rx_d]);
 
-        // Rejected pairs (fusable or statically disjoint).
+        // Rejected pairs (fusable or statically disjoint, including ALL Decimal pairs
+        // and uninhabited / pure-ASCII / disjoint-alphabet cross-unit Str pairs).
         let rejected = [
             (int_a.clone(), int_b),
             (flt_a.clone(), flt_b),
+            (dec_s2.clone(), dec_min.clone()),
             (enum_a, enum_b),
             (coll_a, coll_b),
             (str_chars_a.clone(), str_chars_b),
             (str_bytes_a.clone(), str_bytes_b),
             (str_empty.clone(), str_bytes_a.clone()),
+            (str_chars_1.clone(), str_bytes_5.clone()),
+            (str_chars_ascii.clone(), str_bytes_ascii.clone()),
+            (str_chars_alpha, str_bytes_delta),
             (int_a.clone(), flt_a),
             (int_a, rx_a.clone()),
         ];
@@ -14480,11 +15140,9 @@ mod tests {
             );
         }
 
-        // Accepted incompatible pairs (unrepresentable half-open decimal overflow,
-        // opposite-unit Str hi>0, same-domain Str+Regex, combinator+leaf,
-        // combinator+combinator).
+        // Accepted incompatible pairs (non-ASCII inhabited opposite-unit Str hi>0,
+        // same-domain Str+Regex, combinator+leaf, combinator+combinator).
         let accepted = [
-            (dec_min, dec_s2),
             (str_chars_a.clone(), str_bytes_a.clone()),
             (str_chars_a, rx_a.clone()),
             (rx_a.clone(), u_ab.clone()),
@@ -14501,7 +15159,13 @@ mod tests {
 
         // Direct symmetry checks on `schemas_incompatible_exec` for branch
         // combinations whose reverse order is rejected earlier by canonical sort.
+        assert!(!schemas_incompatible_exec(&dec_min, &dec_s2));
         assert!(!schemas_incompatible_exec(&str_bytes_a, &str_empty));
+        assert!(!schemas_incompatible_exec(&str_bytes_5, &str_chars_1));
+        assert!(!schemas_incompatible_exec(
+            &str_bytes_ascii,
+            &str_chars_ascii
+        ));
         assert!(schemas_incompatible_exec(&u_ab, &rx_a));
     }
 }

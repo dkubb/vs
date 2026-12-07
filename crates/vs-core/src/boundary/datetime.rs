@@ -1149,7 +1149,9 @@ mod proptest_support {
                 true
             }
             SchemaView::Empty
-            | SchemaView::Interval(ScalarInterval::Int(_) | ScalarInterval::Float(_))
+            | SchemaView::Interval(
+                ScalarInterval::Int(_) | ScalarInterval::Float(_) | ScalarInterval::Decimal(_),
+            )
             | SchemaView::Str {
                 len: _,
                 unit: _,
@@ -1610,6 +1612,10 @@ mod tests {
                         .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, nanos))
                 }
                 SchemaProbe::Int { kind: _, value: _ }
+                | SchemaProbe::Decimal {
+                    mantissa: _,
+                    scale: _,
+                }
                 | SchemaProbe::Float(_)
                 | SchemaProbe::Str(_)
                 | SchemaProbe::Collection(_) => None,

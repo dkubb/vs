@@ -73,15 +73,6 @@ reason = "Equivalent min tie-break on Copy i128 values: when x == y, both branch
 
 [[mutant]]
 file = "crates/vs-core/src/algebra/schema.rs"
-function = "fuse_int_intervals"
-operator = "replace-relational-operator"
-original = "<"
-replacement = "<="
-status = "equivalent"
-reason = "Equivalent symmetric decimal-scale tie-break when s1 == s2: diff == 0 and swapping (a, b) yields identical max/min bounds."
-
-[[mutant]]
-file = "crates/vs-core/src/algebra/schema.rs"
 function = "union_pair"
 operator = "replace-integer-literal"
 original = "2"

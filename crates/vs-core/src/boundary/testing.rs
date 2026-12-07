@@ -23,19 +23,16 @@
 use crate::algebra::char_set::CharSet;
 use crate::algebra::len_bound::LenBound;
 use crate::algebra::schema::{
-    IntInterval, IntScalarKind, LenUnit, Morphism, ScalarInterval, Schema, SchemaRule, SchemaValue,
-    SchemaView,
+    IntScalarKind, LenUnit, Morphism, ScalarInterval, Schema, SchemaRule, SchemaValue, SchemaView,
 };
 use crate::boundary::proptest::ArbitraryRule;
 use crate::kernel::carrier::Refined;
 use crate::kernel::traits::{Rule, StableModel};
 use crate::primitive::float_bits::NonNanCanonicalF64;
 use crate::primitive::numeric::Numeric;
-use crate::primitive::pure_engines::ScaledDecimal;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cmp::Ordering;
 use core::fmt;
 use proptest::arbitrary::any;
 use proptest::strategy::Strategy;
@@ -54,10 +51,17 @@ const MATRIX_COLL_LEN_CAP: usize = 64;
 pub enum SchemaProbe {
     /// Integer-regime scalar tagged by its [`IntScalarKind`].
     Int {
-        /// Regime tag (`Integer`, `Duration`, `Date`, `DateTime`, `Decimal`).
+        /// Regime tag (`Integer`, `Duration`, `Date`, `DateTime`).
         kind: IntScalarKind,
         /// Raw scalar value in `kind`'s units.
         value: i128,
+    },
+    /// Fixed-point decimal scalar (`mantissa * 10^(-scale)`).
+    Decimal {
+        /// Signed unscaled decimal mantissa.
+        mantissa: i128,
+        /// Fractional scale (digits after the decimal point).
+        scale: u8,
     },
     /// Canonical non-NaN IEEE-754 `f64` value.
     Float(NonNanCanonicalF64),
@@ -88,14 +92,11 @@ impl SchemaProbe {
         }
     }
 
-    /// Construct an [`IntScalarKind::Decimal`] probe (`mantissa * 10^(-scale)`).
+    /// Construct a [`SchemaProbe::Decimal`] probe (`mantissa * 10^(-scale)`).
     #[inline]
     #[must_use]
     pub const fn decimal(mantissa: i128, scale: u8) -> Self {
-        Self::Int {
-            kind: IntScalarKind::Decimal { scale },
-            value: mantissa,
-        }
+        Self::Decimal { mantissa, scale }
     }
 }
 
@@ -107,21 +108,17 @@ fn is_morphism_fixed_point(morphism: Morphism, s: &str) -> bool {
     }
 }
 
-fn int_interval_denotes_decimal(iv: IntInterval, iv_scale: u8, value: i128, val_scale: u8) -> bool {
-    let sample = ScaledDecimal::new(value, u32::from(val_scale));
-    let lo_ok = iv.lo().is_none_or(|lo| {
-        !matches!(
-            sample.cmp_value(ScaledDecimal::new(lo, u32::from(iv_scale))),
-            Ordering::Less
-        )
-    });
-    let hi_ok = iv.hi().is_none_or(|hi| {
-        !matches!(
-            sample.cmp_value(ScaledDecimal::new(hi, u32::from(iv_scale))),
-            Ordering::Greater
-        )
-    });
-    lo_ok && hi_ok
+fn schema_denotes_interval(iv: ScalarInterval, probe: &SchemaProbe) -> bool {
+    match (iv, probe) {
+        (ScalarInterval::Int(iv), SchemaProbe::Int { kind, value }) => {
+            iv.kind() == *kind && iv.contains_raw(*value)
+        }
+        (ScalarInterval::Decimal(dv), SchemaProbe::Decimal { mantissa, scale }) => {
+            dv.contains_scaled(*mantissa, *scale)
+        }
+        (ScalarInterval::Float(fv), SchemaProbe::Float(value)) => fv.contains(*value),
+        _ => false,
+    }
 }
 
 /// Evaluate whether `schema` denotes `probe` at runtime, mirroring Layer 2's
@@ -137,22 +134,7 @@ fn int_interval_denotes_decimal(iv: IntInterval, iv_scale: u8, value: i128, val_
 pub fn schema_denotes(schema: &Schema, probe: &SchemaProbe) -> bool {
     match schema.view() {
         SchemaView::Empty | SchemaView::Regex(_) => false,
-        SchemaView::Interval(ScalarInterval::Int(iv)) => match probe {
-            SchemaProbe::Int { kind, value } => match (iv.kind(), *kind) {
-                (
-                    IntScalarKind::Decimal { scale: iv_scale },
-                    IntScalarKind::Decimal { scale: val_scale },
-                ) => int_interval_denotes_decimal(iv, iv_scale, *value, val_scale),
-                (a, b) => a == b && iv.contains_raw(*value),
-            },
-            SchemaProbe::Float(_) | SchemaProbe::Str(_) | SchemaProbe::Collection(_) => false,
-        },
-        SchemaView::Interval(ScalarInterval::Float(fv)) => match probe {
-            SchemaProbe::Float(value) => fv.contains(*value),
-            SchemaProbe::Int { kind: _, value: _ }
-            | SchemaProbe::Str(_)
-            | SchemaProbe::Collection(_) => false,
-        },
+        SchemaView::Interval(iv) => schema_denotes_interval(iv, probe),
         SchemaView::Str {
             len,
             unit,
@@ -169,12 +151,20 @@ pub fn schema_denotes(schema: &Schema, probe: &SchemaProbe) -> bool {
                     && first.is_none_or(|f| s.chars().next().is_none_or(|c| f.contains(c)))
             }
             SchemaProbe::Int { kind: _, value: _ }
+            | SchemaProbe::Decimal {
+                mantissa: _,
+                scale: _,
+            }
             | SchemaProbe::Float(_)
             | SchemaProbe::Collection(_) => false,
         },
         SchemaView::Enumerated(labels) => match probe {
             SchemaProbe::Str(s) => labels.contains(s),
             SchemaProbe::Int { kind: _, value: _ }
+            | SchemaProbe::Decimal {
+                mantissa: _,
+                scale: _,
+            }
             | SchemaProbe::Float(_)
             | SchemaProbe::Collection(_) => false,
         },
@@ -207,6 +197,10 @@ pub fn schema_denotes(schema: &Schema, probe: &SchemaProbe) -> bool {
                 true
             }
             SchemaProbe::Int { kind: _, value: _ }
+            | SchemaProbe::Decimal {
+                mantissa: _,
+                scale: _,
+            }
             | SchemaProbe::Float(_)
             | SchemaProbe::Str(_) => false,
         },
@@ -223,6 +217,10 @@ pub fn schema_denotes(schema: &Schema, probe: &SchemaProbe) -> bool {
                 is_morphism_fixed_point(morphism, s) && schema_denotes(inner, probe)
             }
             SchemaProbe::Int { kind: _, value: _ }
+            | SchemaProbe::Decimal {
+                mantissa: _,
+                scale: _,
+            }
             | SchemaProbe::Float(_)
             | SchemaProbe::Collection(_) => false,
         },
@@ -330,6 +328,20 @@ fn collect_scalar_probes(schema: &Schema, out: &mut Vec<SchemaProbe>) {
                 SchemaProbe::Float(NonNanCanonicalF64::try_new(0.0).expect("0.0 is finite")),
             );
         }
+        SchemaView::Interval(ScalarInterval::Decimal(dv)) => {
+            for bound in [dv.lo(), dv.hi()].into_iter().flatten() {
+                let m = bound.mantissa();
+                let s = bound.scale();
+                if let Some(below) = m.checked_sub(1) {
+                    push_unique_probe(out, SchemaProbe::decimal(below, s));
+                }
+                push_unique_probe(out, SchemaProbe::decimal(m, s));
+                if let Some(above) = m.checked_add(1) {
+                    push_unique_probe(out, SchemaProbe::decimal(above, s));
+                }
+            }
+            push_unique_probe(out, SchemaProbe::decimal(0, 0));
+        }
         SchemaView::Union(branches) | SchemaView::Intersection(branches) => {
             for branch in branches.as_slice() {
                 collect_scalar_probes(branch, out);
@@ -423,6 +435,10 @@ fn project_int_probe<T: Numeric>(probe: &SchemaProbe) -> Option<T> {
             value,
         } => T::from_i128(*value).ok(),
         SchemaProbe::Int { kind: _, value: _ }
+        | SchemaProbe::Decimal {
+            mantissa: _,
+            scale: _,
+        }
         | SchemaProbe::Float(_)
         | SchemaProbe::Str(_)
         | SchemaProbe::Collection(_) => None,

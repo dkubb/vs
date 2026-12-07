@@ -57,6 +57,10 @@ fn extract_datetime(probe: &SchemaProbe) -> Option<DateTime<Utc>> {
             DateTime::<Utc>::from_timestamp(secs, nanos)
         }
         SchemaProbe::Int { kind: _, value: _ }
+        | SchemaProbe::Decimal {
+            mantissa: _,
+            scale: _,
+        }
         | SchemaProbe::Float(_)
         | SchemaProbe::Str(_)
         | SchemaProbe::Collection(_) => None,

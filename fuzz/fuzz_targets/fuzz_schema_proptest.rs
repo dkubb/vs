@@ -11,10 +11,10 @@ use vs_core::primitive::float_bits::NonNanCanonicalF64;
 use vs_core::{
     AllItems, ArbitraryRule, CharRange, CharSet, DATETIME_MAX_SECS, DATETIME_MIN_SECS,
     DATETIME_TICKS_PER_SECOND, DECIMAL_MAX_MANTISSA, DECIMAL_MIN_MANTISSA, DURATION_MAX_NANOS,
-    DateAtLeast, DateTimeAtLeast, DecimalPositive, Distinct, DurationAtLeast, Finite, IdentityKey,
-    IntScalarKind, LenBound, LenItems, LenUnit, Morphism, NAIVE_DATE_MAX_DAYS, NAIVE_DATE_MIN_DAYS,
-    NonEmpty, Refined, Schema, SchemaProbe, SchemaView, SizeProfile, Sorted, Within, char_pred,
-    define_pattern, schema_denotes, strategy_from_char_set,
+    DateAtLeast, DateTimeAtLeast, DecimalBound, DecimalPositive, Distinct, DurationAtLeast, Finite,
+    IdentityKey, IntScalarKind, LenBound, LenItems, LenUnit, Morphism, NAIVE_DATE_MAX_DAYS,
+    NAIVE_DATE_MIN_DAYS, NonEmpty, Refined, Schema, SchemaProbe, SchemaView, SizeProfile, Sorted,
+    Within, char_pred, define_pattern, schema_denotes, strategy_from_char_set,
 };
 
 #[allow(dead_code, unused_imports, unused_variables, clippy::all)]
@@ -117,14 +117,55 @@ fn gen_size_profile(u: &mut Unstructured<'_>) -> Option<SizeProfile> {
 }
 
 fn gen_int_scalar_kind(u: &mut Unstructured<'_>) -> Option<IntScalarKind> {
-    match u.int_in_range(0u8..=4).ok()? {
+    match u.int_in_range(0u8..=3).ok()? {
         0 => Some(IntScalarKind::Integer),
         1 => Some(IntScalarKind::Duration),
         2 => Some(IntScalarKind::Date),
-        3 => Some(IntScalarKind::DateTime),
-        _ => Some(IntScalarKind::Decimal {
-            scale: u.int_in_range(0u8..=6).ok()?,
-        }),
+        _ => Some(IntScalarKind::DateTime),
+    }
+}
+
+fn gen_decimal_scale(u: &mut Unstructured<'_>, inhabited: bool) -> Option<u8> {
+    if inhabited {
+        u.int_in_range(0u8..=28).ok()
+    } else {
+        match u.int_in_range(0u8..=4).ok()? {
+            0 => u.int_in_range(0u8..=6).ok(),
+            1 => u.int_in_range(0u8..=28).ok(),
+            2 => u.choose(&[0, 1, 2, 10, 28, 29, 30, 38, 39, 100, 255]).ok().copied(),
+            _ => u.arbitrary::<u8>().ok(),
+        }
+    }
+}
+
+fn gen_decimal_bound(u: &mut Unstructured<'_>, inhabited: bool) -> Option<Option<DecimalBound>> {
+    if inhabited {
+        match u.int_in_range(0u8..=4).ok()? {
+            0 => Some(None),
+            1 => Some(Some(DecimalBound::new(
+                DECIMAL_MIN_MANTISSA,
+                gen_decimal_scale(u, true)?,
+            ))),
+            2 => Some(Some(DecimalBound::new(
+                DECIMAL_MAX_MANTISSA,
+                gen_decimal_scale(u, true)?,
+            ))),
+            3 => Some(Some(DecimalBound::new(
+                i128::from(u.int_in_range(-1000i16..=1000i16).ok()?),
+                gen_decimal_scale(u, true)?,
+            ))),
+            _ => Some(Some(DecimalBound::new(
+                u.int_in_range(DECIMAL_MIN_MANTISSA..=DECIMAL_MAX_MANTISSA)
+                    .ok()?,
+                gen_decimal_scale(u, true)?,
+            ))),
+        }
+    } else {
+        let Some(m) = gen_int_bound(u)? else {
+            return Some(None);
+        };
+        let scale = gen_decimal_scale(u, false)?;
+        Some(Some(DecimalBound::new(m, scale)))
     }
 }
 
@@ -153,7 +194,6 @@ fn gen_int_bound_for_kind(
             };
             return Some(Some(i128::from(secs) * DATETIME_TICKS_PER_SECOND));
         }
-        IntScalarKind::Decimal { .. } => (DECIMAL_MIN_MANTISSA, DECIMAL_MAX_MANTISSA),
     };
     match u.int_in_range(0u8..=4).ok()? {
         0 => Some(None),
@@ -226,7 +266,7 @@ fn gen_float_bound(u: &mut Unstructured<'_>) -> Option<Option<f64>> {
 }
 
 fn gen_schema(u: &mut Unstructured<'_>, depth: u8, small: bool) -> Option<Schema> {
-    let max_variant = if depth == 0 { 5u8 } else { 8u8 };
+    let max_variant = if depth == 0 { 6u8 } else { 9u8 };
     match u.int_in_range(0u8..=max_variant).ok()? {
         0 => Some(Schema::empty()),
         1 => {
@@ -240,6 +280,15 @@ fn gen_schema(u: &mut Unstructured<'_>, depth: u8, small: bool) -> Option<Schema
             Schema::try_interval(kind, lo, hi).ok()
         }
         2 => {
+            let a = gen_decimal_bound(u, small)?;
+            let b = gen_decimal_bound(u, small)?;
+            let (lo, hi) = match (a, b) {
+                (Some(x), Some(y)) if x > y => (Some(y), Some(x)),
+                other => other,
+            };
+            Schema::try_decimal_interval(lo, hi).ok()
+        }
+        3 => {
             let a = gen_float_bound(u)?;
             let b = gen_float_bound(u)?;
             let (lo, hi) = match (a, b) {
@@ -248,7 +297,7 @@ fn gen_schema(u: &mut Unstructured<'_>, depth: u8, small: bool) -> Option<Schema
             };
             Schema::try_float_interval(lo, hi).ok()
         }
-        3 => {
+        4 => {
             let len = gen_len_bound(u, small)?;
             let unit = if u.arbitrary::<bool>().ok()? {
                 LenUnit::Chars
@@ -263,7 +312,7 @@ fn gen_schema(u: &mut Unstructured<'_>, depth: u8, small: bool) -> Option<Schema
             };
             Some(Schema::string(len, unit, alphabet, first))
         }
-        4 => {
+        5 => {
             let count = usize::from(u.int_in_range(1u8..=5).ok()?);
             let mut labels = Vec::with_capacity(count);
             for _ in 0..count {
@@ -274,7 +323,7 @@ fn gen_schema(u: &mut Unstructured<'_>, depth: u8, small: bool) -> Option<Schema
             }
             Schema::try_enumerated(labels).ok()
         }
-        5 => {
+        6 => {
             let len = gen_len_bound(u, small)?;
             let element = if depth > 0 && u.arbitrary::<bool>().ok()? {
                 Some(gen_schema(u, depth - 1, small)?)
@@ -285,7 +334,7 @@ fn gen_schema(u: &mut Unstructured<'_>, depth: u8, small: bool) -> Option<Schema
             let unique = u.arbitrary::<bool>().ok()?;
             Some(Schema::collection(len, element, sorted, unique))
         }
-        6 => {
+        7 => {
             let morphism = match u.int_in_range(0u8..=2).ok()? {
                 0 => Morphism::Trim,
                 1 => Morphism::AsciiLowercase,
@@ -294,7 +343,7 @@ fn gen_schema(u: &mut Unstructured<'_>, depth: u8, small: bool) -> Option<Schema
             let inner = gen_schema(u, depth - 1, small)?;
             Some(Schema::canonicalized(morphism, inner))
         }
-        7 => {
+        8 => {
             let a = gen_schema(u, depth - 1, small)?;
             let b = gen_schema(u, depth - 1, small)?;
             Some(Schema::union_pair(a, b))
@@ -409,73 +458,6 @@ fn check_charset_laws(u: &mut Unstructured<'_>, seed: [u8; 32]) {
     }
 }
 
-fn has_unrepresentable_decimal_pair(schema: &Schema) -> bool {
-    match schema.view() {
-        SchemaView::Intersection(branches) => {
-            let mut dec_count = 0usize;
-            for branch in branches.as_slice() {
-                if matches!(
-                    branch.view(),
-                    SchemaView::Interval(vs_core::ScalarInterval::Int(iv))
-                        if matches!(iv.kind(), IntScalarKind::Decimal { .. })
-                ) {
-                    dec_count += 1;
-                }
-                if has_unrepresentable_decimal_pair(branch) {
-                    return true;
-                }
-            }
-            dec_count >= 2
-        }
-        SchemaView::Union(branches) => branches
-            .as_slice()
-            .iter()
-            .any(has_unrepresentable_decimal_pair),
-        SchemaView::Collection {
-            element: Some(el), ..
-        } => has_unrepresentable_decimal_pair(el),
-        SchemaView::Canonicalized { inner, .. } => has_unrepresentable_decimal_pair(inner),
-        _ => false,
-    }
-}
-
-fn collect_decimal_probes(schema: &Schema, probes: &mut Vec<SchemaProbe>) {
-    match schema.view() {
-        SchemaView::Interval(vs_core::ScalarInterval::Int(iv)) => {
-            if let IntScalarKind::Decimal { scale } = iv.kind() {
-                if let Some(lo) = iv.lo() {
-                    probes.push(SchemaProbe::decimal(lo, scale));
-                    if let Some(m) = lo.checked_sub(1) {
-                        probes.push(SchemaProbe::decimal(m, scale));
-                    }
-                    if let Some(p) = lo.checked_add(1) {
-                        probes.push(SchemaProbe::decimal(p, scale));
-                    }
-                }
-                if let Some(hi) = iv.hi() {
-                    probes.push(SchemaProbe::decimal(hi, scale));
-                    if let Some(m) = hi.checked_sub(1) {
-                        probes.push(SchemaProbe::decimal(m, scale));
-                    }
-                    if let Some(p) = hi.checked_add(1) {
-                        probes.push(SchemaProbe::decimal(p, scale));
-                    }
-                }
-            }
-        }
-        SchemaView::Intersection(branches) | SchemaView::Union(branches) => {
-            for b in branches.as_slice() {
-                collect_decimal_probes(b, probes);
-            }
-        }
-        SchemaView::Collection {
-            element: Some(el), ..
-        } => collect_decimal_probes(el, probes),
-        SchemaView::Canonicalized { inner, .. } => collect_decimal_probes(inner, probes),
-        _ => {}
-    }
-}
-
 fn check_schema_algebra(u: &mut Unstructured<'_>) {
     let Some(a) = gen_schema(u, 2, false) else {
         return;
@@ -514,35 +496,13 @@ fn check_schema_algebra(u: &mut Unstructured<'_>) {
         "Schema::union_pair not commutative:\n  a = {a:?}\n  b = {b:?}\n  a|b = {ab_u:?}\n  b|a = {ba_u:?}"
     );
 
-    // Associativity: exact structural equality everywhere except when BOTH sides contain
-    // a genuinely unrepresentable cross-scale `Decimal` `i128`-overflow intersection
-    // (where two redundant outer endpoints can differ syntactically while denoting the
-    // exact same mathematical interval, verified via `schema_denotes` over all probes).
+    // Strict structural associativity on ALL schemas (no exceptions).
     let lhs_i = Schema::intersect(ab_i, c.clone());
     let rhs_i = Schema::intersect(a.clone(), Schema::intersect(b.clone(), c.clone()));
-    if lhs_i != rhs_i {
-        assert!(
-            has_unrepresentable_decimal_pair(&lhs_i) && has_unrepresentable_decimal_pair(&rhs_i),
-            "Schema::intersect not associative:\n  a = {a:?}\n  b = {b:?}\n  c = {c:?}\n  (a&b)&c = {lhs_i:?}\n  a&(b&c) = {rhs_i:?}"
-        );
-        let mut probes = vec![
-            SchemaProbe::decimal(0, 0),
-            SchemaProbe::decimal(1, 0),
-            SchemaProbe::decimal(-1, 0),
-            SchemaProbe::decimal(i128::MIN, 0),
-            SchemaProbe::decimal(i128::MAX, 0),
-        ];
-        collect_decimal_probes(&a, &mut probes);
-        collect_decimal_probes(&b, &mut probes);
-        collect_decimal_probes(&c, &mut probes);
-        for probe in &probes {
-            assert_eq!(
-                schema_denotes(&lhs_i, probe),
-                schema_denotes(&rhs_i, probe),
-                "Schema::intersect denotational associativity mismatch on probe {probe:?}"
-            );
-        }
-    }
+    assert_eq!(
+        lhs_i, rhs_i,
+        "Schema::intersect not associative:\n  a = {a:?}\n  b = {b:?}\n  c = {c:?}\n  (a&b)&c = {lhs_i:?}\n  a&(b&c) = {rhs_i:?}"
+    );
 
     let lhs_u = Schema::union_pair(ab_u, c.clone());
     let rhs_u = Schema::union_pair(a.clone(), Schema::union_pair(b.clone(), c.clone()));

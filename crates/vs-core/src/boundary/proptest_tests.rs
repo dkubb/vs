@@ -1191,9 +1191,9 @@ fn direct_mixed_str_schema_first_char_hooks() {
         .len(),
         8
     );
-    let ac = CharSet::from_range(CharRange::try_new('a', 'c').expect("valid"));
-    let ab_only = CharSet::from_range(CharRange::try_new('a', 'b').expect("valid"));
-    let bc_only = CharSet::from_range(CharRange::try_new('b', 'c').expect("valid"));
+    let ac = CharSet::from_range(CharRange::try_new('α', 'γ').expect("valid"));
+    let ab_only = CharSet::from_range(CharRange::try_new('α', 'β').expect("valid"));
+    let bc_only = CharSet::from_range(CharRange::try_new('β', 'γ').expect("valid"));
     let both_first_overlap = Schema::intersect(
         Schema::string(
             LenBound::try_new(1, 4).expect("valid"),
@@ -1202,7 +1202,7 @@ fn direct_mixed_str_schema_first_char_hooks() {
             Some(ab_only),
         ),
         Schema::string(
-            LenBound::try_new(1, 4).expect("valid"),
+            LenBound::try_new(2, 8).expect("valid"),
             LenUnit::Bytes,
             ac,
             Some(bc_only),
@@ -1215,7 +1215,7 @@ fn direct_mixed_str_schema_first_char_hooks() {
             8,
         )
         .iter()
-        .all(|s| s.starts_with('b'))
+        .all(|s| s.starts_with('β'))
     );
     let zero_first = Schema::string(
         LenBound::try_new(0, 0).expect("valid"),
@@ -1269,19 +1269,19 @@ fn direct_mixed_str_schema_bytes_and_empty_intersections() {
         .all(String::is_empty)
     );
 
-    let ab = CharSet::from_range(CharRange::try_new('a', 'b').expect("valid"));
+    let ab = CharSet::from_range(CharRange::try_new('α', 'β').expect("valid"));
     let disjoint_first_empty = Schema::intersect(
         Schema::string(
             LenBound::try_new(0, 4).expect("valid"),
             LenUnit::Chars,
             ab.clone(),
-            Some(CharSet::single('a')),
+            Some(CharSet::single('α')),
         ),
         Schema::string(
-            LenBound::try_new(0, 4).expect("valid"),
+            LenBound::try_new(0, 8).expect("valid"),
             LenUnit::Bytes,
             ab,
-            Some(CharSet::single('b')),
+            Some(CharSet::single('β')),
         ),
     );
     assert!(
@@ -1451,9 +1451,8 @@ fn any_arities_three_through_eight_schema_hooks() {
 }
 
 #[test]
-#[should_panic(expected = "empty alphabet intersection")]
-fn mixed_str_intersection_disjoint_alphabet_panics() {
-    let schema = Schema::intersect(
+fn mixed_str_intersection_disjoint_alphabet_collapses_to_empty() {
+    let schema_bytes_nonzero = Schema::intersect(
         Schema::string(
             LenBound::try_new(0, 4).expect("valid"),
             LenUnit::Chars,
@@ -1467,16 +1466,13 @@ fn mixed_str_intersection_disjoint_alphabet_panics() {
             None,
         ),
     );
-    drop(strategy_from_str_schema::<String>(
-        &schema,
-        SizeProfile::FULL_BOUNDARY,
-    ));
-}
+    assert_eq!(schema_bytes_nonzero, Schema::empty());
+    assert!(
+        strategy_from_str_schema::<String>(&schema_bytes_nonzero, SizeProfile::FULL_BOUNDARY)
+            .is_none()
+    );
 
-#[test]
-#[should_panic(expected = "empty alphabet intersection")]
-fn mixed_str_intersection_disjoint_alphabet_nonzero_chars_panics() {
-    let schema = Schema::intersect(
+    let schema_chars_nonzero = Schema::intersect(
         Schema::string(
             LenBound::try_new(1, 4).expect("valid"),
             LenUnit::Chars,
@@ -1490,28 +1486,29 @@ fn mixed_str_intersection_disjoint_alphabet_nonzero_chars_panics() {
             None,
         ),
     );
-    drop(strategy_from_str_schema::<String>(
-        &schema,
-        SizeProfile::FULL_BOUNDARY,
-    ));
+    assert_eq!(schema_chars_nonzero, Schema::empty());
+    assert!(
+        strategy_from_str_schema::<String>(&schema_chars_nonzero, SizeProfile::FULL_BOUNDARY)
+            .is_none()
+    );
 }
 
 #[test]
 #[should_panic(expected = "empty first-char intersection")]
 fn mixed_str_intersection_disjoint_first_panics() {
-    let ab = CharSet::from_range(CharRange::try_new('a', 'b').expect("valid"));
+    let ab = CharSet::from_range(CharRange::try_new('α', 'β').expect("valid"));
     let schema = Schema::intersect(
         Schema::string(
             LenBound::try_new(0, 4).expect("valid"),
             LenUnit::Chars,
             ab.clone(),
-            Some(CharSet::single('a')),
+            Some(CharSet::single('α')),
         ),
         Schema::string(
-            LenBound::try_new(1, 4).expect("valid"),
+            LenBound::try_new(1, 8).expect("valid"),
             LenUnit::Bytes,
             ab,
-            Some(CharSet::single('b')),
+            Some(CharSet::single('β')),
         ),
     );
     drop(strategy_from_str_schema::<String>(
@@ -1523,19 +1520,19 @@ fn mixed_str_intersection_disjoint_first_panics() {
 #[test]
 #[should_panic(expected = "empty first-char intersection")]
 fn mixed_str_intersection_disjoint_first_nonzero_chars_panics() {
-    let ab = CharSet::from_range(CharRange::try_new('a', 'b').expect("valid"));
+    let ab = CharSet::from_range(CharRange::try_new('α', 'β').expect("valid"));
     let schema = Schema::intersect(
         Schema::string(
             LenBound::try_new(1, 4).expect("valid"),
             LenUnit::Chars,
             ab.clone(),
-            Some(CharSet::single('a')),
+            Some(CharSet::single('α')),
         ),
         Schema::string(
-            LenBound::try_new(0, 4).expect("valid"),
+            LenBound::try_new(0, 8).expect("valid"),
             LenUnit::Bytes,
             ab,
-            Some(CharSet::single('b')),
+            Some(CharSet::single('β')),
         ),
     );
     drop(strategy_from_str_schema::<String>(
@@ -1718,18 +1715,18 @@ fn schema_hints_and_non_degenerate_strategies() {
 #[test]
 #[should_panic(expected = "empty first-char intersection")]
 fn mixed_str_intersection_single_sided_disjoint_first_panics() {
-    let ab = CharSet::from_range(CharRange::try_new('a', 'b').expect("valid"));
+    let ab = CharSet::from_range(CharRange::try_new('α', 'β').expect("valid"));
     let schema = Schema::intersect(
         Schema::string(
             LenBound::try_new(1, 4).expect("valid"),
             LenUnit::Chars,
             ab,
-            Some(CharSet::single('b')),
+            Some(CharSet::single('β')),
         ),
         Schema::string(
-            LenBound::try_new(1, 4).expect("valid"),
+            LenBound::try_new(2, 8).expect("valid"),
             LenUnit::Bytes,
-            CharSet::single('a'),
+            CharSet::single('α'),
             None,
         ),
     );
@@ -2712,7 +2709,7 @@ fn width_reachability_and_decomposition_extreme_usize_bounds() {
 }
 
 #[test]
-#[should_panic(expected = "uninhabited LenBytes string schema")]
+#[should_panic(expected = "uninhabited And conjunction: empty schema intersection")]
 fn uninhabited_t03_chars_5_bytes_1_4_panics_loudly() {
     drop(any::<Refined<String, And<LenChars<5, 5>, LenBytes<1, 4>>>>());
 }
@@ -2738,7 +2735,7 @@ fn uninhabited_t03_direct_mixed_chars_0_bytes_1_4_panics_loudly() {
 }
 
 #[test]
-#[should_panic(expected = "uninhabited LenBytes string schema")]
+#[should_panic(expected = "uninhabited And conjunction: empty schema intersection")]
 fn uninhabited_t03_chars_1_2_bytes_10_12_panics_loudly() {
     drop(any::<Refined<String, And<LenChars<1, 2>, LenBytes<10, 12>>>>());
 }

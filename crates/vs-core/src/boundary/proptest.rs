@@ -383,7 +383,9 @@ fn collect_int_intervals(
             true
         }
         SchemaView::Empty
-        | SchemaView::Interval(ScalarInterval::Int(_) | ScalarInterval::Float(_))
+        | SchemaView::Interval(
+            ScalarInterval::Int(_) | ScalarInterval::Float(_) | ScalarInterval::Decimal(_),
+        )
         | SchemaView::Str {
             len: _,
             unit: _,
@@ -3313,13 +3315,9 @@ fn strategy_from_mixed_str_intersection(
     f2: Option<&CharSet>,
     profile: SizeProfile,
 ) -> BoxedStrategy<String> {
-    let Some(alphabet) = a1.intersection(a2) else {
-        assert!(
-            *c_len.lo() == 0 && *b_len.lo() == 0,
-            "uninhabited LenBytes string schema: empty alphabet intersection",
-        );
-        return Just(String::new()).boxed();
-    };
+    let alphabet = a1
+        .intersection(a2)
+        .expect("canonical cross-unit Str intersection has overlapping alphabets");
     let merged_first = match (f1, f2) {
         (None, None) => None,
         (Some(f), None) | (None, Some(f)) => f.intersection(&alphabet),

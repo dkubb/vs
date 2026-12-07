@@ -190,12 +190,12 @@ fn date_macro_proptest_and_schema_oracle_via_facade() {
                 .ok()
                 .and_then(NaiveDate::from_num_days_from_ce_opt),
             SchemaProbe::Int {
-                kind:
-                    IntScalarKind::Integer
-                    | IntScalarKind::Duration
-                    | IntScalarKind::DateTime
-                    | IntScalarKind::Decimal { scale: _ },
+                kind: IntScalarKind::Integer | IntScalarKind::Duration | IntScalarKind::DateTime,
                 value: _,
+            }
+            | SchemaProbe::Decimal {
+                mantissa: _,
+                scale: _,
             }
             | SchemaProbe::Float(_)
             | SchemaProbe::Str(_)

@@ -141,9 +141,7 @@ fn schema_denotes_covers_scalar_string_and_enum_views() {
 #[test]
 fn schema_denotes_covers_cross_scale_decimal_intervals() {
     let int_probe = SchemaProbe::int(5);
-    let dec_closed =
-        Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(0), Some(10_000))
-            .expect("valid");
+    let dec_closed = Schema::try_decimal_interval_scaled(2, Some(0), Some(10_000)).expect("valid");
     assert!(schema_denotes(&dec_closed, &SchemaProbe::decimal(5_050, 2)));
     assert!(schema_denotes(&dec_closed, &SchemaProbe::decimal(0, 0)));
     assert!(schema_denotes(&dec_closed, &SchemaProbe::decimal(100, 0)));
@@ -154,8 +152,7 @@ fn schema_denotes_covers_cross_scale_decimal_intervals() {
     ));
     assert!(!schema_denotes(&dec_closed, &int_probe));
 
-    let dec_lower_only =
-        Schema::try_interval(IntScalarKind::Decimal { scale: 28 }, Some(1), None).expect("valid");
+    let dec_lower_only = Schema::try_decimal_interval_scaled(28, Some(1), None).expect("valid");
     assert!(schema_denotes(&dec_lower_only, &SchemaProbe::decimal(1, 0)));
     assert!(schema_denotes(
         &dec_lower_only,
@@ -166,8 +163,7 @@ fn schema_denotes_covers_cross_scale_decimal_intervals() {
         &SchemaProbe::decimal(0, 2)
     ));
 
-    let dec_upper_only =
-        Schema::try_interval(IntScalarKind::Decimal { scale: 1 }, None, Some(25)).expect("valid");
+    let dec_upper_only = Schema::try_decimal_interval_scaled(1, None, Some(25)).expect("valid");
     assert!(schema_denotes(
         &dec_upper_only,
         &SchemaProbe::decimal(250, 2)
@@ -351,6 +347,10 @@ fn boundary_matrices_cover_collection_and_direct_probe_collectors() {
     );
     collect_scalar_probes(
         &Schema::try_float_interval(Some(f64::MIN), Some(f64::MAX)).expect("valid"),
+        &mut scalar_probes,
+    );
+    collect_scalar_probes(
+        &Schema::try_decimal_interval_scaled(0, Some(i128::MIN), Some(i128::MAX)).expect("valid"),
         &mut scalar_probes,
     );
     let two_regex_inter =

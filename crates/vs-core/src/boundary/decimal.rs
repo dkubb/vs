@@ -40,11 +40,11 @@
 //!   exist in this module; `DeserializeRule` and `ArbitraryRule` converge on
 //!   [`Refined::try_new`].
 
-use crate::algebra::schema::{IntScalarKind, Schema, SchemaRule, SchemaValue};
+use crate::algebra::schema::{Schema, SchemaRule, SchemaValue};
 #[cfg(verus_only)]
 use crate::algebra::schema::{
-    SpecIntInterval, SpecScalarInterval, SpecSchema, SpecSchemaValue, lemma_reduce_decimal_props,
-    spec_canon_int_interval, spec_pow10 as schema_pow10,
+    SpecDecimalInterval, SpecScalarInterval, SpecSchema, SpecSchemaValue,
+    lemma_reduce_decimal_bound_props, spec_pow10 as schema_pow10, spec_reduce_decimal_bound,
 };
 #[cfg(feature = "decimal-serde")]
 use crate::kernel::carrier::Refined;
@@ -453,27 +453,25 @@ impl PureFilter<Decimal> for DecimalPositive {
 
 impl SchemaRule<Decimal> for DecimalPositive {
     open spec fn spec_schema() -> SpecSchema {
-        let (ck, cl, ch) = spec_canon_int_interval(
-            IntScalarKind::Decimal { scale: DECIMAL_MAX_SCALE_U8 },
-            Some(1),
-            None,
-        );
-        SpecSchema::Interval(SpecScalarInterval::Int(SpecIntInterval { kind: ck, lo: cl, hi: ch }))
+        SpecSchema::Interval(
+            SpecScalarInterval::Decimal(
+                SpecDecimalInterval {
+                    lo: Some(spec_reduce_decimal_bound(1, DECIMAL_MAX_SCALE_U8)),
+                    hi: None,
+                },
+            ),
+        )
     }
 
     #[inline]
     fn schema() -> (s: Schema) {
         unwrap_proved_some(
-            Schema::try_interval(
-                IntScalarKind::Decimal { scale: DECIMAL_MAX_SCALE_U8 },
-                Some(1),
-                None,
-            ).ok(),
+            Schema::try_decimal_interval_scaled(DECIMAL_MAX_SCALE_U8, Some(1), None).ok(),
         )
     }
 
     proof fn lemma_schema_exact(v: (int, nat)) {
-        lemma_reduce_decimal_props(DECIMAL_MAX_SCALE_U8, Some(1), None);
+        lemma_reduce_decimal_bound_props(1, DECIMAL_MAX_SCALE_U8);
         lemma_pow10_agree(v.1);
         lemma_pow10_agree(DECIMAL_MAX_SCALE_U8 as nat);
         lemma_pow10_pos(v.1);
@@ -857,28 +855,27 @@ impl<const MIN_REPR: i128, const MAX_REPR: i128, const SCALE: u8> SchemaRule<
     Decimal,
 > for DecimalInRange<MIN_REPR, MAX_REPR, SCALE> {
     open spec fn spec_schema() -> SpecSchema {
-        let (ck, cl, ch) = spec_canon_int_interval(
-            IntScalarKind::Decimal { scale: SCALE },
-            Some(MIN_REPR as int),
-            Some(MAX_REPR as int),
-        );
-        SpecSchema::Interval(SpecScalarInterval::Int(SpecIntInterval { kind: ck, lo: cl, hi: ch }))
+        SpecSchema::Interval(
+            SpecScalarInterval::Decimal(
+                SpecDecimalInterval {
+                    lo: Some(spec_reduce_decimal_bound(MIN_REPR as int, SCALE)),
+                    hi: Some(spec_reduce_decimal_bound(MAX_REPR as int, SCALE)),
+                },
+            ),
+        )
     }
 
     #[inline]
     fn schema() -> (s: Schema) {
         force_gate::<DecimalInRangeGate<MIN_REPR, MAX_REPR, SCALE>>();
         unwrap_proved_some(
-            Schema::try_interval(
-                IntScalarKind::Decimal { scale: SCALE },
-                Some(MIN_REPR),
-                Some(MAX_REPR),
-            ).ok(),
+            Schema::try_decimal_interval_scaled(SCALE, Some(MIN_REPR), Some(MAX_REPR)).ok(),
         )
     }
 
     proof fn lemma_schema_exact(v: (int, nat)) {
-        lemma_reduce_decimal_props(SCALE, Some(MIN_REPR as int), Some(MAX_REPR as int));
+        lemma_reduce_decimal_bound_props(MIN_REPR as int, SCALE);
+        lemma_reduce_decimal_bound_props(MAX_REPR as int, SCALE);
         lemma_pow10_agree(SCALE as nat);
         lemma_pow10_agree(v.1);
     }
@@ -1022,30 +1019,87 @@ fn decimal_mantissa_range_strategy(
 }
 
 #[cfg(feature = "proptest")]
+fn ceil_bound_at_scale(
+    bound: Option<crate::algebra::schema::DecimalBound>,
+    target_scale: u8,
+) -> i128 {
+    let Some(b) = bound else {
+        return DECIMAL_MIN_MANTISSA;
+    };
+    let m = b.mantissa();
+    let s = b.scale();
+    let val = target_scale.checked_sub(s).map_or_else(
+        || {
+            let diff = s.wrapping_sub(target_scale);
+            if diff > 38 {
+                i128::from(m.is_positive())
+            } else {
+                let p = 10_i128.pow(u32::from(diff));
+                m.div_euclid(p)
+                    .wrapping_add(i128::from(m.rem_euclid(p) != 0))
+            }
+        },
+        |diff| {
+            // Callers pass `target_scale <= max(lo.scale, hi.scale)` for a valid
+            // `lo <= hi` interval; when `s < target_scale <= hi.scale` and `m >= 0`,
+            // `m * 10^(target_scale - s) <= hi.mantissa <= i128::MAX` cannot
+            // overflow, so `None` here is strictly negative below `DECIMAL_MIN_MANTISSA`.
+            m.checked_mul(10_i128.pow(u32::from(diff)))
+                .unwrap_or(DECIMAL_MIN_MANTISSA)
+        },
+    );
+    val.max(DECIMAL_MIN_MANTISSA)
+}
+
+#[cfg(feature = "proptest")]
+fn floor_bound_at_scale(
+    bound: Option<crate::algebra::schema::DecimalBound>,
+    target_scale: u8,
+) -> i128 {
+    let Some(b) = bound else {
+        return DECIMAL_MAX_MANTISSA;
+    };
+    let m = b.mantissa();
+    let s = b.scale();
+    let val = target_scale.checked_sub(s).map_or_else(
+        || {
+            let diff = s.wrapping_sub(target_scale);
+            if diff > 38 {
+                if m.is_negative() { -1 } else { 0 }
+            } else {
+                m.div_euclid(10_i128.pow(u32::from(diff)))
+            }
+        },
+        |diff| {
+            // Symmetrically, for `lo <= hi` and `s < target_scale <= lo.scale`,
+            // `m <= 0` cannot overflow, so `None` is strictly above `DECIMAL_MAX_MANTISSA`.
+            m.checked_mul(10_i128.pow(u32::from(diff)))
+                .unwrap_or(DECIMAL_MAX_MANTISSA)
+        },
+    );
+    val.min(DECIMAL_MAX_MANTISSA)
+}
+
+#[cfg(feature = "proptest")]
 fn strategy_from_fused_decimal_schema(
     schema: &Schema,
 ) -> Option<proptest::strategy::BoxedStrategy<Decimal>> {
-    use crate::algebra::schema::{ScalarInterval, SchemaView};
+    use crate::algebra::schema::{DecimalBound, ScalarInterval, SchemaView};
 
-    let SchemaView::Interval(ScalarInterval::Int(iv)) = schema.view() else {
+    let SchemaView::Interval(ScalarInterval::Decimal(iv)) = schema.view() else {
         return None;
     };
-    let IntScalarKind::Decimal { scale } = iv.kind() else {
-        return None;
-    };
-    if scale > DECIMAL_MAX_SCALE_U8 {
-        return None;
+    let lo_scale = iv.lo().map_or(0, DecimalBound::scale);
+    let hi_scale = iv.hi().map_or(0, DecimalBound::scale);
+    let start_scale = lo_scale.max(hi_scale).min(DECIMAL_MAX_SCALE_U8);
+    for scale in (0..=start_scale).rev() {
+        let lo = ceil_bound_at_scale(iv.lo(), scale);
+        let hi = floor_bound_at_scale(iv.hi(), scale);
+        if lo <= hi {
+            return Some(decimal_mantissa_range_strategy(lo, hi, u32::from(scale)));
+        }
     }
-    let lo = iv
-        .lo()
-        .map_or(DECIMAL_MIN_MANTISSA, |v| v.max(DECIMAL_MIN_MANTISSA));
-    let hi = iv
-        .hi()
-        .map_or(DECIMAL_MAX_MANTISSA, |v| v.min(DECIMAL_MAX_MANTISSA));
-    if lo > hi {
-        return None;
-    }
-    Some(decimal_mantissa_range_strategy(lo, hi, u32::from(scale)))
+    None
 }
 
 #[cfg(feature = "proptest")]
@@ -1407,8 +1461,7 @@ mod tests {
     fn schema_rule_reduces_scale_and_matches_admitted_set() {
         assert_eq!(
             <DecimalInRange<1, 9_999, 2> as SchemaRule<Decimal>>::schema(),
-            Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(1), Some(9_999))
-                .expect("valid interval"),
+            Schema::try_decimal_interval_scaled(2, Some(1), Some(9_999)).expect("valid interval"),
         );
         // Canonical scale reduction: `0.00..=100.00` == `0..=100`.
         assert_eq!(
@@ -1417,8 +1470,7 @@ mod tests {
         );
         assert_eq!(
             <DecimalPositive as SchemaRule<Decimal>>::schema(),
-            Schema::try_interval(IntScalarKind::Decimal { scale: 28 }, Some(1), None)
-                .expect("valid interval"),
+            Schema::try_decimal_interval_scaled(28, Some(1), None).expect("valid interval"),
         );
 
         assert_eq!(
@@ -1550,10 +1602,9 @@ mod tests {
         )]
         fn extract_decimal(probe: &SchemaProbe) -> Option<Decimal> {
             match *probe {
-                SchemaProbe::Int {
-                    kind: IntScalarKind::Decimal { scale },
-                    value,
-                } => Decimal::try_from_i128_with_scale(value, u32::from(scale)).ok(),
+                SchemaProbe::Decimal { mantissa, scale } => {
+                    Decimal::try_from_i128_with_scale(mantissa, u32::from(scale)).ok()
+                }
                 SchemaProbe::Int { kind: _, value: _ }
                 | SchemaProbe::Float(_)
                 | SchemaProbe::Str(_)
@@ -1590,39 +1641,103 @@ mod tests {
         #[test]
         fn strategy_from_fused_decimal_schema_covers_all_guards() {
             use super::super::strategy_from_fused_decimal_schema;
+            use crate::algebra::schema::DecimalBound;
 
             assert!(strategy_from_fused_decimal_schema(&Schema::empty()).is_none());
             let int_s =
                 Schema::try_interval(IntScalarKind::Integer, Some(0), Some(10)).expect("valid");
             assert!(strategy_from_fused_decimal_schema(&int_s).is_none());
 
-            let scale_over = Schema::try_interval(
-                IntScalarKind::Decimal {
-                    scale: DECIMAL_MAX_SCALE_U8 + 1,
-                },
-                Some(1),
-                Some(2),
-            )
-            .expect("valid schema with scale 29");
-            assert!(strategy_from_fused_decimal_schema(&scale_over).is_none());
+            // Tiny scale-29 band `[1e-29, 2e-29]` contains no `rust_decimal::Decimal`.
+            let scale_over_empty =
+                Schema::try_decimal_interval_scaled(DECIMAL_MAX_SCALE_U8 + 1, Some(1), Some(2))
+                    .expect("valid schema with scale 29");
+            assert!(strategy_from_fused_decimal_schema(&scale_over_empty).is_none());
 
-            let unbounded = Schema::try_interval(IntScalarKind::Decimal { scale: 0 }, None, None)
-                .expect("unbounded");
+            // Extreme scale > 66 (`diff > 38`) positive/negative rounding branches.
+            let tiny_pos_band =
+                Schema::try_decimal_interval_scaled(100, Some(1), Some(2)).expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&tiny_pos_band).is_none());
+            let tiny_neg_band =
+                Schema::try_decimal_interval_scaled(100, Some(-2), Some(-1)).expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&tiny_neg_band).is_none());
+
+            let unbounded = Schema::try_decimal_interval(None, None).expect("unbounded");
             assert!(strategy_from_fused_decimal_schema(&unbounded).is_some());
 
-            // Lower bound above DECIMAL_MAX_MANTISSA yields empty representable mantissa range.
-            let lo_above_max = Schema::try_interval(
-                IntScalarKind::Decimal { scale: 28 },
-                Some(DECIMAL_MAX_MANTISSA + 1),
-                None,
+            // Lower bound above Decimal::MAX (at scale 0) yields empty representable range.
+            let lo_above_max =
+                Schema::try_decimal_interval_scaled(0, Some(DECIMAL_MAX_MANTISSA + 1), None)
+                    .expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&lo_above_max).is_none());
+
+            // Upper bound below Decimal::MIN (at scale 0) yields empty representable range.
+            let hi_below_min =
+                Schema::try_decimal_interval_scaled(0, None, Some(DECIMAL_MIN_MANTISSA - 1))
+                    .expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&hi_below_min).is_none());
+
+            // Overflowing scale-up on low-scale negative lo / positive hi clamps cleanly
+            // when paired with a high-scale opposite endpoint (e.g. `[-i128::MAX, 1e-28]` and `[-1e-28, i128::MAX]`).
+            let neg_overflow_lo = Schema::try_decimal_interval(
+                Some(DecimalBound::new(i128::MIN, 0)),
+                Some(DecimalBound::new(1, 28)),
             )
             .expect("valid");
-            assert!(strategy_from_fused_decimal_schema(&lo_above_max).is_none());
+            assert!(strategy_from_fused_decimal_schema(&neg_overflow_lo).is_some());
+            let pos_overflow_hi = Schema::try_decimal_interval(
+                Some(DecimalBound::new(-1, 28)),
+                Some(DecimalBound::new(i128::MAX, 0)),
+            )
+            .expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&pos_overflow_hi).is_some());
+
+            // Scaling `lo` / `hi` above `DECIMAL_MAX_MANTISSA` / below `DECIMAL_MIN_MANTISSA`
+            // steps down to a smaller representable scale cleanly.
+            let pos_step_down = Schema::try_decimal_interval(
+                Some(DecimalBound::new(100_000_000_000_000_000_000, 0)),
+                Some(DecimalBound::new(
+                    1_000_000_000_000_000_000_000_000_000_001,
+                    10,
+                )),
+            )
+            .expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&pos_step_down).is_some());
+            let neg_step_down = Schema::try_decimal_interval(
+                Some(DecimalBound::new(
+                    -1_000_000_000_000_000_000_000_000_000_001,
+                    10,
+                )),
+                Some(DecimalBound::new(-100_000_000_000_000_000_000, 0)),
+            )
+            .expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&neg_step_down).is_some());
+
+            // Exact `diff == 38` boundary at `scale == 0` uses `10^38` division (not the
+            // `diff > 38` fast path): both `(10^38 + 1..=10^38 + 2)@s38` and its negation
+            // contain no representable `Decimal` at any scale `0..=28`.
+            let ten_38 = 10_i128.pow(38);
+            let pos_diff38_gap = Schema::try_decimal_interval(
+                Some(DecimalBound::new(ten_38 + 1, 38)),
+                Some(DecimalBound::new(ten_38 + 2, 38)),
+            )
+            .expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&pos_diff38_gap).is_none());
+            let neg_diff38_gap = Schema::try_decimal_interval(
+                Some(DecimalBound::new(-(ten_38 + 2), 38)),
+                Some(DecimalBound::new(-(ten_38 + 1), 38)),
+            )
+            .expect("valid");
+            assert!(strategy_from_fused_decimal_schema(&neg_diff38_gap).is_none());
+        }
+
+        #[test]
+        fn strategy_from_fused_decimal_schema_samples_singletons_and_delegates() {
+            use super::super::strategy_from_fused_decimal_schema;
 
             // Singleton fused interval (`lo == hi`) stays valid and emits the exact endpoint.
             let singleton =
-                Schema::try_interval(IntScalarKind::Decimal { scale: 2 }, Some(425), Some(425))
-                    .expect("singleton");
+                Schema::try_decimal_interval_scaled(2, Some(425), Some(425)).expect("singleton");
             let single_strat =
                 strategy_from_fused_decimal_schema(&singleton).expect("singleton strategy");
             let mut runner = TestRunner::deterministic();
@@ -1632,12 +1747,9 @@ mod tests {
             );
 
             // Upper bound above DECIMAL_MAX_MANTISSA clamps cleanly and emits valid Decimals.
-            let hi_clamped = Schema::try_interval(
-                IntScalarKind::Decimal { scale: 28 },
-                Some(1),
-                Some(DECIMAL_MAX_MANTISSA + 100),
-            )
-            .expect("valid");
+            let hi_clamped =
+                Schema::try_decimal_interval_scaled(28, Some(1), Some(DECIMAL_MAX_MANTISSA + 100))
+                    .expect("valid");
             let strat = strategy_from_fused_decimal_schema(&hi_clamped).expect("clamped strategy");
             for _ in 0..8 {
                 let sample = strat.new_tree(&mut runner).expect("tree").current();

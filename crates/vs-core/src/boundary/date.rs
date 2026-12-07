@@ -1095,7 +1095,9 @@ fn collect_date_intervals(schema: &Schema, out: &mut Vec<(i128, i128)>) -> bool 
             true
         }
         SchemaView::Empty
-        | SchemaView::Interval(ScalarInterval::Int(_) | ScalarInterval::Float(_))
+        | SchemaView::Interval(
+            ScalarInterval::Int(_) | ScalarInterval::Float(_) | ScalarInterval::Decimal(_),
+        )
         | SchemaView::Str {
             len: _,
             unit: _,
@@ -1535,12 +1537,12 @@ mod tests {
                     .ok()
                     .and_then(NaiveDate::from_num_days_from_ce_opt),
                 SchemaProbe::Int {
-                    kind:
-                        IntScalarKind::Integer
-                        | IntScalarKind::Duration
-                        | IntScalarKind::DateTime
-                        | IntScalarKind::Decimal { scale: _ },
+                    kind: IntScalarKind::Integer | IntScalarKind::Duration | IntScalarKind::DateTime,
                     value: _,
+                }
+                | SchemaProbe::Decimal {
+                    mantissa: _,
+                    scale: _,
                 }
                 | SchemaProbe::Float(_)
                 | SchemaProbe::Str(_)
