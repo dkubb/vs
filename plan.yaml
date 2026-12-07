@@ -1269,7 +1269,7 @@ tasks:
 - id: POL-04
   title: Ratchet zero Verus trigger notes in scripts/verify, wire NormalRelativePath serde, and sync docs (G2/G6/G7/DOG-05)
   description: Add zero automatically-chose-triggers ratchet to scripts/verify, wire NormalRelativePath DeserializeRule if needed, fix stale ARCHITECTURE.md:480 Opaque impl, document SizeProfile byte-vs-char behavior (G6), tighten DecimalInterval vs Schema::intersect associativity wording in docs/verification.md (G7), and sync all counts.
-  status: pending
+  status: active
   assignee: https://github.com/dkubb
   depends_on:
   - POL-01
