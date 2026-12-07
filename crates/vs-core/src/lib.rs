@@ -481,11 +481,11 @@ pub use primitive::{
     ItemPredicate, KeyFn, LenBytes, LenChars, LenEntries, LenGate, LenItems, LenItemsGate,
     LessThan, MapError, MapKeyLift, MapLenLift, MapValLift, NANOS_PER_SEC, Negative, NetError,
     NetErrorModel, NonControl, NonEmpty, NonEmptyCollection, NonEmptyMinGate, NonEmptyVec,
-    NonLoopback, NonMulticast, NonUnspecified, NonZero, NoneOf, NotEqualTo, Numeric, NumericError,
-    OwnedStrCarrier, PathError, PathErrorModel, Positive, PrintableLine, PrintableMultiline,
-    PushError, RejectsTrimWhitespace, RelativePath, Sorted, StableUnderElementMap, StrCarrier,
-    StringError, UniqueByKey, VerifiedBTreeKey, Within, checked_duration_from_nanos,
-    nanos_to_secs_subsec, str_cmp, verify_table,
+    NonLoopback, NonMulticast, NonUnspecified, NonZero, NoneOf, NormalRelativePath, NotEqualTo,
+    Numeric, NumericError, OwnedStrCarrier, PathError, PathErrorModel, Positive, PrintableLine,
+    PrintableMultiline, PushError, RejectsTrimWhitespace, RelativePath, Sorted,
+    StableUnderElementMap, StrCarrier, StringError, UniqueByKey, VerifiedBTreeKey, Within,
+    checked_duration_from_nanos, nanos_to_secs_subsec, str_cmp, verify_table,
 };
 #[cfg(feature = "hex")]
 pub use primitive::{

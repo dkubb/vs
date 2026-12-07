@@ -44,7 +44,7 @@ pub use numeric::{
     AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Negative, NonZero, Not, NotEqualTo, Numeric,
     NumericError, Positive, Within, Xor,
 };
-pub use path::{PathError, PathErrorModel, RelativePath};
+pub use path::{NormalRelativePath, PathError, PathErrorModel, RelativePath};
 pub use string::{
     Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic, AsciiLowercase,
     AsciiUppercase, BoundedLine, BoundedText, CharCodeGate, CharEither, CharExcept, CharLiteral,

@@ -1,8 +1,8 @@
 //! Layer 1 portable sandbox-relative path validation (`ARC-L1-04`, `ARC-MIG-01`,
-//! `VS-PRIM-05`, `VS-VERUS-02`, `VS-VERUS-04`).
+//! `VS-PRIM-05`, `VS-VERUS-02`, `VS-VERUS-04`, `DOG-06`).
 //!
-//! [`RelativePath`] is a pure filter preserving the exact shipped check
-//! precedence:
+//! [`RelativePath`] and [`NormalRelativePath`] are pure filters sharing the
+//! exact shipped check precedence:
 //!
 //! 1. **Empty rejection**: `""` -> [`PathError::Empty`].
 //! 2. **Left-to-right character scan** with exact UTF-8 byte offsets:
@@ -15,15 +15,22 @@
 //! 4. **Left-to-right `/` segment scan**:
 //!    - empty segment (`//` or trailing `/`) -> [`PathError::EmptySegment`].
 //!    - parent traversal (`..`) -> [`PathError::ParentTraversal`].
-//!    - `.` segments and dot-prefixed segments (e.g. `.git`) are admitted
-//!      verbatim.
+//!    - current-dir (`.`): admitted verbatim by [`RelativePath`], rejected as
+//!      [`PathError::CurrentDir`] by [`NormalRelativePath`].
+//!    - dot-prefixed normal segments (e.g. `.git`, `..foo`) are admitted
+//!      verbatim by both rules.
 //!
 //! Because step 2 runs strictly before step 3, a mixed-failure input such as
 //! `"/a\\b"` deterministically returns `PathError::Backslash { offset: 2 }`.
+//!
+//! [`NormalRelativePath`] strictly narrows [`RelativePath`] and implements
+//! [`crate::kernel::laws::Implies`] into [`RelativePath`] across `String`,
+//! `&str`, and `Cow<'_, str>` with a pure Verus proof and zero TCB.
 
-use crate::kernel::laws::{PureFilter, unwrap_proved_some};
-use crate::kernel::sealed::PureSealed;
+use crate::kernel::laws::{Implies, PureFilter, unwrap_proved_some};
+use crate::kernel::sealed::{EdgeSealed, PureSealed};
 use crate::kernel::traits::{Model, Rule, SpecRule, StableModel, VerifiedClone, VerifiedEq};
+use crate::trusted_std::AlwaysValidGate;
 use alloc::borrow::Cow;
 use alloc::string::String;
 use core::error::Error;
@@ -48,6 +55,11 @@ pub enum PathErrorModel {
     Empty,
     /// Path is absolute (leading `/` or Windows drive prefix `X:`).
     Absolute,
+    /// Segment at 0-based `index` equals `.` (current directory).
+    CurrentDir {
+        /// 0-based segment index after splitting on `/`.
+        index: nat,
+    },
     /// Segment at 0-based `index` equals `..`.
     ParentTraversal {
         /// 0-based segment index after splitting on `/`.
@@ -80,6 +92,12 @@ pub enum PathError {
     /// prefix (`C:`). A UNC `\\` prefix is rejected earlier as
     /// [`PathError::Backslash`].
     Absolute,
+    /// A segment equal to `.` (current directory) is forbidden by
+    /// [`NormalRelativePath`].
+    CurrentDir {
+        /// 0-based position of the `.` segment after splitting on `/`.
+        index: usize,
+    },
     /// A segment equal to `..` (parent traversal) is forbidden.
     ParentTraversal {
         /// 0-based position of the `..` segment after splitting on `/`.
@@ -109,6 +127,7 @@ impl Model for PathError {
         match *self {
             Self::Empty => PathErrorModel::Empty,
             Self::Absolute => PathErrorModel::Absolute,
+            Self::CurrentDir { index } => PathErrorModel::CurrentDir { index: index as nat },
             Self::ParentTraversal { index } => PathErrorModel::ParentTraversal {
                 index: index as nat,
             },
@@ -139,13 +158,15 @@ impl VerifiedEq for PathError {
     fn verified_eq(&self, other: &Self) -> (eq: bool) {
         match (self, other) {
             (Self::Empty, Self::Empty) | (Self::Absolute, Self::Absolute) => true,
-            (Self::ParentTraversal { index: a }, Self::ParentTraversal { index: b })
+            (Self::CurrentDir { index: a }, Self::CurrentDir { index: b })
+            | (Self::ParentTraversal { index: a }, Self::ParentTraversal { index: b })
             | (Self::EmptySegment { index: a }, Self::EmptySegment { index: b })
             | (Self::ControlChar { offset: a }, Self::ControlChar { offset: b })
             | (Self::Backslash { offset: a }, Self::Backslash { offset: b }) => *a == *b,
             (
                 Self::Empty
                 | Self::Absolute
+                | Self::CurrentDir { .. }
                 | Self::ParentTraversal { .. }
                 | Self::EmptySegment { .. }
                 | Self::ControlChar { .. }
@@ -217,40 +238,90 @@ pub open spec fn spec_seg_step(state: PathSegState, c: char) -> PathSegState {
 }
 
 /// Stage 4 specification: left-to-right `/` segment scan rejecting empty
-/// segments and `..` segments while admitting `.` and all other segments.
-pub open spec fn spec_scan_segments_from(
+/// segments and `..` segments, and rejecting `.` segments iff
+/// `reject_current_dir` is `true`.
+pub open spec fn spec_scan_segments_mode_from(
     chars: Seq<char>,
     idx: int,
     seg_idx: nat,
     state: PathSegState,
+    reject_current_dir: bool,
 ) -> Option<PathErrorModel>
     decreases chars.len() - idx,
 {
     if idx < 0 || idx >= chars.len() {
         match state {
             PathSegState::Empty => Some(PathErrorModel::EmptySegment { index: seg_idx }),
+            PathSegState::OneDot => if reject_current_dir {
+                Some(PathErrorModel::CurrentDir { index: seg_idx })
+            } else {
+                None
+            },
             PathSegState::TwoDots => Some(PathErrorModel::ParentTraversal { index: seg_idx }),
-            PathSegState::OneDot | PathSegState::Other => None,
+            PathSegState::Other => None,
         }
     } else if chars[idx] == '/' {
         match state {
             PathSegState::Empty => Some(PathErrorModel::EmptySegment { index: seg_idx }),
+            PathSegState::OneDot => if reject_current_dir {
+                Some(PathErrorModel::CurrentDir { index: seg_idx })
+            } else {
+                spec_scan_segments_mode_from(
+                    chars,
+                    idx + 1,
+                    seg_idx + 1,
+                    PathSegState::Empty,
+                    reject_current_dir,
+                )
+            },
             PathSegState::TwoDots => Some(PathErrorModel::ParentTraversal { index: seg_idx }),
-            PathSegState::OneDot | PathSegState::Other => spec_scan_segments_from(
+            PathSegState::Other => spec_scan_segments_mode_from(
                 chars,
                 idx + 1,
                 seg_idx + 1,
                 PathSegState::Empty,
+                reject_current_dir,
             ),
         }
     } else {
-        spec_scan_segments_from(chars, idx + 1, seg_idx, spec_seg_step(state, chars[idx]))
+        spec_scan_segments_mode_from(
+            chars,
+            idx + 1,
+            seg_idx,
+            spec_seg_step(state, chars[idx]),
+            reject_current_dir,
+        )
     }
 }
 
-/// Complete deterministic 4-stage specification of [`RelativePath`]:
-/// `None` iff admissible, `Some(err)` with the exact first rejection otherwise.
-pub open spec fn spec_relative_path_check(chars: Seq<char>) -> Option<PathErrorModel> {
+/// Stage 4 specification for [`RelativePath`]: left-to-right `/` segment scan
+/// rejecting empty segments and `..` segments while admitting `.` and all
+/// other segments.
+pub open spec fn spec_scan_segments_from(
+    chars: Seq<char>,
+    idx: int,
+    seg_idx: nat,
+    state: PathSegState,
+) -> Option<PathErrorModel> {
+    spec_scan_segments_mode_from(chars, idx, seg_idx, state, false)
+}
+
+/// Stage 4 specification for [`NormalRelativePath`]: left-to-right `/` segment
+/// scan rejecting empty segments, `.` segments, and `..` segments.
+pub open spec fn spec_scan_normal_segments_from(
+    chars: Seq<char>,
+    idx: int,
+    seg_idx: nat,
+    state: PathSegState,
+) -> Option<PathErrorModel> {
+    spec_scan_segments_mode_from(chars, idx, seg_idx, state, true)
+}
+
+/// Complete deterministic 4-stage specification parameterized by whether `.`
+/// segments are rejected (`reject_current_dir`).
+pub open spec fn spec_path_check(chars: Seq<char>, reject_current_dir: bool) -> Option<
+    PathErrorModel,
+> {
     if chars.len() == 0 {
         Some(PathErrorModel::Empty)
     } else {
@@ -259,10 +330,16 @@ pub open spec fn spec_relative_path_check(chars: Seq<char>) -> Option<PathErrorM
             None => if spec_is_absolute_path(chars) {
                 Some(PathErrorModel::Absolute)
             } else {
-                spec_scan_segments_from(chars, 0, 0, PathSegState::Empty)
+                spec_scan_segments_mode_from(chars, 0, 0, PathSegState::Empty, reject_current_dir)
             },
         }
     }
+}
+
+/// Complete deterministic 4-stage specification of [`RelativePath`]:
+/// `None` iff admissible, `Some(err)` with the exact first rejection otherwise.
+pub open spec fn spec_relative_path_check(chars: Seq<char>) -> Option<PathErrorModel> {
+    spec_path_check(chars, false)
 }
 
 /// Admissibility predicate for [`RelativePath`].
@@ -276,6 +353,66 @@ pub open spec fn spec_relative_path_error(chars: Seq<char>) -> PathErrorModel {
         Some(err) => err,
         None => PathErrorModel::Empty,
     }
+}
+
+/// Complete deterministic 4-stage specification of [`NormalRelativePath`]:
+/// `None` iff admissible, `Some(err)` with the exact first rejection otherwise.
+pub open spec fn spec_normal_relative_path_check(chars: Seq<char>) -> Option<PathErrorModel> {
+    spec_path_check(chars, true)
+}
+
+/// Admissibility predicate for [`NormalRelativePath`].
+pub open spec fn spec_normal_relative_path_admits(chars: Seq<char>) -> bool {
+    spec_normal_relative_path_check(chars).is_none()
+}
+
+/// Deterministic error projection for [`NormalRelativePath`].
+pub open spec fn spec_normal_relative_path_error(chars: Seq<char>) -> PathErrorModel {
+    match spec_normal_relative_path_check(chars) {
+        Some(err) => err,
+        None => PathErrorModel::Empty,
+    }
+}
+
+proof fn lemma_normal_segments_implies_relative_segments(
+    chars: Seq<char>,
+    idx: int,
+    seg_idx: nat,
+    state: PathSegState,
+)
+    requires
+        spec_scan_segments_mode_from(chars, idx, seg_idx, state, true).is_none(),
+    ensures
+        spec_scan_segments_mode_from(chars, idx, seg_idx, state, false).is_none(),
+    decreases chars.len() - idx,
+{
+    if 0 <= idx < chars.len() {
+        if chars[idx] == '/' {
+            lemma_normal_segments_implies_relative_segments(
+                chars,
+                idx + 1,
+                seg_idx + 1,
+                PathSegState::Empty,
+            );
+        } else {
+            lemma_normal_segments_implies_relative_segments(
+                chars,
+                idx + 1,
+                seg_idx,
+                spec_seg_step(state, chars[idx]),
+            );
+        }
+    }
+}
+
+/// Every admitted [`NormalRelativePath`] is also an admitted [`RelativePath`].
+pub proof fn lemma_normal_relative_path_implies_relative(chars: Seq<char>)
+    requires
+        spec_normal_relative_path_admits(chars),
+    ensures
+        spec_relative_path_admits(chars),
+{
+    lemma_normal_segments_implies_relative_segments(chars, 0, 0, PathSegState::Empty);
 }
 
 // ─── Structural theorems & mixed-failure proof witness ───────────────────────
@@ -461,12 +598,24 @@ fn check_absolute(s: &str) -> (res: Result<(), PathError>)
     }
 }
 
-fn scan_segments(s: &str) -> (res: Result<(), PathError>)
+fn scan_segments(s: &str, reject_current_dir: bool) -> (res: Result<(), PathError>)
     ensures
-        res.is_ok() <==> spec_scan_segments_from(s@, 0, 0, PathSegState::Empty).is_none(),
+        res.is_ok() <==> spec_scan_segments_mode_from(
+            s@,
+            0,
+            0,
+            PathSegState::Empty,
+            reject_current_dir,
+        ).is_none(),
         match res {
             Ok(()) => true,
-            Err(e) => spec_scan_segments_from(s@, 0, 0, PathSegState::Empty) == Some(e.model()),
+            Err(e) => spec_scan_segments_mode_from(
+                s@,
+                0,
+                0,
+                PathSegState::Empty,
+                reject_current_dir,
+            ) == Some(e.model()),
         },
 {
     let bytes = s.as_bytes();
@@ -486,11 +635,13 @@ fn scan_segments(s: &str) -> (res: Result<(), PathError>)
             byte_pos == encode_utf8(s@.subrange(0, char_idx)).len(),
             byte_pos <= _byte_len as int,
             seg_idx as int <= byte_pos,
-            spec_scan_segments_from(s@, 0, 0, PathSegState::Empty) == spec_scan_segments_from(
+            spec_scan_segments_mode_from(s@, 0, 0, PathSegState::Empty, reject_current_dir)
+                == spec_scan_segments_mode_from(
                 s@,
                 char_idx,
                 seg_idx as nat,
                 state,
+                reject_current_dir,
             ),
         decreases s@.len() - char_idx,
     {
@@ -514,6 +665,9 @@ fn scan_segments(s: &str) -> (res: Result<(), PathError>)
                 match state {
                     PathSegState::Empty => {
                         return Err(PathError::EmptySegment { index: seg_idx });
+                    },
+                    PathSegState::OneDot if reject_current_dir => {
+                        return Err(PathError::CurrentDir { index: seg_idx });
                     },
                     PathSegState::TwoDots => {
                         return Err(PathError::ParentTraversal { index: seg_idx });
@@ -540,6 +694,9 @@ fn scan_segments(s: &str) -> (res: Result<(), PathError>)
         } else {
             return match state {
                 PathSegState::Empty => Err(PathError::EmptySegment { index: seg_idx }),
+                PathSegState::OneDot if reject_current_dir => Err(
+                    PathError::CurrentDir { index: seg_idx },
+                ),
                 PathSegState::TwoDots => Err(PathError::ParentTraversal { index: seg_idx }),
                 PathSegState::OneDot | PathSegState::Other => Ok(()),
             };
@@ -547,13 +704,14 @@ fn scan_segments(s: &str) -> (res: Result<(), PathError>)
     }
 }
 
-/// Validate a string slice against the exact 4-stage [`RelativePath`] contract.
-fn check_relative_path_str(s: &str) -> (res: Result<(), PathError>)
+/// Validate a string slice against the exact 4-stage path contract, rejecting
+/// `.` segments iff `reject_current_dir` is `true`.
+fn check_path_str(s: &str, reject_current_dir: bool) -> (res: Result<(), PathError>)
     ensures
-        res.is_ok() <==> spec_relative_path_admits(s@),
+        res.is_ok() <==> spec_path_check(s@, reject_current_dir).is_none(),
         match res {
             Ok(()) => true,
-            Err(e) => e.model() == spec_relative_path_error(s@),
+            Err(e) => spec_path_check(s@, reject_current_dir) == Some(e.model()),
         },
 {
     if s.is_empty() {
@@ -563,7 +721,7 @@ fn check_relative_path_str(s: &str) -> (res: Result<(), PathError>)
             Err(err) => Err(err),
             Ok(()) => match check_absolute(s) {
                 Err(err) => Err(err),
-                Ok(()) => scan_segments(s),
+                Ok(()) => scan_segments(s, reject_current_dir),
             },
         }
     }
@@ -634,7 +792,7 @@ impl SpecRule<String> for RelativePath {
 impl Rule<String> for RelativePath {
     #[inline]
     fn refine(raw: String) -> (res: Result<String, PathError>) {
-        match check_relative_path_str(raw.as_str()) {
+        match check_path_str(raw.as_str(), false) {
             Ok(()) => Ok(raw),
             Err(err) => Err(err),
         }
@@ -690,7 +848,7 @@ impl SpecRule<&str> for RelativePath {
 impl Rule<&str> for RelativePath {
     #[inline]
     fn refine(raw: &str) -> (res: Result<&str, PathError>) {
-        match check_relative_path_str(raw) {
+        match check_path_str(raw, false) {
             Ok(()) => Ok(raw),
             Err(err) => Err(err),
         }
@@ -747,8 +905,8 @@ impl Rule<Cow<'_, str>> for RelativePath {
     #[inline]
     fn refine(value: Cow<'_, str>) -> (res: Result<Cow<'_, str>, PathError>) {
         let check = match &value {
-            Cow::Borrowed(s) => check_relative_path_str(s),
-            Cow::Owned(s) => check_relative_path_str(s.as_str()),
+            Cow::Borrowed(borrowed) => check_path_str(borrowed, false),
+            Cow::Owned(owned) => check_path_str(owned.as_str(), false),
         };
         match check {
             Ok(()) => Ok(value),
@@ -766,6 +924,289 @@ impl PureFilter<Cow<'_, str>> for RelativePath {
     }
 }
 
+// ─── NormalRelativePath rule ─────────────────────────────────────────────────
+/// String is a portable forward-slash-segmented normal relative path with no
+/// `.` segments, no `..` segments, no empty segments, no backslashes, and no
+/// control characters (`DOG-06`).
+///
+/// Strictly narrower than [`RelativePath`]: every `/`-delimited segment is a
+/// pure normal component (dot-prefixed filenames such as `.gitignore` and
+/// `..foo` are admitted; only exact `.` and `..` segments are rejected).
+///
+/// Supports `String`, `&str`, and `Cow<'_, str>` with zero `'static` bound
+/// and weakens losslessly to [`RelativePath`] via [`Implies`].
+///
+/// # Examples
+///
+/// ```
+/// use vs_core::{NormalRelativePath, PathError, Refined, RelativePath};
+///
+/// let ok: Refined<String, NormalRelativePath> = Refined::try_new("src/lib.rs".to_string()).unwrap();
+/// assert_eq!(ok.as_inner(), "src/lib.rs");
+///
+/// // Weakens zero-cost into `RelativePath`.
+/// let rel: Refined<String, RelativePath> = ok.weaken();
+/// assert_eq!(rel.as_inner(), "src/lib.rs");
+///
+/// // Dot-prefixed filenames are admitted; exact `.` segments are rejected.
+/// assert!(Refined::<&str, NormalRelativePath>::try_new(".gitignore").is_ok());
+/// assert_eq!(
+///     Refined::<&str, NormalRelativePath>::try_new("./src/lib.rs"),
+///     Err(PathError::CurrentDir { index: 0 }),
+/// );
+/// ```
+pub struct NormalRelativePath;
+
+impl SpecRule<String> for NormalRelativePath {
+    type Error = PathError;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn is_pure_filter() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: Seq<char>) -> bool {
+        spec_normal_relative_path_admits(raw)
+    }
+
+    open spec fn spec_canon(raw: Seq<char>) -> Seq<char> {
+        raw
+    }
+
+    open spec fn spec_carried(val: Seq<char>) -> bool {
+        spec_normal_relative_path_admits(val)
+    }
+
+    open spec fn spec_error(raw: Seq<char>) -> PathErrorModel {
+        spec_normal_relative_path_error(raw)
+    }
+
+    proof fn lemma_canon_carried(raw: Seq<char>) {
+    }
+
+    proof fn lemma_carried_admits(val: Seq<char>) {
+    }
+
+    proof fn lemma_carried_idempotent(val: Seq<char>) {
+    }
+}
+
+impl Rule<String> for NormalRelativePath {
+    #[inline]
+    fn refine(raw: String) -> (res: Result<String, PathError>) {
+        match check_path_str(raw.as_str(), true) {
+            Ok(()) => Ok(raw),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl PureSealed<String> for NormalRelativePath {
+
+}
+
+impl PureFilter<String> for NormalRelativePath {
+    proof fn lemma_pure_filter(x: Seq<char>) {
+    }
+}
+
+impl EdgeSealed<String, RelativePath> for NormalRelativePath {
+
+}
+
+impl Implies<String, RelativePath> for NormalRelativePath {
+    type EdgeGate = AlwaysValidGate;
+
+    open spec fn edge_valid() -> bool {
+        true
+    }
+
+    proof fn lemma_gate_implies_edge() {
+    }
+
+    proof fn lemma_implies_wf() {
+    }
+
+    proof fn lemma_implies_admits(x: Seq<char>) {
+        lemma_normal_relative_path_implies_relative(x);
+    }
+
+    proof fn lemma_implies_carried(x: Seq<char>) {
+        lemma_normal_relative_path_implies_relative(x);
+    }
+}
+
+impl SpecRule<&str> for NormalRelativePath {
+    type Error = PathError;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn is_pure_filter() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: Seq<char>) -> bool {
+        spec_normal_relative_path_admits(raw)
+    }
+
+    open spec fn spec_canon(raw: Seq<char>) -> Seq<char> {
+        raw
+    }
+
+    open spec fn spec_carried(val: Seq<char>) -> bool {
+        spec_normal_relative_path_admits(val)
+    }
+
+    open spec fn spec_error(raw: Seq<char>) -> PathErrorModel {
+        spec_normal_relative_path_error(raw)
+    }
+
+    proof fn lemma_canon_carried(raw: Seq<char>) {
+    }
+
+    proof fn lemma_carried_admits(val: Seq<char>) {
+    }
+
+    proof fn lemma_carried_idempotent(val: Seq<char>) {
+    }
+}
+
+impl Rule<&str> for NormalRelativePath {
+    #[inline]
+    fn refine(raw: &str) -> (res: Result<&str, PathError>) {
+        match check_path_str(raw, true) {
+            Ok(()) => Ok(raw),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl PureSealed<&str> for NormalRelativePath {
+
+}
+
+impl PureFilter<&str> for NormalRelativePath {
+    proof fn lemma_pure_filter(x: Seq<char>) {
+    }
+}
+
+impl EdgeSealed<&str, RelativePath> for NormalRelativePath {
+
+}
+
+impl Implies<&str, RelativePath> for NormalRelativePath {
+    type EdgeGate = AlwaysValidGate;
+
+    open spec fn edge_valid() -> bool {
+        true
+    }
+
+    proof fn lemma_gate_implies_edge() {
+    }
+
+    proof fn lemma_implies_wf() {
+    }
+
+    proof fn lemma_implies_admits(x: Seq<char>) {
+        lemma_normal_relative_path_implies_relative(x);
+    }
+
+    proof fn lemma_implies_carried(x: Seq<char>) {
+        lemma_normal_relative_path_implies_relative(x);
+    }
+}
+
+impl SpecRule<Cow<'_, str>> for NormalRelativePath {
+    type Error = PathError;
+
+    open spec fn rule_wf() -> bool {
+        true
+    }
+
+    open spec fn is_pure_filter() -> bool {
+        true
+    }
+
+    open spec fn spec_admits(raw: Seq<char>) -> bool {
+        spec_normal_relative_path_admits(raw)
+    }
+
+    open spec fn spec_canon(raw: Seq<char>) -> Seq<char> {
+        raw
+    }
+
+    open spec fn spec_carried(val: Seq<char>) -> bool {
+        spec_normal_relative_path_admits(val)
+    }
+
+    open spec fn spec_error(raw: Seq<char>) -> PathErrorModel {
+        spec_normal_relative_path_error(raw)
+    }
+
+    proof fn lemma_canon_carried(raw: Seq<char>) {
+    }
+
+    proof fn lemma_carried_admits(val: Seq<char>) {
+    }
+
+    proof fn lemma_carried_idempotent(val: Seq<char>) {
+    }
+}
+
+impl Rule<Cow<'_, str>> for NormalRelativePath {
+    #[inline]
+    fn refine(value: Cow<'_, str>) -> (res: Result<Cow<'_, str>, PathError>) {
+        let check = match &value {
+            Cow::Borrowed(borrowed) => check_path_str(borrowed, true),
+            Cow::Owned(owned) => check_path_str(owned.as_str(), true),
+        };
+        match check {
+            Ok(()) => Ok(value),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl PureSealed<Cow<'_, str>> for NormalRelativePath {
+
+}
+
+impl PureFilter<Cow<'_, str>> for NormalRelativePath {
+    proof fn lemma_pure_filter(x: Seq<char>) {
+    }
+}
+
+impl EdgeSealed<Cow<'_, str>, RelativePath> for NormalRelativePath {
+
+}
+
+impl Implies<Cow<'_, str>, RelativePath> for NormalRelativePath {
+    type EdgeGate = AlwaysValidGate;
+
+    open spec fn edge_valid() -> bool {
+        true
+    }
+
+    proof fn lemma_gate_implies_edge() {
+    }
+
+    proof fn lemma_implies_wf() {
+    }
+
+    proof fn lemma_implies_admits(x: Seq<char>) {
+        lemma_normal_relative_path_implies_relative(x);
+    }
+
+    proof fn lemma_implies_carried(x: Seq<char>) {
+        lemma_normal_relative_path_implies_relative(x);
+    }
+}
+
 } // verus!
 
 impl Display for PathError {
@@ -773,6 +1214,9 @@ impl Display for PathError {
         match *self {
             Self::Empty => f.write_str("path is empty"),
             Self::Absolute => f.write_str("path is absolute"),
+            Self::CurrentDir { index } => {
+                write!(f, "path segment {index} is `.` (current directory)")
+            }
             Self::ParentTraversal { index } => {
                 write!(f, "path segment {index} is `..` (parent traversal)")
             }
@@ -801,7 +1245,7 @@ mod tests {
     use crate::kernel::carrier::Refined;
     use crate::kernel::traits::{VerifiedClone as _, VerifiedEq as _};
 
-    use super::{PathError, RelativePath, is_control_char};
+    use super::{NormalRelativePath, PathError, RelativePath, is_control_char};
 
     #[test]
     fn control_char_matches_core_char_is_control_exhaustively() {
@@ -960,10 +1404,126 @@ mod tests {
     }
 
     #[test]
+    fn normal_relative_path_admits_canonical_dot_free_paths_and_weakens_to_relative() {
+        for sample in [
+            "a",
+            "src/lib.rs",
+            "a/b/c",
+            "README.md",
+            ".gitignore",
+            "a/.hidden",
+            ".git/HEAD",
+            "...",
+            "..foo",
+            "a/..foo",
+            "a/b..c",
+            "foo:bar/baz",
+            "1:foo",
+        ] {
+            let owned = Refined::<String, NormalRelativePath>::try_new(sample.to_string()).unwrap();
+            assert_eq!(owned.as_inner(), sample);
+            let widened_owned: Refined<String, RelativePath> = owned.weaken();
+            assert_eq!(widened_owned.as_inner(), sample);
+
+            let borrowed = Refined::<&str, NormalRelativePath>::try_new(sample).unwrap();
+            assert_eq!(*borrowed.as_inner(), sample);
+            let widened_borrowed: Refined<&str, RelativePath> = borrowed.weaken();
+            assert_eq!(*widened_borrowed.as_inner(), sample);
+
+            let cow_b = Refined::<Cow<'_, str>, NormalRelativePath>::try_new(Cow::Borrowed(sample))
+                .unwrap();
+            assert_eq!(cow_b.as_inner().as_ref(), sample);
+            let widened_cow_b: Refined<Cow<'_, str>, RelativePath> = cow_b.weaken();
+            assert_eq!(widened_cow_b.as_inner().as_ref(), sample);
+
+            let cow_o = Refined::<Cow<'_, str>, NormalRelativePath>::try_new(Cow::Owned(
+                sample.to_string(),
+            ))
+            .unwrap();
+            assert_eq!(cow_o.as_inner().as_ref(), sample);
+            let widened_cow_o: Refined<Cow<'_, str>, RelativePath> = cow_o.weaken();
+            assert_eq!(widened_cow_o.as_inner().as_ref(), sample);
+        }
+    }
+
+    #[test]
+    fn normal_relative_path_rejects_current_dir_and_preserves_precedence() {
+        assert_eq!(
+            Refined::<String, NormalRelativePath>::try_new(".".to_string()).unwrap_err(),
+            PathError::CurrentDir { index: 0 }
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("./a").unwrap_err(),
+            PathError::CurrentDir { index: 0 }
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("./src/lib.rs").unwrap_err(),
+            PathError::CurrentDir { index: 0 }
+        );
+        assert_eq!(
+            Refined::<String, NormalRelativePath>::try_new("a/./b".to_string()).unwrap_err(),
+            PathError::CurrentDir { index: 1 }
+        );
+        assert_eq!(
+            Refined::<Cow<'_, str>, NormalRelativePath>::try_new(Cow::Borrowed("src/./lib.rs"))
+                .unwrap_err(),
+            PathError::CurrentDir { index: 1 }
+        );
+        assert_eq!(
+            Refined::<Cow<'_, str>, NormalRelativePath>::try_new(Cow::Owned("a/.".to_string()))
+                .unwrap_err(),
+            PathError::CurrentDir { index: 1 }
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("a/b/.").unwrap_err(),
+            PathError::CurrentDir { index: 2 }
+        );
+
+        // All RelativePath rejections remain identical with identical precedence.
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("").unwrap_err(),
+            PathError::Empty
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("/a\\b").unwrap_err(),
+            PathError::Backslash { offset: 2 }
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new(".\0/a").unwrap_err(),
+            PathError::ControlChar { offset: 1 }
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("/.").unwrap_err(),
+            PathError::Absolute
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("C:/.").unwrap_err(),
+            PathError::Absolute
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("a//.").unwrap_err(),
+            PathError::EmptySegment { index: 1 }
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("a/../.").unwrap_err(),
+            PathError::ParentTraversal { index: 1 }
+        );
+        assert_eq!(
+            Refined::<&str, NormalRelativePath>::try_new("a/./..").unwrap_err(),
+            PathError::CurrentDir { index: 1 }
+        );
+        assert!(<NormalRelativePath as crate::kernel::traits::Rule<&str>>::accepts("src/lib.rs"));
+        assert!(
+            !<NormalRelativePath as crate::kernel::traits::Rule<&str>>::accepts("./src/lib.rs")
+        );
+    }
+
+    #[test]
     fn path_error_traits_and_display() {
         let variants = [
             PathError::Empty,
             PathError::Absolute,
+            PathError::CurrentDir { index: 4 },
             PathError::ParentTraversal { index: 1 },
             PathError::EmptySegment { index: 2 },
             PathError::ControlChar { offset: 3 },
@@ -975,6 +1535,9 @@ mod tests {
                 assert_eq!(a.verified_eq(b), i == j);
             }
         }
+        assert!(
+            !PathError::CurrentDir { index: 1 }.verified_eq(&PathError::CurrentDir { index: 2 })
+        );
         assert!(
             !PathError::ParentTraversal { index: 1 }
                 .verified_eq(&PathError::ParentTraversal { index: 2 })
@@ -993,6 +1556,10 @@ mod tests {
 
         assert_eq!(PathError::Empty.to_string(), "path is empty");
         assert_eq!(PathError::Absolute.to_string(), "path is absolute");
+        assert_eq!(
+            PathError::CurrentDir { index: 0 }.to_string(),
+            "path segment 0 is `.` (current directory)"
+        );
         assert_eq!(
             PathError::ParentTraversal { index: 1 }.to_string(),
             "path segment 1 is `..` (parent traversal)"

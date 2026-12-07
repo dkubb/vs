@@ -1500,6 +1500,17 @@ pub fn witness_prod_positive(p: ProdPositive) -> (v: i32)
     p.into_inner()
 }
 
+/// Proves `NormalRelativePath` weakens losslessly to `RelativePath` in a
+/// downstream Verus crate (`DOG-06`).
+pub fn witness_normal_relative_path_weaken(
+    path: vs::Refined<String, vs::NormalRelativePath>,
+) -> (rel: vs::Refined<String, vs::RelativePath>)
+    ensures
+        rel.model() == path.model(),
+{
+    path.weaken()
+}
+
 /// Recursive specification sum for downstream split-form `vs::record!`.
 pub open spec fn spec_batch_sum(xs: Seq<int>) -> int
     decreases xs.len(),
@@ -2608,6 +2619,44 @@ mod tests {
         assert_eq!(code.as_ref().len(), 6);
         assert_eq!(takes_as_ref(&code), 6);
         assert_eq!(takes_as_ref(code), 6);
+    }
+
+    #[test]
+    fn normal_relative_path_rejects_dot_segments_and_weakens_downstream() {
+        let normal =
+            vs::Refined::<String, vs::NormalRelativePath>::try_new(String::from("src/lib.rs"))
+                .expect("canonical normal path");
+        assert_eq!(normal.as_inner(), "src/lib.rs");
+
+        let rel: vs::Refined<String, vs::RelativePath> =
+            l3_production::witness_normal_relative_path_weaken(normal);
+        assert_eq!(rel.as_inner(), "src/lib.rs");
+
+        // Dot-prefixed normal filenames are admitted.
+        for ok in ["a", ".gitignore", "a/.hidden", "a/..foo", "a/b..c"] {
+            let parsed = vs::Refined::<&str, vs::NormalRelativePath>::try_new(ok)
+                .expect("normal filename");
+            let widened: vs::Refined<&str, vs::RelativePath> = parsed.weaken();
+            assert_eq!(*widened.as_inner(), ok);
+        }
+
+        // Exact `.` segments are rejected with exact 0-based segment indices.
+        assert_eq!(
+            vs::Refined::<&str, vs::NormalRelativePath>::try_new("."),
+            Err(vs::PathError::CurrentDir { index: 0 }),
+        );
+        assert_eq!(
+            vs::Refined::<&str, vs::NormalRelativePath>::try_new("./src/lib.rs"),
+            Err(vs::PathError::CurrentDir { index: 0 }),
+        );
+        assert_eq!(
+            vs::Refined::<&str, vs::NormalRelativePath>::try_new("src/./lib.rs"),
+            Err(vs::PathError::CurrentDir { index: 1 }),
+        );
+        assert_eq!(
+            vs::Refined::<&str, vs::NormalRelativePath>::try_new("src/."),
+            Err(vs::PathError::CurrentDir { index: 1 }),
+        );
     }
 }
 

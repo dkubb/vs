@@ -21,7 +21,7 @@ use crate::primitive::numeric::{
     AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Negative, NonZero, Not, NotEqualTo,
     NumericError, Positive, Within, Xor,
 };
-use crate::primitive::path::RelativePath;
+use crate::primitive::path::{NormalRelativePath, RelativePath};
 use crate::primitive::string::{
     Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic,
     AsciiLowercase as AsciiLowerChar, AsciiUppercase as AsciiUpperChar, BoundedLine, BoundedText,
@@ -271,9 +271,22 @@ fn string_transformers_hex_relative_path_and_size_profile() {
         assert_all_refine::<String, And<HexFixedAny<8>, LenBytes<8, 8>>>(16);
     };
 
-    // RelativePath (both String and Cow<'static, str>).
+    // RelativePath & NormalRelativePath (both String and Cow<'static, str>).
     assert_all_refine::<String, RelativePath>(32);
     assert_all_refine::<Cow<'static, str>, RelativePath>(16);
+    assert_all_refine::<String, NormalRelativePath>(32);
+    assert_all_refine::<Cow<'static, str>, NormalRelativePath>(16);
+    let small_normal_paths = sample_many(
+        &profiled_refined::<String, NormalRelativePath>(SizeProfile::small_valid(2)),
+        24,
+    );
+    assert!(small_normal_paths.iter().all(|p| {
+        let segs: Vec<&str> = p.as_inner().split('/').collect();
+        (1..=2).contains(&segs.len())
+            && segs
+                .iter()
+                .all(|s| !s.is_empty() && *s != "." && *s != "..")
+    }));
 
     // SizeProfile clamping with profiled_refined (both FULL_BOUNDARY and clamped on the same rule).
     let full_same = sample_many(

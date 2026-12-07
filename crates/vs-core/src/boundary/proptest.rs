@@ -53,7 +53,7 @@ use crate::primitive::net::{HostPort, NonLoopback, NonMulticast, NonUnspecified}
 use crate::primitive::numeric::{
     AtLeast, AtMost, EqualTo, GreaterThan, LessThan, Not, Numeric, NumericError, Within, Xor,
 };
-use crate::primitive::path::RelativePath;
+use crate::primitive::path::{NormalRelativePath, RelativePath};
 use crate::primitive::string::{
     Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic,
     AsciiLowercase as AsciiLowerChar, AsciiUppercase as AsciiUpperChar, CharEither, CharExcept,
@@ -3890,6 +3890,39 @@ fn relative_path_segment_strategy() -> BoxedStrategy<String> {
     .boxed()
 }
 
+fn normal_path_segment_strategy() -> BoxedStrategy<String> {
+    let seg_char = IdentDashChar::char_strategy();
+    prop_oneof![
+        1 => proptest::collection::vec(seg_char.clone(), 1..=7)
+            .prop_map(|cs| core::iter::once('.').chain(cs).collect::<String>()),
+        4 => proptest::collection::vec(seg_char, 1..=8)
+            .prop_map(|cs| cs.into_iter().collect::<String>()),
+    ]
+    .boxed()
+}
+
+fn path_strategy_with_profile<S>(
+    profile: SizeProfile,
+    segment_strategy: fn() -> BoxedStrategy<String>,
+) -> BoxedStrategy<S>
+where
+    S: StrCarrier + From<String> + fmt::Debug + 'static,
+{
+    let (lo_segs, hi_segs) = effective_len_range(
+        1,
+        DEFAULT_PATH_SEGMENTS,
+        profile,
+        DEFAULT_PATH_SEGMENTS,
+        DEFAULT_PATH_SEGMENTS,
+    );
+    edge_biased_usize(lo_segs, hi_segs)
+        .prop_flat_map(move |count| {
+            proptest::collection::vec(segment_strategy(), count)
+                .prop_map(|segs| S::from(segs.join("/")))
+        })
+        .boxed()
+}
+
 impl<S> ArbitraryRule<S> for RelativePath
 where
     S: StrCarrier + From<String> + fmt::Debug + 'static,
@@ -3902,19 +3935,23 @@ where
     }
 
     fn strategy_with_profile(profile: SizeProfile) -> BoxedStrategy<S> {
-        let (lo_segs, hi_segs) = effective_len_range(
-            1,
-            DEFAULT_PATH_SEGMENTS,
-            profile,
-            DEFAULT_PATH_SEGMENTS,
-            DEFAULT_PATH_SEGMENTS,
-        );
-        edge_biased_usize(lo_segs, hi_segs)
-            .prop_flat_map(|count| {
-                proptest::collection::vec(relative_path_segment_strategy(), count)
-                    .prop_map(|segs| S::from(segs.join("/")))
-            })
-            .boxed()
+        path_strategy_with_profile(profile, relative_path_segment_strategy)
+    }
+}
+
+impl<S> ArbitraryRule<S> for NormalRelativePath
+where
+    S: StrCarrier + From<String> + fmt::Debug + 'static,
+    Self: Rule<S>,
+{
+    type Strategy = BoxedStrategy<S>;
+
+    fn arbitrary_strategy() -> Self::Strategy {
+        Self::strategy_with_profile(SizeProfile::FULL_BOUNDARY)
+    }
+
+    fn strategy_with_profile(profile: SizeProfile) -> BoxedStrategy<S> {
+        path_strategy_with_profile(profile, normal_path_segment_strategy)
     }
 }
 

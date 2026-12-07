@@ -59,10 +59,10 @@
 //! - **Network classifiers** ([`crate::NonLoopback`], [`crate::NonUnspecified`],
 //!   [`crate::NonMulticast`], [`crate::HostPort`]): CIDR/octet predicates over
 //!   `core::net::{IpAddr, SocketAddr}` are explicitly absent per `VS-SCH-01`.
-//! - **Portable sandbox-relative paths** ([`crate::RelativePath`]): its
-//!   4-stage UTF-8 byte-offset and `/`-segment state machine is not expressible
-//!   as a single `SchemaView::Str` grammar node without introducing an
-//!   unverified regex/DFA node.
+//! - **Portable sandbox-relative paths** ([`crate::RelativePath`] and
+//!   [`crate::NormalRelativePath`]): their 4-stage UTF-8 byte-offset and
+//!   `/`-segment state machine is not expressible as a single `SchemaView::Str`
+//!   grammar node without introducing an unverified regex/DFA node.
 //! - **Custom-key and arbitrary-predicate collection rules**
 //!   (`UniqueByKey<K>` and `Sorted<K>` for custom `K != IdentityKey`, plus
 //!   [`crate::NoneOf`] and [`crate::AnyOf`]): `SchemaView::Collection` models
@@ -3591,7 +3591,7 @@ mod tests {
     use crate::primitive::map::{AllKeys, AllMap, AllValues, LenEntries};
     use crate::primitive::net::{HostPort, NonLoopback, NonMulticast, NonUnspecified};
     use crate::primitive::numeric::{Negative, NonZero, NotEqualTo, Positive};
-    use crate::primitive::path::RelativePath;
+    use crate::primitive::path::{NormalRelativePath, RelativePath};
     use crate::primitive::string::{BoundedLine, BoundedText};
     use alloc::collections::BTreeMap;
     use alloc::string::ToString as _;
@@ -4622,6 +4622,14 @@ mod tests {
         assert_eq!(
             <MapErr<AtLeast<0>, TestErrMapper> as Rule<i32>>::refine(-1),
             Err(MappedNumErr)
+        );
+    }
+
+    #[test]
+    fn admitted_set_falls_back_for_normal_relative_path() {
+        assert_eq!(
+            admitted_set!(String, NormalRelativePath),
+            "opaque (hand-written refine)"
         );
     }
 }
