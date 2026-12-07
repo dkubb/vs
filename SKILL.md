@@ -161,7 +161,8 @@ automatically.
   `Ascii`, `AsciiGraphic`, `AsciiAlphabetic`, `AsciiAlphanumeric`,
   `AsciiUppercase`, `AsciiLowercase`, `AsciiDigit`, `IdentChar`, `IdentStart`,
   `IdentDashChar`, `NonControl`, `PrintableLine`, `PrintableMultiline`,
-  `CharLiteral<CH>`, `CharEither<A, B>`, `CharExcept<A, B>`.
+  `CharLiteral<CODE>` (and `vs::char_literal!('-')`), `CharEither<A, B>`,
+  `CharExcept<A, B>`.
 - `hex` feature (zero deps): `HexChar`, `HexLowerChar`, `HexFixedLower<LEN>`,
   `HexFixedAny<LEN>`, `HexFixedNormalized<LEN>` (`LEN` must be even).
 - `unicode` feature (`unicode-general-category`): `PrintableChar` (23-category

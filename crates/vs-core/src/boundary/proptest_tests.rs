@@ -184,8 +184,8 @@ fn char_predicates_and_string_rules() {
         NonControl::char_strategy(),
         PrintableLine::char_strategy(),
         PrintableMultiline::char_strategy(),
-        CharLiteral::<'x'>::char_strategy(),
-        CharEither::<AsciiDigit, CharLiteral<'_'>>::char_strategy(),
+        CharLiteral::<0x78>::char_strategy(),
+        CharEither::<AsciiDigit, crate::char_literal!('_')>::char_strategy(),
         CharExcept::<AsciiAlphanumeric, AsciiDigit>::char_strategy(),
     ] {
         let drawn = sample_many(&s, 8);
@@ -215,7 +215,7 @@ fn char_predicates_and_string_rules() {
     assert_all_refine::<String, All<(LenBytes<0, 12>, FirstChar<NonControl>, EachChar<NonControl>)>>(
         24,
     );
-    assert_all_refine::<String, And<LenBytes<2, 6>, EachChar<CharLiteral<'é'>>>>(16);
+    assert_all_refine::<String, And<LenBytes<2, 6>, EachChar<crate::char_literal!('é')>>>(16);
 
     // Empty-predicate EachChar and FirstChar schema_hint both admit only `""`,
     // matching `SchemaRule` exactness (`VS-SCH-01`, `VS-SCH-02`).
@@ -324,7 +324,7 @@ fn empty_char_predicate_panics_loudly() {
 #[test]
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_multibyte_len_bytes_panics_loudly() {
-    drop(<And<LenBytes<1, 1>, EachChar<CharLiteral<'é'>>> as ArbitraryRule<String>>::arbitrary_strategy());
+    drop(<And<LenBytes<1, 1>, EachChar<crate::char_literal!('é')>> as ArbitraryRule<String>>::arbitrary_strategy());
 }
 
 // ─── Collection & Map Helpers ───────────────────────────────────────────────
@@ -1153,7 +1153,7 @@ fn fused_edge_cases_and_any_arities_schema_hooks() {
         String,
         All<(
             LenBytes<2, 12>,
-            FirstChar<CharLiteral<'é'>>,
+            FirstChar<crate::char_literal!('é')>,
             EachChar<NonControl>,
         )>,
     >(24);
@@ -1162,7 +1162,7 @@ fn fused_edge_cases_and_any_arities_schema_hooks() {
     );
     assert_all_refine::<String, And<LenChars<1, 4>, LenBytes<1, 8>>>(24);
     assert_all_refine::<String, And<LenChars<3, 4>, LenBytes<2, 8>>>(24);
-    assert_all_refine::<String, And<LenBytes<0, 1>, EachChar<CharLiteral<'é'>>>>(16);
+    assert_all_refine::<String, And<LenBytes<0, 1>, EachChar<crate::char_literal!('é')>>>(16);
 }
 
 #[test]
@@ -1693,7 +1693,7 @@ fn schema_hints_and_non_degenerate_strategies() {
     );
     assert_all_refine::<
         String,
-        And<And<LenChars<2, { usize::MAX }>, LenBytes<2, 4>>, EachChar<CharLiteral<'é'>>>,
+        And<And<LenChars<2, { usize::MAX }>, LenBytes<2, 4>>, EachChar<crate::char_literal!('é')>>,
     >(32);
 
     // Fused Sorted + Distinct + LenItems<2, 4> over u8 exercises dedup_by equality precisely.
@@ -2370,8 +2370,8 @@ fn strategy_from_fused_schema_honors_narrowed_collection_and_duration_bounds() {
 
 #[test]
 fn str_bytes_strategy_multibyte_first_char_n01() {
-    type TwoByteEither = CharEither<CharLiteral<'é'>, CharLiteral<'ü'>>;
-    type TwoOrFourByte = CharEither<CharLiteral<'é'>, CharLiteral<'😀'>>;
+    type TwoByteEither = CharEither<crate::char_literal!('é'), crate::char_literal!('ü')>;
+    type TwoOrFourByte = CharEither<crate::char_literal!('é'), crate::char_literal!('😀')>;
 
     // N-01: multi-byte-only alphabet honors FirstChar for lo > 0 and lo == 0.
     let n01_strat = any::<
@@ -2380,7 +2380,7 @@ fn str_bytes_strategy_multibyte_first_char_n01() {
             All<(
                 LenBytes<2, 6>,
                 EachChar<TwoByteEither>,
-                FirstChar<CharLiteral<'é'>>,
+                FirstChar<crate::char_literal!('é')>,
             )>,
         >,
     >();
@@ -2399,7 +2399,7 @@ fn str_bytes_strategy_multibyte_first_char_n01() {
             All<(
                 LenBytes<0, 6>,
                 EachChar<TwoByteEither>,
-                FirstChar<CharLiteral<'é'>>,
+                FirstChar<crate::char_literal!('é')>,
             )>,
         >,
     >();
@@ -2418,7 +2418,7 @@ fn str_bytes_strategy_multibyte_first_char_n01() {
                 All<(
                     LenBytes<0, 1>,
                     EachChar<TwoByteEither>,
-                    FirstChar<CharLiteral<'é'>>,
+                    FirstChar<crate::char_literal!('é')>,
                 )>,
             >,
         >(),
@@ -2431,16 +2431,16 @@ fn str_bytes_strategy_multibyte_first_char_n01() {
         String,
         All<(
             LenBytes<3, 4>,
-            EachChar<CharLiteral<'é'>>,
-            FirstChar<CharLiteral<'é'>>,
+            EachChar<crate::char_literal!('é')>,
+            FirstChar<crate::char_literal!('é')>,
         )>,
     >(24);
     assert_all_refine::<
         String,
         All<(
             LenBytes<2, 5>,
-            EachChar<CharLiteral<'é'>>,
-            FirstChar<CharLiteral<'é'>>,
+            EachChar<crate::char_literal!('é')>,
+            FirstChar<crate::char_literal!('é')>,
         )>,
     >(24);
     assert_all_refine::<
@@ -2448,12 +2448,12 @@ fn str_bytes_strategy_multibyte_first_char_n01() {
         All<(
             LenBytes<5, 6>,
             EachChar<TwoOrFourByte>,
-            FirstChar<CharLiteral<'é'>>,
+            FirstChar<crate::char_literal!('é')>,
         )>,
     >(32);
     assert_all_refine::<String, And<LenBytes<4, 4>, EachChar<TwoOrFourByte>>>(24);
-    assert_all_refine::<String, And<LenBytes<12, 12>, EachChar<CharLiteral<'é'>>>>(16);
-    assert_all_refine::<String, And<LenBytes<22, 22>, EachChar<CharLiteral<'é'>>>>(16);
+    assert_all_refine::<String, And<LenBytes<12, 12>, EachChar<crate::char_literal!('é')>>>(16);
+    assert_all_refine::<String, And<LenBytes<22, 22>, EachChar<crate::char_literal!('é')>>>(16);
 
     // Multi-byte alphabet whose tail width exceeds hi, with fitting head char (empty tail only).
     let head_only = str_bytes_strategy(
@@ -2469,8 +2469,8 @@ fn str_bytes_strategy_multibyte_first_char_n01() {
 
 #[test]
 fn str_bytes_strategy_ascii_fill_multibyte_first_char_n02() {
-    type TwoOrThreeByte = CharEither<CharLiteral<'é'>, CharLiteral<'€'>>;
-    type ThreeOrFourByte = CharEither<CharLiteral<'€'>, CharLiteral<'😀'>>;
+    type TwoOrThreeByte = CharEither<crate::char_literal!('é'), crate::char_literal!('€')>;
+    type ThreeOrFourByte = CharEither<crate::char_literal!('€'), crate::char_literal!('😀')>;
 
     // N-02: ASCII-containing alphabet + multi-byte FirstChar generates constructively
     // with zero local rejects and never draws unreachable targets in 1..first_min.
@@ -2478,7 +2478,8 @@ fn str_bytes_strategy_ascii_fill_multibyte_first_char_n02() {
     zero_reject_cfg.max_local_rejects = 0;
     zero_reject_cfg.max_global_rejects = 0;
     let mut strict_runner = TestRunner::new(zero_reject_cfg);
-    let n02_lo1 = any::<Refined<String, And<LenBytes<1, 4>, FirstChar<CharLiteral<'é'>>>>>();
+    let n02_lo1 =
+        any::<Refined<String, And<LenBytes<1, 4>, FirstChar<crate::char_literal!('é')>>>>();
     let mut n02_lo1_lens = Vec::new();
     for _ in 0..48 {
         let s = n02_lo1
@@ -2492,21 +2493,21 @@ fn str_bytes_strategy_ascii_fill_multibyte_first_char_n02() {
     assert!(n02_lo1_lens.iter().any(|&n| n > 2));
 
     let n02_lo0_hi4 = sample_many(
-        &any::<Refined<String, And<LenBytes<0, 4>, FirstChar<CharLiteral<'é'>>>>>(),
+        &any::<Refined<String, And<LenBytes<0, 4>, FirstChar<crate::char_literal!('é')>>>>(),
         64,
     );
     assert!(n02_lo0_hi4.iter().any(|s| s.as_inner().is_empty()));
     assert!(n02_lo0_hi4.iter().any(|s| s.as_inner().starts_with('é')));
 
     let n02_lo0_hi2 = sample_many(
-        &any::<Refined<String, And<LenBytes<0, 2>, FirstChar<CharLiteral<'é'>>>>>(),
+        &any::<Refined<String, And<LenBytes<0, 2>, FirstChar<crate::char_literal!('é')>>>>(),
         48,
     );
     assert!(n02_lo0_hi2.iter().any(|s| s.as_inner().is_empty()));
     assert!(n02_lo0_hi2.iter().any(|s| s.as_inner() == "é"));
 
     let n02_lo0_hi1 = sample_many(
-        &any::<Refined<String, And<LenBytes<0, 1>, FirstChar<CharLiteral<'é'>>>>>(),
+        &any::<Refined<String, And<LenBytes<0, 1>, FirstChar<crate::char_literal!('é')>>>>(),
         16,
     );
     assert!(n02_lo0_hi1.iter().all(|s| s.as_inner().is_empty()));
@@ -2524,7 +2525,7 @@ fn str_bytes_strategy_ascii_fill_multibyte_first_char_n02() {
     );
     assert!(cap3.iter().all(|s| s.as_inner() == "€"));
     let cap4 = sample_many(
-        &any::<Refined<String, And<LenBytes<4, 4>, FirstChar<CharLiteral<'😀'>>>>>(),
+        &any::<Refined<String, And<LenBytes<4, 4>, FirstChar<crate::char_literal!('😀')>>>>(),
         16,
     );
     assert!(cap4.iter().all(|s| s.as_inner() == "😀"));
@@ -2534,7 +2535,7 @@ fn str_bytes_strategy_ascii_fill_multibyte_first_char_n02() {
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_ascii_alphabet_with_multibyte_first_char_panics_loudly() {
     drop(
-        <And<LenBytes<1, 1>, FirstChar<CharLiteral<'é'>>> as ArbitraryRule<String>>::arbitrary_strategy(),
+        <And<LenBytes<1, 1>, FirstChar<crate::char_literal!('é')>> as ArbitraryRule<String>>::arbitrary_strategy(),
     );
 }
 
@@ -2542,7 +2543,7 @@ fn uninhabited_ascii_alphabet_with_multibyte_first_char_panics_loudly() {
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_modular_multibyte_len_bytes_panics_loudly() {
     drop(
-        <And<LenBytes<3, 3>, EachChar<CharLiteral<'é'>>> as ArbitraryRule<String>>::arbitrary_strategy(),
+        <And<LenBytes<3, 3>, EachChar<crate::char_literal!('é')>> as ArbitraryRule<String>>::arbitrary_strategy(),
     );
 }
 
@@ -2550,7 +2551,7 @@ fn uninhabited_modular_multibyte_len_bytes_panics_loudly() {
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_modular_multibyte_len_bytes_above_stabilization_panics_loudly() {
     drop(
-        <And<LenBytes<11, 11>, EachChar<CharLiteral<'é'>>> as ArbitraryRule<String>>::arbitrary_strategy(),
+        <And<LenBytes<11, 11>, EachChar<crate::char_literal!('é')>> as ArbitraryRule<String>>::arbitrary_strategy(),
     );
 }
 
@@ -2558,7 +2559,7 @@ fn uninhabited_modular_multibyte_len_bytes_above_stabilization_panics_loudly() {
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_modular_multibyte_len_bytes_period_wrap_panics_loudly() {
     drop(
-        <And<LenBytes<23, 23>, EachChar<CharLiteral<'é'>>> as ArbitraryRule<String>>::arbitrary_strategy(),
+        <And<LenBytes<23, 23>, EachChar<crate::char_literal!('é')>> as ArbitraryRule<String>>::arbitrary_strategy(),
     );
 }
 
@@ -2744,14 +2745,21 @@ fn uninhabited_t03_chars_1_2_bytes_10_12_panics_loudly() {
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_t03_chars_3_bytes_4_5_two_byte_char_panics_loudly() {
     drop(any::<
-        Refined<String, All<(LenChars<3, 3>, LenBytes<4, 5>, EachChar<CharLiteral<'é'>>)>>,
+        Refined<
+            String,
+            All<(
+                LenChars<3, 3>,
+                LenBytes<4, 5>,
+                EachChar<crate::char_literal!('é')>,
+            )>,
+        >,
     >());
 }
 
 #[test]
 #[should_panic(expected = "uninhabited LenBytes string schema")]
 fn uninhabited_t03_chars_3_bytes_7_even_width_parity_panics_loudly() {
-    type TwoOrFour = CharEither<CharLiteral<'é'>, CharLiteral<'😀'>>;
+    type TwoOrFour = CharEither<crate::char_literal!('é'), crate::char_literal!('😀')>;
     drop(any::<
         Refined<String, All<(LenChars<3, 3>, LenBytes<7, 7>, EachChar<TwoOrFour>)>>,
     >());
@@ -2834,16 +2842,18 @@ fn t03_coupled_str_bounds_and_size_profile_clamping_zero_rejects() {
     );
 
     // SizeProfile::try_bounded(3, 3) landing inside a width gap on even-only bytes snaps cleanly.
-    let gap_snap_strat = profiled_refined::<String, And<LenBytes<2, 6>, EachChar<CharLiteral<'é'>>>>(
-        SizeProfile::try_bounded(3, 3).expect("valid"),
-    );
+    let gap_snap_strat = profiled_refined::<
+        String,
+        And<LenBytes<2, 6>, EachChar<crate::char_literal!('é')>>,
+    >(SizeProfile::try_bounded(3, 3).expect("valid"));
     let gap_snap_samples = sample_zero_rejects(&gap_snap_strat, 16);
     assert!(gap_snap_samples.iter().all(|s| s.as_inner() == "éé"));
 
     // SizeProfile::small_valid(1) with 2-byte FirstChar never clamps below 2 bytes.
-    let mb_first_clamp = profiled_refined::<String, And<LenBytes<1, 6>, FirstChar<CharLiteral<'é'>>>>(
-        SizeProfile::small_valid(1),
-    );
+    let mb_first_clamp = profiled_refined::<
+        String,
+        And<LenBytes<1, 6>, FirstChar<crate::char_literal!('é')>>,
+    >(SizeProfile::small_valid(1));
     let mb_first_samples = sample_zero_rejects(&mb_first_clamp, 16);
     assert!(mb_first_samples.iter().all(|s| s.as_inner() == "é"));
 }
@@ -2851,9 +2861,11 @@ fn t03_coupled_str_bounds_and_size_profile_clamping_zero_rejects() {
 #[test]
 fn t04_constructive_multibyte_generation_zero_rejects_and_diversity() {
     type NonAsciiNonControl = CharExcept<NonControl, Ascii>;
-    type TwoOrFour = CharEither<CharLiteral<'é'>, CharLiteral<'😀'>>;
-    type OneThreeFour =
-        CharEither<CharLiteral<'a'>, CharEither<CharLiteral<'€'>, CharLiteral<'😀'>>>;
+    type TwoOrFour = CharEither<crate::char_literal!('é'), crate::char_literal!('😀')>;
+    type OneThreeFour = CharEither<
+        crate::char_literal!('a'),
+        CharEither<crate::char_literal!('€'), crate::char_literal!('😀')>,
+    >;
 
     // Witness 1: LenBytes<3, 3> with non-ASCII non-control alphabet (widths {2, 3, 4}).
     let w1_strat = any::<Refined<String, And<LenBytes<3, 3>, EachChar<NonAsciiNonControl>>>>();

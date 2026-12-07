@@ -338,7 +338,7 @@ and the complete, explicitly audited Trusted Computing Base (TCB) for `vs`
 - `crates/vs-core/src/primitive/string.rs`: sealed `StrCarrier` and
   `OwnedStrCarrier` (no `'static`), pure-Verus lexicographic `VerifiedEq` /
   `VerifiedOrd` across `String`, `&str`, `Box<str>`, and `Cow<'_, str>`,
-  `StringError` / `SpecStringError`, `LenGate` / `EvenHexLenGate`,
+  `StringError` / `SpecStringError`, `LenGate` / `CharCodeGate` / `EvenHexLenGate`,
   `CharPredicate`, `RejectsTrimWhitespace`, `CharStableUnderAsciiLowercase`,
   `CharStableUnderAsciiUppercase`, all verified scalar-range ASCII/ident/
   control/combinator predicates, unconditional dep-free `PrintableLine` /
@@ -798,7 +798,7 @@ document:
      `final(map)@`; `Some((k, v))` implies `old(map)@.contains_key(k)`,
      `old(map)@[k] == v`, `final(map)@ == old(map)@.remove(k)`, and
      `k.cmp_spec(&other) == Ordering::Less` for every remaining key `other`.
-   - Sealed `Gate::VALID` compile-time assertions (**53** total across the
+   - Sealed `Gate::VALID` compile-time assertions (**54** total across the
      workspace; each `#[verifier::external_body]` `const VALID: ()` assertion
      is paired with a matching `gate_wf()` spec and covered by compile-fail
      tests):
@@ -807,7 +807,8 @@ document:
        `AtLeastGate`, `AtMostGate`, `GreaterThanGate`, `LessThanGate`,
        `EqualToGate`.
      - `primitive/index.rs` (1): `IndexBelowGate`.
-     - `primitive/string.rs` (2): `LenGate`, `EvenHexLenGate` (`hex`).
+     - `primitive/string.rs` (3): `CharCodeGate`, `LenGate`, `EvenHexLenGate`
+       (`hex`).
      - `primitive/collection.rs` (2): `LenItemsGate`, `NonEmptyMinGate`.
      - `primitive/duration.rs` (2): `DurationBoundGate`, `DurationRangeGate`.
      - `primitive/pure_engines.rs` (1): `BoundOrderGate`.

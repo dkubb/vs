@@ -47,11 +47,11 @@ pub use numeric::{
 pub use path::{PathError, PathErrorModel, RelativePath};
 pub use string::{
     Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic, AsciiLowercase,
-    AsciiUppercase, BoundedLine, BoundedText, CharEither, CharExcept, CharLiteral, CharPredicate,
-    CharStableUnderAsciiLowercase, CharStableUnderAsciiUppercase, EachChar, FirstChar, IdentChar,
-    IdentDashChar, IdentStart, LenBytes, LenChars, LenGate, NonControl, NonEmpty, OwnedStrCarrier,
-    PrintableLine, PrintableMultiline, RejectsTrimWhitespace, SpecStringError, StrCarrier,
-    StringError, str_cmp,
+    AsciiUppercase, BoundedLine, BoundedText, CharCodeGate, CharEither, CharExcept, CharLiteral,
+    CharPredicate, CharStableUnderAsciiLowercase, CharStableUnderAsciiUppercase, EachChar,
+    FirstChar, IdentChar, IdentDashChar, IdentStart, LenBytes, LenChars, LenGate, NonControl,
+    NonEmpty, OwnedStrCarrier, PrintableLine, PrintableMultiline, RejectsTrimWhitespace,
+    SpecStringError, StrCarrier, StringError, str_cmp,
 };
 #[cfg(feature = "hex")]
 pub use string::{

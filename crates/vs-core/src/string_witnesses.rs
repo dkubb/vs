@@ -406,10 +406,11 @@ mod tests {
 
     #[test]
     fn ascii_and_combinator_predicates() {
-        type EitherDigitX = CharEither<AsciiDigit, CharLiteral<'x'>>;
-        type ExceptZero = CharExcept<AsciiDigit, CharLiteral<'0'>>;
+        type EitherDigitX = CharEither<AsciiDigit, crate::char_literal!('x')>;
+        type ExceptZero = CharExcept<AsciiDigit, crate::char_literal!('0')>;
 
-        assert_pred_samples::<CharLiteral<'x'>>(&['x'], &['y']);
+        assert_pred_samples::<crate::char_literal!('x')>(&['x'], &['y']);
+        assert_pred_samples::<CharLiteral<0x2D>>(&['-'], &['+']);
         assert_pred_samples::<EitherDigitX>(&['5', 'x'], &['y']);
         assert_pred_samples::<ExceptZero>(&['1'], &['0', 'a']);
         assert_pred_samples::<Ascii>(&['\0', '\u{7F}'], &['\u{80}']);

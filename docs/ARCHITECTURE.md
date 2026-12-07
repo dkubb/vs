@@ -871,7 +871,8 @@ Satisfies: `VS-PRIM-03`, `VS-CORE-01`, `VS-CORE-04`, `VS-VERUS-02`,
   - ASCII predicates (`Ascii`, `AsciiAlphabetic`, `AsciiAlphanumeric`,
     `AsciiDigit`, `AsciiGraphic`, `AsciiLowercase`, `AsciiUppercase`,
     `IdentChar`, `IdentStart`, `IdentDashChar`, `NonControl`,
-    `CharLiteral<CH>`, `CharEither<A, B>`, `CharExcept<A, B>`, `HexChar`,
+    `CharLiteral<CODE>` (with `char_literal!('-')` helper), `CharEither<A, B>`,
+    `CharExcept<A, B>`, `HexChar`,
     dep-free `PrintableLine`, `PrintableMultiline`, plus `BoundedLine` and
     `BoundedText` aliases) are implemented via direct `u32` scalar range checks
     verified completely inside Verus (zero `assume_specification` required).

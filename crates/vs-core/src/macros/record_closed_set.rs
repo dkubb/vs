@@ -1111,15 +1111,33 @@ macro_rules! closed_set {
 
                 #[inline]
                 fn as_str(self) -> (s: &'static str) {
-                    match self {
-                        $(Self::$variant => $wire,)+
-                    }
+                    Self::as_str(self)
                 }
             }
 
             impl $name {
                 /// Number of declared members in this closed set.
                 $($vis)* const COUNT: usize = $count;
+
+                /// Canonical wire string for this member (`ARC-L3-02`, `VS-PRIM-06`).
+                #[inline]
+                #[must_use]
+                #[allow(
+                    clippy::allow_attributes,
+                    clippy::same_name_method,
+                    reason = "inherent const as_str mirrors ClosedSet::as_str so callers do not need the trait in scope"
+                )]
+                $($vis)* const fn as_str(self) -> (s: &'static str)
+                    ensures
+                        <str as $crate::__vstd::view::View>::view(s)
+                            == <Self as $crate::primitive::ClosedSet>::spec_members()[
+                                <Self as $crate::primitive::ClosedSet>::spec_index(self)
+                            ].0,
+                {
+                    match self {
+                        $(Self::$variant => $wire,)+
+                    }
+                }
 
                 /// Parse a wire string against the declared closed-set table
                 /// (`ARC-L3-02`, `VS-PRIM-06`).

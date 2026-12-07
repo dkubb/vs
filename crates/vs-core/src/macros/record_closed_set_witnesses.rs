@@ -20,6 +20,7 @@ use crate::algebra::{SpecSchemaValue, spec_closed_set_parse};
 #[cfg(verus_only)]
 use crate::kernel::Model;
 use crate::kernel::{Filter, Refined};
+#[cfg(verus_only)]
 use crate::primitive::ClosedSet;
 use alloc::vec::Vec;
 use vstd::prelude::*;

@@ -34,10 +34,10 @@ use vs::transform::{
     AsciiLowercase as LowercaseTransform, AsciiUppercase as UppercaseTransform, Trim,
 };
 use vs::{
-    All, And, Any, ArbitraryChar, ArbitraryPredicate, ArbitraryRule, ClosedSet as _, Finite,
-    InClosedRange, MapErr, NotInfinite, NotNan, Or, Refined, Rejected, SizeProfile, StableModel,
-    TotalMap, VerifiedErrorMapper, arbitrary_closed_set, arbitrary_closed_set_invalid,
-    arbitrary_total_map, closed_set, profiled_refined, record, refinement,
+    All, And, Any, ArbitraryChar, ArbitraryPredicate, ArbitraryRule, Finite, InClosedRange, MapErr,
+    NotInfinite, NotNan, Or, Refined, Rejected, SizeProfile, StableModel, TotalMap,
+    VerifiedErrorMapper, arbitrary_closed_set, arbitrary_closed_set_invalid, arbitrary_total_map,
+    closed_set, profiled_refined, record, refinement,
 };
 
 #[cfg(feature = "chrono")]
@@ -242,9 +242,10 @@ fn all_public_rule_families_implement_arbitrary_rule() {
     assert_rule::<String, RelativePath>();
 
     // Character predicates.
-    assert_char::<CharLiteral<'x'>>();
-    assert_char::<CharEither<CharLiteral<'x'>, CharLiteral<'-'>>>();
-    assert_char::<CharExcept<AsciiGraphic, CharLiteral<'/'>>>();
+    assert_char::<vs::char_literal!('x')>();
+    assert_char::<CharLiteral<0x2D>>();
+    assert_char::<CharEither<vs::char_literal!('x'), vs::char_literal!('-')>>();
+    assert_char::<CharExcept<AsciiGraphic, vs::char_literal!('/')>>();
     assert_char::<Ascii>();
     assert_char::<AsciiGraphic>();
     assert_char::<AsciiAlphanumeric>();

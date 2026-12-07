@@ -38,11 +38,11 @@ use std::{
 };
 use support::{ScriptError, enter_repository, finish};
 use verus_syn::{
-    Attribute, Expr, ExprCall, ExprClosure, ExprField, ExprMethodCall, ExprStruct, File, FnMode,
-    ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType, Ident, ImplItem, ImplItemConst,
-    ImplItemFn, ImplItemType, Item, ItemImpl, LitBool, Macro, Member, Meta, Pat, Path as SynPath,
-    Publish, Signature, Token, TraitItem, TraitItemConst, TraitItemFn, TraitItemType, Type,
-    TypeParamBound, UseTree,
+    Attribute, ConstParam, Expr, ExprCall, ExprClosure, ExprField, ExprMethodCall, ExprStruct,
+    File, FnMode, ForeignItem, ForeignItemFn, ForeignItemStatic, ForeignItemType, Ident, ImplItem,
+    ImplItemConst, ImplItemFn, ImplItemType, Item, ItemImpl, LitBool, Macro, Member, Meta, Pat,
+    Path as SynPath, Publish, Signature, Token, TraitItem, TraitItemConst, TraitItemFn,
+    TraitItemType, Type, TypeParamBound, UseTree,
     buffer::{Cursor, TokenBuffer},
     parenthesized,
     parse::{Parse, ParseStream},
@@ -320,6 +320,7 @@ const TCB_MANIFEST: &[(&str, &str, &str)] = &[
     ("primitive/numeric.rs", "gate_valid", "PointerWidthFitsI128Gate"),
     ("primitive/numeric.rs", "gate_valid", "WithinGate"),
     ("primitive/pure_engines.rs", "gate_valid", "BoundOrderGate"),
+    ("primitive/string.rs", "gate_valid", "CharCodeGate"),
     ("primitive/string.rs", "gate_valid", "EvenHexLenGate"),
     ("primitive/string.rs", "gate_valid", "LenGate"),
     ("trusted_std.rs", "external_body", "RuleMarker"),
@@ -2348,6 +2349,37 @@ impl<'ast> Visit<'ast> for FileAuditor<'_> {
         visit::visit_foreign_item(self, item);
     }
 
+    fn visit_const_param(&mut self, param: &'ast ConstParam) {
+        let is_supported_int = match &param.ty {
+            Type::Path(type_path) if type_path.qself.is_none() => {
+                type_path.path.segments.last().is_some_and(|seg| {
+                    matches!(
+                        ident_name(&seg.ident).as_str(),
+                        "u8" | "u16"
+                            | "u32"
+                            | "u64"
+                            | "u128"
+                            | "usize"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "i128"
+                            | "isize"
+                    )
+                })
+            }
+            _ => false,
+        };
+        if !is_supported_int {
+            self.push(format!(
+                "forbidden non-integer const generic parameter `const {}` (Verus only supports integer const generics on concrete downstream instantiation)",
+                ident_name(&param.ident)
+            ));
+        }
+        visit::visit_const_param(self, param);
+    }
+
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match expr {
             Expr::Closure(ExprClosure { attrs, .. }) => {
@@ -3531,6 +3563,30 @@ pub fn unwrap_proved_some<T>(opt: Option<T>) -> T {
         let kernel_ok = "fn ok() { let _ = Refined::<u8, R>::from_proven(1); }\n";
         let mut violations = Vec::new();
         audit_source_file("kernel/carrier.rs", kernel_ok, true, &mut violations, None);
+        assert!(violations.is_empty(), "got: {violations:?}");
+    }
+
+    #[test]
+    fn hygiene_rejects_non_integer_const_generic_parameters() {
+        for bad in [
+            "pub struct BadChar<const CH: char>;\n",
+            "pub struct BadBool<const FLAG: bool>;\n",
+            "verus! { pub struct BadVerusChar<const CH: char>; }\n",
+            "impl<const CH: char> Foo for Bar<CH> {}\n",
+        ] {
+            let mut violations = Vec::new();
+            audit_source_file("primitive/string.rs", bad, true, &mut violations, None);
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.contains("non-integer const generic parameter")),
+                "expected non-integer const generic rejection for `{bad}`, got: {violations:?}"
+            );
+        }
+
+        let ok = "pub struct OkInt<const CODE: u32, const N: usize, const MIN: i128>;\n";
+        let mut violations = Vec::new();
+        audit_source_file("primitive/string.rs", ok, true, &mut violations, None);
         assert!(violations.is_empty(), "got: {violations:?}");
     }
 

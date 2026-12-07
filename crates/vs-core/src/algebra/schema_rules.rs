@@ -108,7 +108,7 @@ use crate::composition::{
     PipelineCompatible,
 };
 use crate::kernel::carrier::Refined;
-use crate::kernel::laws::{PureFilter, VerifiedErrorMapper};
+use crate::kernel::laws::{PureFilter, VerifiedErrorMapper, unwrap_proved_some};
 use crate::kernel::traits::{Model, SpecRule, VerifiedClone, VerifiedEq, VerifiedOrd};
 use crate::primitive::collection::{
     AllItems, Distinct, IdentityKey, LenItems, Sorted, UniqueByKey,
@@ -121,9 +121,9 @@ use crate::primitive::numeric::{
 };
 use crate::primitive::string::{
     Ascii, AsciiAlphabetic, AsciiAlphanumeric, AsciiDigit, AsciiGraphic,
-    AsciiLowercase as AsciiLowercaseChar, AsciiUppercase as AsciiUppercaseChar, CharEither,
-    CharExcept, CharLiteral, EachChar, FirstChar, IdentChar, IdentDashChar, IdentStart, LenBytes,
-    LenChars, NonControl, NonEmpty, PrintableLine, PrintableMultiline, StrCarrier,
+    AsciiLowercase as AsciiLowercaseChar, AsciiUppercase as AsciiUppercaseChar, CharCodeGate,
+    CharEither, CharExcept, CharLiteral, EachChar, FirstChar, IdentChar, IdentDashChar, IdentStart,
+    LenBytes, LenChars, NonControl, NonEmpty, PrintableLine, PrintableMultiline, StrCarrier,
 };
 #[cfg(verus_only)]
 use crate::primitive::string::{
@@ -134,6 +134,7 @@ use crate::primitive::string::{HexChar, HexFixedAny, HexFixedLower, HexLowerChar
 use crate::transform::{
     self, PreservesAsciiLowercase, PreservesAsciiUppercase, PreservesTrimmed, Trim,
 };
+use crate::trusted_std::{char_from_u32, force_gate};
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -1451,19 +1452,37 @@ impl SchemaChar for PrintableMultiline {
     }
 }
 
-impl<const CH: char> SchemaChar for CharLiteral<CH> {
+impl<const CODE: u32> SchemaChar for CharLiteral<CODE> {
     open spec fn spec_char_set() -> Option<Seq<(char, char)>> {
-        Some(seq![(CH, CH)])
+        if vstd::utf8::is_scalar(CODE) {
+            Some(seq![(CODE as char, CODE as char)])
+        } else {
+            None
+        }
     }
 
     fn char_set() -> (cs: Option<CharSet>) {
-        Some(CharSet::single(CH))
+        force_gate::<CharCodeGate<CODE>>();
+        let ch = unwrap_proved_some(char_from_u32(CODE));
+        proof {
+            vstd::utf8::char_u32_cast(ch, CODE);
+        }
+        Some(CharSet::single(ch))
     }
 
     proof fn lemma_char_set_exact(c: char) {
-        let rs = seq![(CH, CH)];
-        if c == CH {
-            assert(CharRange::spec_contains(rs[0], c));
+        char_is_scalar(c);
+        if vstd::utf8::is_scalar(CODE) {
+            let target = CODE as char;
+            vstd::utf8::char_u32_cast(target, CODE);
+            let rs = seq![(target, target)];
+            if (c as u32) == CODE {
+                vstd::utf8::char_u32_cast(c, CODE);
+                assert(c == target);
+                assert(CharRange::spec_contains(rs[0], c));
+            }
+        } else {
+            assert((c as u32) != CODE);
         }
     }
 }
@@ -3403,7 +3422,7 @@ proof fn witness_duration_schema_rules_exact(ns: int)
 /// `NonEmpty`, `EachChar`, `FirstChar`, `BoundedLine`, `BoundedText`, empty
 /// difference `CharExcept<AsciiDigit, AsciiDigit>`, and optional `hex` rules)
 /// discharge exactness in Verus.
-proof fn witness_string_and_char_schema_rules_exact<const CH: char>(s: Seq<char>, c: char)
+proof fn witness_string_and_char_schema_rules_exact<const CODE: u32>(s: Seq<char>, c: char)
     requires
         String::spec_in_domain(s),
 {
@@ -3414,8 +3433,8 @@ proof fn witness_string_and_char_schema_rules_exact<const CH: char>(s: Seq<char>
     NonControl::lemma_char_set_exact(c);
     PrintableLine::lemma_char_set_exact(c);
     PrintableMultiline::lemma_char_set_exact(c);
-    CharLiteral::<CH>::lemma_char_set_exact(c);
-    CharEither::<AsciiDigit, CharLiteral<CH>>::lemma_char_set_exact(c);
+    CharLiteral::<CODE>::lemma_char_set_exact(c);
+    CharEither::<AsciiDigit, CharLiteral<CODE>>::lemma_char_set_exact(c);
     CharExcept::<AsciiAlphanumeric, AsciiDigit>::lemma_char_set_exact(c);
     CharExcept::<AsciiDigit, AsciiDigit>::lemma_char_set_exact(c);
 
@@ -3860,12 +3879,13 @@ mod tests {
         assert_schema_char_matches_predicate::<NonControl>();
         assert_schema_char_matches_predicate::<PrintableLine>();
         assert_schema_char_matches_predicate::<PrintableMultiline>();
-        assert_schema_char_matches_predicate::<CharLiteral<'_'>>();
-        assert_schema_char_matches_predicate::<CharLiteral<'\0'>>();
-        assert_schema_char_matches_predicate::<CharLiteral<'\u{10FFFF}'>>();
+        assert_schema_char_matches_predicate::<crate::char_literal!('_')>();
+        assert_schema_char_matches_predicate::<crate::char_literal!('\0')>();
+        assert_schema_char_matches_predicate::<crate::char_literal!('\u{10FFFF}')>();
+        assert_schema_char_matches_predicate::<CharLiteral<0x2D>>();
 
         // All 4 arms of `CharEither`.
-        assert_schema_char_matches_predicate::<CharEither<AsciiDigit, CharLiteral<'_'>>>();
+        assert_schema_char_matches_predicate::<CharEither<AsciiDigit, crate::char_literal!('_')>>();
         assert_schema_char_matches_predicate::<CharEither<AsciiDigit, EmptyChar>>();
         assert_schema_char_matches_predicate::<CharEither<EmptyChar, AsciiDigit>>();
         assert_schema_char_matches_predicate::<CharEither<EmptyChar, EmptyChar>>();

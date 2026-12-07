@@ -646,6 +646,28 @@ impl<const MIN: usize, const MAX: usize> Gate for LenGate<MIN, MAX> {
     }
 }
 
+/// Sealed compile-time gate enforcing that `CODE` is a valid Unicode scalar
+/// value (`CODE <= 0x10_FFFF` and not a UTF-16 surrogate in `0xD800..=0xDFFF`)
+/// for [`CharLiteral`].
+pub struct CharCodeGate<const CODE: u32>;
+
+impl<const CODE: u32> crate::trusted_std::sealed::GateSealed for CharCodeGate<CODE> {
+
+}
+
+impl<const CODE: u32> Gate for CharCodeGate<CODE> {
+    #[verifier::external_body]
+    const VALID: () =
+        assert!(
+        char::from_u32(CODE).is_some(),
+        "CharLiteral requires a valid Unicode scalar value (not a surrogate, <= 0x10FFFF)",
+    );
+
+    open spec fn gate_wf() -> bool {
+        vstd::utf8::is_scalar(CODE)
+    }
+}
+
 /// Sealed compile-time gate enforcing even `LEN` for [`HexFixedLower`] and
 /// [`HexFixedAny`].
 #[cfg(feature = "hex")]
@@ -733,17 +755,57 @@ pub open spec fn spec_is_control(c: char) -> bool {
     c <= '\u{1F}' || ('\u{7F}' <= c && c <= '\u{9F}')
 }
 
-/// Predicate: matches exactly the compile-time scalar literal `CH`.
-pub struct CharLiteral<const CH: char>;
+/// Losslessly convert a Rust `char` to its Unicode scalar `u32` code point
+/// (`ARC-L1-02`, `VS-VERUS-01`).
+///
+/// Used by [`crate::char_literal!`] so consumers can write `vs::char_literal!('-')`
+/// with zero `clippy::as_conversions` warnings and full Verus compatibility.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub const fn __char_code(c: char) -> (code: u32)
+    ensures
+        code == c as u32,
+{
+    #[expect(
+        clippy::as_conversions,
+        reason = "every Rust char is a lossless Unicode scalar in 0..=0x10FFFF"
+    )]
+    { c as u32 }
+}
 
-impl<const CH: char> CharPredicate for CharLiteral<CH> {
+/// Predicate: matches exactly the compile-time Unicode scalar value `CODE`
+/// (`ARC-L1-02`, `VS-VERUS-01`).
+///
+/// Uses an integer `u32` const generic (rather than `const CH: char`) so
+/// concrete instantiations inside consumer `verus!` blocks and `refinement!`
+/// expansions verify cleanly under Verus. Use [`crate::char_literal!`] for
+/// readable character-literal syntax (e.g. `vs::char_literal!('-')`), or pass a
+/// scalar code point directly (`CharLiteral<0x2D>`).
+///
+/// Invalid scalar code points (UTF-16 surrogates or `> 0x10_FFFF`) fail at
+/// compile time via [`CharCodeGate`]:
+///
+/// ```compile_fail
+/// use vs_core::{CharLiteral, CharPredicate};
+/// let _ = CharLiteral::<0xD800>::test('a');
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::{CharLiteral, CharPredicate};
+/// let _ = CharLiteral::<0x11_0000>::test('a');
+/// ```
+pub struct CharLiteral<const CODE: u32>;
+
+impl<const CODE: u32> CharPredicate for CharLiteral<CODE> {
     open spec fn spec_matches(c: char) -> bool {
-        c == CH
+        (c as u32) == CODE
     }
 
     #[inline]
     fn test(c: char) -> (ok: bool) {
-        c == CH
+        force_gate::<CharCodeGate<CODE>>();
+        __char_code(c) == CODE
     }
 }
 
@@ -2049,3 +2111,44 @@ impl fmt::Display for StringError {
 }
 
 impl core::error::Error for StringError {}
+
+/// Construct a [`CharLiteral`] predicate type from a Rust `char` literal
+/// (`ARC-L1-02`, `VS-VERUS-01`).
+///
+/// Expands to a `u32` const generic (`CharLiteral<{ ... }>`) so concrete
+/// instantiations verify cleanly under Verus without `const CH: char` generics
+/// or proc-macro dependencies.
+///
+/// # Examples
+///
+/// ```
+/// use vs_core::{AsciiAlphanumeric, CharEither, CharPredicate, char_literal};
+///
+/// type SlugChar = CharEither<AsciiAlphanumeric, char_literal!('-')>;
+///
+/// assert!(SlugChar::test('a'));
+/// assert!(SlugChar::test('-'));
+/// assert!(!SlugChar::test('_'));
+/// ```
+///
+/// Non-`char` literals fail at compile time:
+///
+/// ```compile_fail
+/// use vs_core::{CharPredicate, char_literal};
+///
+/// type Bad = char_literal!(45);
+/// let _ = Bad::test('-');
+/// ```
+///
+/// ```compile_fail
+/// use vs_core::{CharPredicate, char_literal};
+///
+/// type Bad = char_literal!("a");
+/// let _ = Bad::test('a');
+/// ```
+#[macro_export]
+macro_rules! char_literal {
+    ($ch:literal) => {
+        $crate::CharLiteral<{ $crate::primitive::string::__char_code($ch) }>
+    };
+}

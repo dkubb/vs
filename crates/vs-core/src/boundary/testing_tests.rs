@@ -15,8 +15,8 @@ use crate::primitive::duration::{DurationAtLeast, DurationInRange};
 use crate::primitive::float_bits::NonNanCanonicalF64;
 use crate::primitive::numeric::{AtLeast, AtMost, EqualTo, Not, NumericError, Within, Xor};
 use crate::primitive::string::{
-    AsciiAlphanumeric, AsciiLowercase as AsciiLowerChar, BoundedLine, CharExcept, CharLiteral,
-    EachChar, FirstChar, IdentDashChar, IdentStart, LenBytes, LenChars, NonEmpty,
+    AsciiAlphanumeric, AsciiLowercase as AsciiLowerChar, BoundedLine, CharExcept, EachChar,
+    FirstChar, IdentDashChar, IdentStart, LenBytes, LenChars, NonEmpty,
 };
 use crate::transform::{AsciiLowercase, AsciiUppercase, Trim};
 use alloc::string::String;
@@ -289,8 +289,8 @@ fn boundary_matrices_cover_numeric_duration_string_and_collection_rules() {
     assert_string_boundary_matrix::<LenChars<1, { usize::MAX }>>();
     assert_string_boundary_matrix::<LenBytes<0, 8>>();
     assert_string_boundary_matrix::<LenBytes<3, 10>>();
-    assert_string_boundary_matrix::<And<LenBytes<2, 4>, EachChar<CharLiteral<'é'>>>>();
-    assert_string_boundary_matrix::<And<LenBytes<1, 4>, FirstChar<CharLiteral<'é'>>>>();
+    assert_string_boundary_matrix::<And<LenBytes<2, 4>, EachChar<crate::char_literal!('é')>>>();
+    assert_string_boundary_matrix::<And<LenBytes<1, 4>, FirstChar<crate::char_literal!('é')>>>();
     assert_string_boundary_matrix::<BoundedLine<80>>();
     assert_string_boundary_matrix::<
         All<(

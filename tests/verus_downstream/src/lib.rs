@@ -1334,7 +1334,9 @@ pub mod l3_production {
         Positive, StringError,
     };
     use vs::transform::Trim;
-    use vs::{ClosedSet, ClosedSetError, Schema, TotalMap};
+    #[cfg(verus_only)]
+    use vs::ClosedSet;
+    use vs::{ClosedSetError, Schema, TotalMap};
     use vstd::prelude::*;
 
     vs::refinement! {
@@ -2586,7 +2588,8 @@ mod tests {
 }
 
 /// Regression fixture verifying `vs::closed_set!` compiles and Verus-verifies
-/// cleanly when `vstd::prelude::*` is NOT imported in the invoking module.
+/// cleanly when `vstd::prelude::*` is NOT imported in the invoking module, and
+/// exposes an inherent `const fn as_str` without importing `vs::ClosedSet`.
 pub mod closed_set_without_vstd_prelude {
     vs::closed_set! {
         /// Target kind without `use vstd::prelude::*;` in scope.
@@ -2596,5 +2599,43 @@ pub mod closed_set_without_vstd_prelude {
             /// Diff target.
             Diff = "diff",
         }
+    }
+
+    /// Compile-time `const` use of inherent `as_str` without `use vs::ClosedSet`.
+    pub const FUNCTION_WIRE: &str = NoPreludeTargetKind::Function.as_str();
+
+    /// Runtime call to inherent `as_str` without `use vs::ClosedSet`.
+    #[must_use]
+    pub const fn target_kind_wire(kind: NoPreludeTargetKind) -> &'static str {
+        kind.as_str()
+    }
+}
+
+/// Regression fixture verifying `CharLiteral<CODE>` and `vs::char_literal!`
+/// inside consumer `vs::refinement!` expansions (both Tier 2 aliased rules and
+/// Tier 1 inline rules, without `vstd::prelude::*`).
+pub mod char_literal_in_refinement {
+    use alloc::string::String;
+    use vs::{And, AsciiAlphanumeric, CharEither, CharLiteral, EachChar, NonEmpty};
+
+    type ReproMutantIdChar = CharEither<AsciiAlphanumeric, vs::char_literal!('-')>;
+    type ReproMutantIdRule = And<NonEmpty, EachChar<ReproMutantIdChar>>;
+
+    vs::refinement! {
+        /// Exact RTI Commit 54 pattern (`char_literal!('-')` via Tier 2 alias).
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub ReproMutantId: String, ReproMutantIdRule;
+    }
+
+    vs::refinement! {
+        /// Direct Tier 1 `CharLiteral<0x2D>` inside `refinement!`.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub DirectDashCode: String, EachChar<CharLiteral<0x2D>>;
+    }
+
+    vs::refinement! {
+        /// Direct `vs::char_literal!('-')` inline inside `refinement!`.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub DirectDashMacro: String, EachChar<vs::char_literal!('-')>;
     }
 }

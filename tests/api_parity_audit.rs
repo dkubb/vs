@@ -969,9 +969,10 @@ fn corpus_string_predicates_and_transformers() {
     check_char_pred!(NonControl, "Café 🦀", "a\tb", 1);
     check_char_pred!(PrintableLine, "Hello 🦀", "a\nb", 1);
     check_char_pred!(PrintableMultiline, "a\nb", "a\u{200D}b", 1);
-    check_char_pred!(CharLiteral<'x'>, "xxx", "xy", 1);
-    check_char_pred!(CharEither<AsciiDigit, CharLiteral<'-'>>, "1-2", "1a", 1);
-    check_char_pred!(CharExcept<PredAsciiLowercase, CharLiteral<'z'>>, "ab", "az", 1);
+    check_char_pred!(vs::char_literal!('x'), "xxx", "xy", 1);
+    check_char_pred!(CharLiteral<0x2D>, "---", "-+", 1);
+    check_char_pred!(CharEither<AsciiDigit, vs::char_literal!('-')>, "1-2", "1a", 1);
+    check_char_pred!(CharExcept<PredAsciiLowercase, vs::char_literal!('z')>, "ab", "az", 1);
 
     // FirstChar<P>
     assert_eq!(

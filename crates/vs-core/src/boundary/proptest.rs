@@ -802,7 +802,7 @@ impl_arbitrary_char_from_schema!(
 #[cfg(feature = "hex")]
 impl_arbitrary_char_from_schema!(HexChar, HexLowerChar);
 
-impl<const CH: char> ArbitraryChar for CharLiteral<CH> {
+impl<const CODE: u32> ArbitraryChar for CharLiteral<CODE> {
     fn try_char_strategy() -> Option<BoxedStrategy<char>> {
         Self::char_set().as_ref().map(strategy_from_char_set)
     }

@@ -1807,7 +1807,7 @@ macro_rules! refinement {
         $crate::refinement! { @apply_expr expr = (('0' <= $ch && $ch <= '9') || ('a' <= $ch && $ch <= 'f')), cont = $cont, }
     };
     (@eval_pred pred = (char_literal ($($lit:tt)+)), ch = $ch:ident, cont = $cont:tt,) => {
-        $crate::refinement! { @apply_expr expr = ($ch == ($($lit)+)), cont = $cont, }
+        $crate::refinement! { @apply_expr expr = (($ch as ::core::primitive::u32) == ($($lit)+)), cont = $cont, }
     };
     (@eval_pred pred = (char_either $lhs:tt $rhs:tt), ch = $ch:ident, cont = [$($cont:tt)*],) => {
         $crate::refinement! { @eval_pred pred = $lhs, ch = $ch, cont = [(pred_or_lhs $rhs $ch) $($cont)*], }
