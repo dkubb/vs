@@ -51,10 +51,10 @@ impl<const N: usize> Gate for IndexBelowGate<N> {
 ///
 /// type StateId = Refined<usize, IndexBelow<4>>;
 ///
-/// let state: StateId = Refined::try_new(3).unwrap();
+/// let state = StateId::try_new(3).unwrap();
 /// assert_eq!(*state.as_inner(), 3);
 /// assert_eq!(
-///     Refined::<usize, IndexBelow<4>>::try_new(4),
+///     StateId::try_new(4),
 ///     Err(IndexError::OutOfRange { value: 4 }),
 /// );
 /// ```
