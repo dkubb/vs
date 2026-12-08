@@ -164,7 +164,7 @@ fn distinct_admits_unique_items_including_borrowed_elements() {
 #[test]
 fn unique_by_key_admits_unique_by_custom_projection() {
     type UniqueBySecond = Refined<Vec<(i32, i32)>, UniqueByKey<BySecond>>;
-    let by_key: UniqueBySecond = Refined::try_new(vec![(1, 10), (2, 20), (3, 30)]).unwrap();
+    let by_key = UniqueBySecond::try_new(vec![(1, 10), (2, 20), (3, 30)]).unwrap();
     assert_eq!(by_key.as_inner().len(), 3);
 }
 
