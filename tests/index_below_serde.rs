@@ -16,7 +16,7 @@ type StateId = Refined<usize, IndexBelow<4>>;
 
 #[test]
 fn round_trips_as_a_plain_usize() {
-    let state: StateId = Refined::try_new(3).unwrap();
+    let state = StateId::try_new(3).unwrap();
 
     let json = serde_json::to_string(&state).unwrap();
     let round: StateId = serde_json::from_str(&json).unwrap();
